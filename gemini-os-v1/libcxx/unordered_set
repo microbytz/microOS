@@ -1,0 +1,32 @@
+#ifndef GEMXX_UNORDERED_SET
+#define GEMXX_UNORDERED_SET
+// Minimal std::unordered_set<K> — backed by unordered_map<K,bool>.
+#include "unordered_map"
+
+namespace std {
+template<class K, class Hash = hash<K> >
+class unordered_set {
+    unordered_map<K, bool, Hash> m_;
+public:
+    unordered_set() {}
+    unordered_set(initializer_list<K> il) { for (auto& k : il) insert(k); }
+    pair<typename unordered_map<K,bool,Hash>::iterator, bool> insert(const K& k) {
+        auto it = m_.find(k);
+        bool fresh = (it == m_.end());
+        if (fresh) m_[k] = true;
+        return { m_.find(k), fresh };
+    }
+    auto find(const K& k) -> decltype(m_.find(k)) { return m_.find(k); }
+    auto find(const K& k) const -> decltype(m_.find(k)) { return m_.find(k); }
+    auto begin() -> decltype(m_.begin()) { return m_.begin(); }
+    auto end() -> decltype(m_.end()) { return m_.end(); }
+    auto begin() const -> decltype(m_.begin()) { return m_.begin(); }
+    auto end() const -> decltype(m_.end()) { return m_.end(); }
+    unsigned size() const { return m_.size(); }
+    bool empty() const { return m_.empty(); }
+    void clear() { m_.clear(); }
+    int count(const K& k) const { return m_.count(k); }
+    unsigned erase(const K& k) { return m_.erase(k); }
+};
+}
+#endif

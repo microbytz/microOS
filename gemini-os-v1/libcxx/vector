@@ -1,0 +1,190 @@
+#ifndef GEMCXX_VECTOR
+#define GEMCXX_VECTOR
+// Minimal std::vector<T> — heap buffer, calls element ctors/dtors properly.
+#include "utility"
+#include "new"
+#include "stdexcept"
+#include "initializer_list"
+extern "C" {
+void* malloc(unsigned);
+void  free(void*);
+void* memcpy(void*, const void*, unsigned);
+}
+
+namespace std {
+template<class T> class vector {
+    T* d_;
+    unsigned n_, cap_;
+    void grow(unsigned need) {
+        if (need <= cap_) return;
+        unsigned nc = cap_ ? cap_ * 2 : 8;
+        if (nc < need) nc = need;
+        T* nd = (T*)malloc(nc * sizeof(T));
+        for (unsigned i = 0; i < n_; i++) {
+            new (&nd[i]) T(move(d_[i]));
+            d_[i].~T();
+        }
+        if (d_) free(d_);
+        d_ = nd; cap_ = nc;
+    }
+public:
+    typedef T value_type;
+    typedef unsigned size_type;
+    typedef T* iterator;
+    typedef const T* const_iterator;
+    vector() : d_(0), n_(0), cap_(0) {}
+    explicit vector(unsigned n) : d_(0), n_(0), cap_(0) { resize(n); }
+    vector(unsigned n, const T& v) : d_(0), n_(0), cap_(0) {
+        grow(n);
+        while (n_ < n) new (&d_[n_++]) T(v);
+    }
+    vector(const vector& o) : d_(0), n_(0), cap_(0) {
+        grow(o.n_);
+        for (unsigned i = 0; i < o.n_; i++) new (&d_[i]) T(o.d_[i]);
+        n_ = o.n_;
+    }
+    vector(vector&& o) noexcept : d_(o.d_), n_(o.n_), cap_(o.cap_) {
+        o.d_ = 0; o.n_ = 0; o.cap_ = 0;
+    }
+    vector(const T* first, const T* last) : d_(0), n_(0), cap_(0) {
+        unsigned n = last - first;
+        grow(n);
+        for (unsigned i = 0; i < n; i++) new (&d_[n_++]) T(first[i]);
+    }
+    vector(initializer_list<T> il) : d_(0), n_(0), cap_(0) {
+        grow(il.size());
+        for (const T* p = il.begin(); p != il.end(); p++) new (&d_[n_++]) T(*p);
+    }
+    vector& operator=(initializer_list<T> il) {
+        clear();
+        grow(il.size());
+        for (const T* p = il.begin(); p != il.end(); p++) new (&d_[n_++]) T(*p);
+        return *this;
+    }
+    ~vector() { clear(); if (d_) free(d_); }
+    vector& operator=(const vector& o) {
+        if (this != &o) { clear(); grow(o.n_);
+            for (unsigned i = 0; i < o.n_; i++) new (&d_[i]) T(o.d_[i]);
+            n_ = o.n_; }
+        return *this;
+    }
+    vector& operator=(vector&& o) noexcept {
+        if (this != &o) { clear(); if (d_) free(d_);
+            d_ = o.d_; n_ = o.n_; cap_ = o.cap_;
+            o.d_ = 0; o.n_ = 0; o.cap_ = 0; }
+        return *this;
+    }
+
+    unsigned size() const  { return n_; }
+    unsigned capacity() const { return cap_; }
+    bool empty() const     { return n_ == 0; }
+    bool operator==(const vector& o) const {
+        if (n_ != o.n_) return false;
+        for (unsigned i = 0; i < n_; i++)
+            if (!(d_[i] == o.d_[i])) return false;
+        return true;
+    }
+    bool operator!=(const vector& o) const { return !(*this == o); }
+    void reserve(unsigned n) { grow(n); }
+    T* begin()             { return d_; }
+    T* end()               { return d_ + n_; }
+    const T* begin() const { return d_; }
+    const T* end() const   { return d_ + n_; }
+    reverse_iterator<T*> rbegin()  { return reverse_iterator<T*>(end()); }
+    reverse_iterator<T*> rend()    { return reverse_iterator<T*>(begin()); }
+    reverse_iterator<const T*> rbegin() const {
+        return reverse_iterator<const T*>(end());
+    }
+    reverse_iterator<const T*> rend() const {
+        return reverse_iterator<const T*>(begin());
+    }
+    T& operator[](unsigned i)             { return d_[i]; }
+    const T& operator[](unsigned i) const { return d_[i]; }
+    T& front()             { return d_[0]; }
+    const T& front() const { return d_[0]; }
+    T& back()              { return d_[n_ - 1]; }
+    const T& back() const  { return d_[n_ - 1]; }
+    T& at(unsigned i) {
+        if (i >= n_) throw out_of_range("vector::at");
+        return d_[i];
+    }
+    const T& at(unsigned i) const {
+        if (i >= n_) throw out_of_range("vector::at");
+        return d_[i];
+    }
+    T* data()              { return d_; }
+    const T* data() const  { return d_; }
+
+    void push_back(const T& v) { grow(n_ + 1); new (&d_[n_++]) T(v); }
+    void push_back(T&& v)      { grow(n_ + 1); new (&d_[n_++]) T(move(v)); }
+    template<class... A> T& emplace_back(A&&... a) {
+        grow(n_ + 1);
+        new (&d_[n_]) T(forward<A>(a)...);
+        return d_[n_++];
+    }
+    void pop_back()            { if (n_) d_[--n_].~T(); }
+    T* erase(T* first, T* last) {
+        unsigned cnt = last - first;
+        for (unsigned i = 0; i < cnt; i++) first[i].~T();
+        unsigned tail = (d_ + n_) - last;
+        for (unsigned i = 0; i < tail; i++) {
+            new (&first[i]) T(move(last[i]));
+            last[i].~T();
+        }
+        n_ -= cnt;
+        return first;
+    }
+    T* erase(T* it)            { return erase(it, it + 1); }
+    T* insert(T* pos, const T& v) {
+        unsigned idx = pos - d_;
+        grow(n_ + 1);
+        for (unsigned i = n_; i > idx; i--) {
+            new (&d_[i]) T(move(d_[i - 1]));
+            d_[i - 1].~T();
+        }
+        new (&d_[idx]) T(v);
+        n_++;
+        return d_ + idx;
+    }
+    T* insert(T* pos, const T* first, const T* last) {
+        unsigned idx = pos - d_;
+        unsigned cnt = last - first;
+        if (!cnt) return pos;
+        // self-insertion guard: snapshot the range before we can realloc
+        if (first >= d_ && last <= d_ + n_) {
+            vector tmp(first, last);
+            return insert(pos, tmp.d_, tmp.d_ + cnt);
+        }
+        grow(n_ + cnt);
+        pos = d_ + idx;
+        // move tail right (back-to-front), then copy the range in
+        for (unsigned i = n_; i > idx; i--) {
+            new (&d_[i + cnt - 1]) T(move(d_[i - 1]));
+            d_[i - 1].~T();
+        }
+        n_ += cnt;
+        for (unsigned i = 0; i < cnt; i++) new (&d_[idx + i]) T(first[i]);
+        return pos;
+    }
+    template<class It>
+    T* insert(T* pos, It first, It last) {
+        // generic path: materialize first (handles non-pointer iterators)
+        vector tmp;
+        for (It it = first; it != last; ++it) tmp.push_back(*it);
+        if (tmp.empty()) return pos;
+        return insert(pos, tmp.d_, tmp.d_ + tmp.size());
+    }
+    void clear()               { while (n_) d_[--n_].~T(); }
+    void resize(unsigned n) {
+        while (n_ > n) d_[--n_].~T();
+        grow(n);
+        while (n_ < n) new (&d_[n_++]) T();
+    }
+    void resize(unsigned n, const T& v) {
+        while (n_ > n) d_[--n_].~T();
+        grow(n);
+        while (n_ < n) new (&d_[n_++]) T(v);
+    }
+};
+}
+#endif

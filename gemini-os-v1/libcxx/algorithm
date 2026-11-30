@@ -1,0 +1,102 @@
+#ifndef GEMCXX_ALGORITHM
+#define GEMCXX_ALGORITHM
+// Minimal <algorithm>: sort (insertion — fine for small n), reverse, find.
+#include "utility"
+#include "iterator"
+
+namespace std {
+template<class It, class Cmp>
+void stable_sort(It first, It last, Cmp cmp) {
+    if (first == last) return;
+    for (It i = first + 1; i != last; ++i) {
+        typename remove_reference<decltype(*i)>::type v = move(*i);
+        It j = i;
+        while (j != first && cmp(v, *(j - 1))) { *j = move(*(j - 1)); --j; }
+        *j = move(v);
+    }
+}
+template<class It> void stable_sort(It first, It last) {
+    stable_sort(first, last, [](decltype(*first) a, decltype(*first) b) { return a < b; });
+}
+template<class It> void sort(It first, It last) {
+    if (first == last) return;
+    for (It i = first + 1; i != last; ++i) {
+        typename remove_reference<decltype(*i)>::type v = move(*i);
+        It j = i;
+        while (j != first && v < *(j - 1)) { *j = move(*(j - 1)); --j; }
+        *j = move(v);
+    }
+}
+template<class It, class Cmp> void sort(It first, It last, Cmp cmp) {
+    if (first == last) return;
+    for (It i = first + 1; i != last; ++i) {
+        typename remove_reference<decltype(*i)>::type v = move(*i);
+        It j = i;
+        while (j != first && cmp(v, *(j - 1))) { *j = move(*(j - 1)); --j; }
+        *j = move(v);
+    }
+}
+template<class It> void reverse(It first, It last) {
+    while (first != last && first != --last) { swap(*first, *last); ++first; }
+}
+template<class It, class T> It find(It first, It last, const T& v) {
+    for (; first != last; ++first) if (*first == v) break;
+    return first;
+}
+template<class It, class It2, class Op>
+It2 transform(It first, It last, It2 out, Op op) {
+    for (; first != last; ++first, ++out) *out = op(*first);
+    return out;
+}
+template<class It, class T> It fill(It first, It last, const T& v) {
+    for (; first != last; ++first) *first = v;
+    return first;
+}
+template<class It, class Pred> It find_if(It first, It last, Pred p) {
+    for (; first != last; ++first) if (p(*first)) break;
+    return first;
+}
+template<class It, class Out, class Pred>
+Out copy_if(It first, It last, Out out, Pred p) {
+    for (; first != last; ++first) if (p(*first)) { *out = *first; ++out; }
+    return out;
+}
+template<class It, class Pred>
+It remove_if(It first, It last, Pred p) {
+    It dst = first;
+    for (; first != last; ++first)
+        if (!p(*first)) { *dst = *first; ++dst; }
+    return dst;
+}
+template<class It, class T> int count(It first, It last, const T& v) {
+    int n = 0;
+    for (; first != last; ++first) if (*first == v) n++;
+    return n;
+}
+template<class It, class Pred> int count_if(It first, It last, Pred p) {
+    int n = 0;
+    for (; first != last; ++first) if (p(*first)) n++;
+    return n;
+}
+template<class T> T& min(T& a, T& b) { return b < a ? b : a; }
+template<class T> T& max(T& a, T& b) { return a < b ? b : a; }
+template<class T> const T& min(const T& a, const T& b) { return b < a ? b : a; }
+template<class T> const T& max(const T& a, const T& b) { return a < b ? b : a; }
+template<class It, class T> It lower_bound(It first, It last, const T& v) {
+    for (; first != last; ++first) if (!(*first < v)) break;
+    return first;
+}
+template<class It, class T, class Cmp>
+It lower_bound(It first, It last, const T& v, Cmp cmp) {
+    for (; first != last; ++first) if (!cmp(*first, v)) break;
+    return first;
+}
+template<class It, class F> F for_each(It b, It e, F f) {
+    for (; b != e; ++b) f(*b);
+    return f;
+}
+template<class It> reverse_iterator<It> make_reverse_iterator(It it) {
+    return reverse_iterator<It>(it);
+}
+}
+#endif

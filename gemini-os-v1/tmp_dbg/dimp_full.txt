@@ -1,0 +1,519 @@
+
+posix/DPLUS.EXE:     file format pei-i386
+posix/DPLUS.EXE
+architecture: i386, flags 0x00000102:
+EXEC_P, D_PAGED
+start address 0x004012a0
+
+Characteristics 0x30f
+	relocations stripped
+	executable
+	line numbers stripped
+	symbols stripped
+	32 bit words
+	debugging information removed
+
+Time/Date		Tue Oct 15 22:26:14 2013
+Magic			010b	(PE32)
+MajorLinkerVersion	2
+MinorLinkerVersion	56
+SizeOfCode		0015b200
+SizeOfInitializedData	00263400
+SizeOfUninitializedData	0000aa00
+AddressOfEntryPoint	000012a0
+BaseOfCode		00001000
+BaseOfData		0015d000
+ImageBase		00400000
+SectionAlignment	00001000
+FileAlignment		00000200
+MajorOSystemVersion	4
+MinorOSystemVersion	0
+MajorImageVersion	1
+MinorImageVersion	0
+MajorSubsystemVersion	4
+MinorSubsystemVersion	0
+Win32Version		00000000
+SizeOfImage		00272000
+SizeOfHeaders		00000400
+CheckSum		00000000
+Subsystem		00000002	(Windows GUI)
+DllCharacteristics	00000000
+SizeOfStackReserve	00200000
+SizeOfStackCommit	00001000
+SizeOfHeapReserve	00100000
+SizeOfHeapCommit	00001000
+LoaderFlags		00000000
+NumberOfRvaAndSizes	00000010
+
+The Data Directory
+Entry 0 00000000 00000000 Export Directory [.edata (or where ever we found it)]
+Entry 1 0026d000 000024dc Import Directory [parts of .idata]
+Entry 2 00270000 000016c8 Resource Directory [.rsrc]
+Entry 3 00000000 00000000 Exception Directory [.pdata]
+Entry 4 00000000 00000000 Security Directory
+Entry 5 00000000 00000000 Base Relocation Directory [.reloc]
+Entry 6 00000000 00000000 Debug Directory
+Entry 7 00000000 00000000 Description Directory
+Entry 8 00000000 00000000 Special Directory
+Entry 9 00000000 00000000 Thread Storage Directory [.tls]
+Entry a 00000000 00000000 Load Configuration Directory
+Entry b 00000000 00000000 Bound Import Directory
+Entry c 00000000 00000000 Import Address Table Directory
+Entry d 00000000 00000000 Delay Import Directory
+Entry e 00000000 00000000 CLR Runtime Header
+Entry f 00000000 00000000 Reserved
+
+There is an import table in .idata at 0x66d000
+
+The Import Tables (interpreted .idata section contents)
+ vma:            Hint    Time      Forward  DLL       First
+                 Table   Stamp     Chain    Name      Thunk
+ 0026d000	00000000 00000000 00000000 0026f104 0026d7d0
+
+	DLL Name: KERNEL32.DLL
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026d7d0  <none>  0000  AddAtomA
+	0026d7d4  <none>  0000  CreateSemaphoreA
+	0026d7d8  <none>  0000  DeleteCriticalSection
+	0026d7dc  <none>  0000  EnterCriticalSection
+	0026d7e0  <none>  0000  ExitProcess
+	0026d7e4  <none>  0000  ExpandEnvironmentStringsA
+	0026d7e8  <none>  0000  FindAtomA
+	0026d7ec  <none>  0000  FindClose
+	0026d7f0  <none>  0000  FormatMessageA
+	0026d7f4  <none>  0000  FreeLibrary
+	0026d7f8  <none>  0000  GetACP
+	0026d7fc  <none>  0000  GetAtomNameA
+	0026d800  <none>  0000  GetComputerNameA
+	0026d804  <none>  0000  GetCurrentDirectoryA
+	0026d808  <none>  0000  GetCurrentThreadId
+	0026d80c  <none>  0000  GetFileAttributesA
+	0026d810  <none>  0000  GetFileType
+	0026d814  <none>  0000  GetLastError
+	0026d818  <none>  0000  GetLocaleInfoA
+	0026d81c  <none>  0000  GetModuleFileNameA
+	0026d820  <none>  0000  GetModuleHandleA
+	0026d824  <none>  0000  GetStdHandle
+	0026d828  <none>  0000  GetTickCount
+	0026d82c  <none>  0000  GetVersion
+	0026d830  <none>  0000  GetVersionExA
+	0026d834  <none>  0000  GlobalAlloc
+	0026d838  <none>  0000  GlobalFree
+	0026d83c  <none>  0000  GlobalLock
+	0026d840  <none>  0000  GlobalUnlock
+	0026d844  <none>  0000  InitializeCriticalSection
+	0026d848  <none>  0000  InterlockedDecrement
+	0026d84c  <none>  0000  InterlockedExchange
+	0026d850  <none>  0000  InterlockedIncrement
+	0026d854  <none>  0000  IsDBCSLeadByteEx
+	0026d858  <none>  0000  LeaveCriticalSection
+	0026d85c  <none>  0000  LoadLibraryA
+	0026d860  <none>  0000  MulDiv
+	0026d864  <none>  0000  PeekNamedPipe
+	0026d868  <none>  0000  QueryPerformanceCounter
+	0026d86c  <none>  0000  QueryPerformanceFrequency
+	0026d870  <none>  0000  ReadFile
+	0026d874  <none>  0000  ReleaseSemaphore
+	0026d878  <none>  0000  SetCurrentDirectoryA
+	0026d87c  <none>  0000  SetFileAttributesA
+	0026d880  <none>  0000  SetLastError
+	0026d884  <none>  0000  SetUnhandledExceptionFilter
+	0026d888  <none>  0000  Sleep
+	0026d88c  <none>  0000  SleepEx
+	0026d890  <none>  0000  TlsAlloc
+	0026d894  <none>  0000  TlsFree
+	0026d898  <none>  0000  TlsGetValue
+	0026d89c  <none>  0000  TlsSetValue
+	0026d8a0  <none>  0000  WaitForMultipleObjects
+	0026d8a4  <none>  0000  WaitForSingleObject
+	0026d8a8  <none>  0000  lstrcmpA
+
+ 0026d014	00000000 00000000 00000000 0026eef8 0026d6ac
+
+	DLL Name: ADVAPI32.DLL
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026d6ac  <none>  0000  CryptAcquireContextA
+	0026d6b0  <none>  0000  CryptGenRandom
+	0026d6b4  <none>  0000  CryptReleaseContext
+	0026d6b8  <none>  0000  RegCloseKey
+
+ 0026d028	00000000 00000000 00000000 0026ef0c 0026d6c4
+
+	DLL Name: COMCTL32.DLL
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026d6c4  <none>  0000  _TrackMouseEvent
+
+ 0026d03c	00000000 00000000 00000000 0026ef24 0026d6d0
+
+	DLL Name: COMDLG32.DLL
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026d6d0  <none>  0000  CommDlgExtendedError
+	0026d6d4  <none>  0000  PrintDlgA
+
+ 0026d050	00000000 00000000 00000000 0026f01c 0026d6e0
+
+	DLL Name: GDI32.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026d6e0  <none>  0000  Arc
+	0026d6e4  <none>  0000  BitBlt
+	0026d6e8  <none>  0000  CombineRgn
+	0026d6ec  <none>  0000  CreateBitmap
+	0026d6f0  <none>  0000  CreateCompatibleBitmap
+	0026d6f4  <none>  0000  CreateCompatibleDC
+	0026d6f8  <none>  0000  CreateDCA
+	0026d6fc  <none>  0000  CreateFontA
+	0026d700  <none>  0000  CreatePalette
+	0026d704  <none>  0000  CreatePen
+	0026d708  <none>  0000  CreatePolygonRgn
+	0026d70c  <none>  0000  CreateRectRgn
+	0026d710  <none>  0000  CreateSolidBrush
+	0026d714  <none>  0000  DPtoLP
+	0026d718  <none>  0000  DeleteDC
+	0026d71c  <none>  0000  DeleteObject
+	0026d720  <none>  0000  EndDoc
+	0026d724  <none>  0000  EndPage
+	0026d728  <none>  0000  EqualRgn
+	0026d72c  <none>  0000  ExtCreatePen
+	0026d730  <none>  0000  GdiFlush
+	0026d734  <none>  0000  GetDCOrgEx
+	0026d738  <none>  0000  GetDIBits
+	0026d73c  <none>  0000  GetDeviceCaps
+	0026d740  <none>  0000  GetRgnBox
+	0026d744  <none>  0000  GetStockObject
+	0026d748  <none>  0000  GetTextMetricsA
+	0026d74c  <none>  0000  LPtoDP
+	0026d750  <none>  0000  LineTo
+	0026d754  <none>  0000  ModifyWorldTransform
+	0026d758  <none>  0000  MoveToEx
+	0026d75c  <none>  0000  OffsetRgn
+	0026d760  <none>  0000  Pie
+	0026d764  <none>  0000  PolyPolygon
+	0026d768  <none>  0000  Polygon
+	0026d76c  <none>  0000  Polyline
+	0026d770  <none>  0000  RealizePalette
+	0026d774  <none>  0000  RectInRegion
+	0026d778  <none>  0000  RestoreDC
+	0026d77c  <none>  0000  SaveDC
+	0026d780  <none>  0000  SelectClipRgn
+	0026d784  <none>  0000  SelectObject
+	0026d788  <none>  0000  SelectPalette
+	0026d78c  <none>  0000  SetBkMode
+	0026d790  <none>  0000  SetDIBitsToDevice
+	0026d794  <none>  0000  SetGraphicsMode
+	0026d798  <none>  0000  SetMapMode
+	0026d79c  <none>  0000  SetPixel
+	0026d7a0  <none>  0000  SetTextAlign
+	0026d7a4  <none>  0000  SetTextColor
+	0026d7a8  <none>  0000  SetViewportExtEx
+	0026d7ac  <none>  0000  SetWindowExtEx
+	0026d7b0  <none>  0000  SetWindowOrgEx
+	0026d7b4  <none>  0000  SetWorldTransform
+	0026d7b8  <none>  0000  StartDocA
+	0026d7bc  <none>  0000  StartPage
+	0026d7c0  <none>  0000  StretchDIBits
+	0026d7c4  <none>  0000  UpdateColors
+
+ 0026d064	00000000 00000000 00000000 0026f32c 0026d8e8
+
+	DLL Name: msvcrt.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026d8e8  <none>  0000  __getmainargs
+	0026d8ec  <none>  0000  __lc_codepage
+	0026d8f0  <none>  0000  __mb_cur_max
+	0026d8f4  <none>  0000  __p__environ
+	0026d8f8  <none>  0000  __p__fmode
+	0026d8fc  <none>  0000  __set_app_type
+	0026d900  <none>  0000  _assert
+	0026d904  <none>  0000  _cexit
+	0026d908  <none>  0000  _chsize
+	0026d90c  <none>  0000  _errno
+	0026d910  <none>  0000  _execvp
+	0026d914  <none>  0000  _findclose
+	0026d918  <none>  0000  _findfirst
+	0026d91c  <none>  0000  _findnext
+	0026d920  <none>  0000  _fstati64
+	0026d924  <none>  0000  _fullpath
+	0026d928  <none>  0000  _iob
+	0026d92c  <none>  0000  _isctype
+	0026d930  <none>  0000  _lseeki64
+	0026d934  <none>  0000  _onexit
+	0026d938  <none>  0000  _pctype
+	0026d93c  <none>  0000  _putenv
+	0026d940  <none>  0000  _setjmp
+	0026d944  <none>  0000  _setmode
+	0026d948  <none>  0000  _stati64
+	0026d94c  <none>  0000  _strdup
+	0026d950  <none>  0000  _stricmp
+	0026d954  <none>  0000  _strnicmp
+	0026d958  <none>  0000  _sys_nerr
+	0026d95c  <none>  0000  _waccess
+	0026d960  <none>  0000  _wchmod
+	0026d964  <none>  0000  _wfopen
+	0026d968  <none>  0000  _wgetcwd
+	0026d96c  <none>  0000  _wgetenv
+	0026d970  <none>  0000  _wmkdir
+	0026d974  <none>  0000  _wopen
+	0026d978  <none>  0000  _wrename
+	0026d97c  <none>  0000  _wrmdir
+	0026d980  <none>  0000  _wstat
+	0026d984  <none>  0000  _wunlink
+	0026d988  <none>  0000  abort
+	0026d98c  <none>  0000  acos
+	0026d990  <none>  0000  atexit
+	0026d994  <none>  0000  atof
+	0026d998  <none>  0000  atoi
+	0026d99c  <none>  0000  atol
+	0026d9a0  <none>  0000  bsearch
+	0026d9a4  <none>  0000  calloc
+	0026d9a8  <none>  0000  ceil
+	0026d9ac  <none>  0000  cos
+	0026d9b0  <none>  0000  ctime
+	0026d9b4  <none>  0000  difftime
+	0026d9b8  <none>  0000  exit
+	0026d9bc  <none>  0000  fclose
+	0026d9c0  <none>  0000  fflush
+	0026d9c4  <none>  0000  fgetc
+	0026d9c8  <none>  0000  fgets
+	0026d9cc  <none>  0000  fopen
+	0026d9d0  <none>  0000  fprintf
+	0026d9d4  <none>  0000  fputc
+	0026d9d8  <none>  0000  fputs
+	0026d9dc  <none>  0000  fread
+	0026d9e0  <none>  0000  free
+	0026d9e4  <none>  0000  fseek
+	0026d9e8  <none>  0000  ftell
+	0026d9ec  <none>  0000  fwrite
+	0026d9f0  <none>  0000  getenv
+	0026d9f4  <none>  0000  gmtime
+	0026d9f8  <none>  0000  localeconv
+	0026d9fc  <none>  0000  localtime
+	0026da00  <none>  0000  log
+	0026da04  <none>  0000  longjmp
+	0026da08  <none>  0000  malloc
+	0026da0c  <none>  0000  mbstowcs
+	0026da10  <none>  0000  memchr
+	0026da14  <none>  0000  memcmp
+	0026da18  <none>  0000  memcpy
+	0026da1c  <none>  0000  memmove
+	0026da20  <none>  0000  memset
+	0026da24  <none>  0000  mktime
+	0026da28  <none>  0000  perror
+	0026da2c  <none>  0000  pow
+	0026da30  <none>  0000  printf
+	0026da34  <none>  0000  putchar
+	0026da38  <none>  0000  puts
+	0026da3c  <none>  0000  qsort
+	0026da40  <none>  0000  rand
+	0026da44  <none>  0000  realloc
+	0026da48  <none>  0000  rename
+	0026da4c  <none>  0000  rewind
+	0026da50  <none>  0000  setlocale
+	0026da54  <none>  0000  signal
+	0026da58  <none>  0000  sin
+	0026da5c  <none>  0000  sprintf
+	0026da60  <none>  0000  sqrt
+	0026da64  <none>  0000  srand
+	0026da68  <none>  0000  sscanf
+	0026da6c  <none>  0000  strcat
+	0026da70  <none>  0000  strchr
+	0026da74  <none>  0000  strcmp
+	0026da78  <none>  0000  strcpy
+	0026da7c  <none>  0000  strcspn
+	0026da80  <none>  0000  strerror
+	0026da84  <none>  0000  strftime
+	0026da88  <none>  0000  strlen
+	0026da8c  <none>  0000  strncmp
+	0026da90  <none>  0000  strncpy
+	0026da94  <none>  0000  strpbrk
+	0026da98  <none>  0000  strrchr
+	0026da9c  <none>  0000  strspn
+	0026daa0  <none>  0000  strstr
+	0026daa4  <none>  0000  strtol
+	0026daa8  <none>  0000  strtoul
+	0026daac  <none>  0000  system
+	0026dab0  <none>  0000  time
+	0026dab4  <none>  0000  tolower
+	0026dab8  <none>  0000  toupper
+	0026dabc  <none>  0000  wcscpy
+	0026dac0  <none>  0000  wcslen
+	0026dac4  <none>  0000  wcstombs
+
+ 0026d078	00000000 00000000 00000000 0026f140 0026d8b4
+
+	DLL Name: msvcrt.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026d8b4  <none>  0000  _access
+	0026d8b8  <none>  0000  _close
+	0026d8bc  <none>  0000  _fstat
+	0026d8c0  <none>  0000  _getcwd
+	0026d8c4  <none>  0000  _getpid
+	0026d8c8  <none>  0000  _mkdir
+	0026d8cc  <none>  0000  _open
+	0026d8d0  <none>  0000  _read
+	0026d8d4  <none>  0000  _stat
+	0026d8d8  <none>  0000  _strdup
+	0026d8dc  <none>  0000  _write
+
+ 0026d08c	00000000 00000000 00000000 0026f350 0026dad0
+
+	DLL Name: OLE32.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026dad0  <none>  0000  CoCreateInstance
+	0026dad4  <none>  0000  DoDragDrop
+	0026dad8  <none>  0000  OleInitialize
+	0026dadc  <none>  0000  OleUninitialize
+	0026dae0  <none>  0000  RegisterDragDrop
+	0026dae4  <none>  0000  ReleaseStgMedium
+
+ 0026d0a0	00000000 00000000 00000000 0026f368 0026daf0
+
+	DLL Name: SHELL32.DLL
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026daf0  <none>  0000  SHBrowseForFolderA
+	0026daf4  <none>  0000  SHGetMalloc
+	0026daf8  <none>  0000  SHGetPathFromIDListA
+
+ 0026d0b4	00000000 00000000 00000000 0026f448 0026db04
+
+	DLL Name: USER32.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026db04  <none>  0000  AdjustWindowRectEx
+	0026db08  <none>  0000  BringWindowToTop
+	0026db0c  <none>  0000  ClientToScreen
+	0026db10  <none>  0000  CloseClipboard
+	0026db14  <none>  0000  CreateWindowExA
+	0026db18  <none>  0000  DefWindowProcA
+	0026db1c  <none>  0000  DestroyWindow
+	0026db20  <none>  0000  EmptyClipboard
+	0026db24  <none>  0000  FillRect
+	0026db28  <none>  0000  GetAsyncKeyState
+	0026db2c  <none>  0000  GetClipboardOwner
+	0026db30  <none>  0000  GetCursorPos
+	0026db34  <none>  0000  GetDC
+	0026db38  <none>  0000  GetForegroundWindow
+	0026db3c  <none>  0000  GetKeyState
+	0026db40  <none>  0000  GetKeyboardLayout
+	0026db44  <none>  0000  GetParent
+	0026db48  <none>  0000  GetSysColor
+	0026db4c  <none>  0000  GetSystemMetrics
+	0026db50  <none>  0000  GetUpdateRgn
+	0026db54  <none>  0000  GetWindowRect
+	0026db58  <none>  0000  InvalidateRect
+	0026db5c  <none>  0000  IsIconic
+	0026db60  <none>  0000  KillTimer
+	0026db64  <none>  0000  LoadCursorA
+	0026db68  <none>  0000  LoadIconA
+	0026db6c  <none>  0000  LoadImageA
+	0026db70  <none>  0000  MapWindowPoints
+	0026db74  <none>  0000  MessageBeep
+	0026db78  <none>  0000  MessageBoxA
+	0026db7c  <none>  0000  MsgWaitForMultipleObjects
+	0026db80  <none>  0000  OpenClipboard
+	0026db84  <none>  0000  OpenIcon
+	0026db88  <none>  0000  PeekMessageA
+	0026db8c  <none>  0000  PostMessageA
+	0026db90  <none>  0000  PostQuitMessage
+	0026db94  <none>  0000  PostThreadMessageA
+	0026db98  <none>  0000  RegisterClassExA
+	0026db9c  <none>  0000  ReleaseCapture
+	0026dba0  <none>  0000  ReleaseDC
+	0026dba4  <none>  0000  SendMessageA
+	0026dba8  <none>  0000  SetActiveWindow
+	0026dbac  <none>  0000  SetCapture
+	0026dbb0  <none>  0000  SetClipboardData
+	0026dbb4  <none>  0000  SetCursor
+	0026dbb8  <none>  0000  SetForegroundWindow
+	0026dbbc  <none>  0000  SetTimer
+	0026dbc0  <none>  0000  SetWindowPos
+	0026dbc4  <none>  0000  ShowWindow
+	0026dbc8  <none>  0000  SystemParametersInfoA
+	0026dbcc  <none>  0000  TranslateMessage
+	0026dbd0  <none>  0000  ValidateRgn
+	0026dbd4  <none>  0000  WindowFromPoint
+
+ 0026d0c8	00000000 00000000 00000000 0026f4d0 0026dbe0
+
+	DLL Name: WS2_32.DLL
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	0026dbe0  <none>  0000  WSACleanup
+	0026dbe4  <none>  0000  WSAGetLastError
+	0026dbe8  <none>  0000  WSASetLastError
+	0026dbec  <none>  0000  WSAStartup
+	0026dbf0  <none>  0000  __WSAFDIsSet
+	0026dbf4  <none>  0000  accept
+	0026dbf8  <none>  0000  bind
+	0026dbfc  <none>  0000  closesocket
+	0026dc00  <none>  0000  connect
+	0026dc04  <none>  0000  gethostbyaddr
+	0026dc08  <none>  0000  gethostbyname
+	0026dc0c  <none>  0000  gethostname
+	0026dc10  <none>  0000  getpeername
+	0026dc14  <none>  0000  getservbyname
+	0026dc18  <none>  0000  getservbyport
+	0026dc1c  <none>  0000  getsockname
+	0026dc20  <none>  0000  getsockopt
+	0026dc24  <none>  0000  htonl
+	0026dc28  <none>  0000  htons
+	0026dc2c  <none>  0000  inet_addr
+	0026dc30  <none>  0000  inet_ntoa
+	0026dc34  <none>  0000  ioctlsocket
+	0026dc38  <none>  0000  listen
+	0026dc3c  <none>  0000  ntohs
+	0026dc40  <none>  0000  recv
+	0026dc44  <none>  0000  recvfrom
+	0026dc48  <none>  0000  select
+	0026dc4c  <none>  0000  send
+	0026dc50  <none>  0000  sendto
+	0026dc54  <none>  0000  setsockopt
+	0026dc58  <none>  0000  socket
+
+ 0026d0dc	00000000 00000000 00000000 00000000 00000000
+
+The .rsrc Resource Directory section:
+000  Type Table: Char: 0, Time: 525d739e, Ver: 0/0, Num Names: 0, IDs: 3
+010   Entry: ID: 0x000003, Value: 0x80000028
+028    Name Table: Char: 0, Time: 525d739e, Ver: 0/0, Num Names: 0, IDs: 3
+038     Entry: ID: 0x000001, Value: 0x80000050
+050      Language Table: Char: 0, Time: 525d739e, Ver: 0/0, Num Names: 0, IDs: 1
+060       Entry: ID: 0x000409, Value: 0x000068
+068        Leaf: Addr: 0x270148, Size: 0x000128, Codepage: 0
+040     Entry: ID: 0x000002, Value: 0x80000078
+078      Language Table: Char: 0, Time: 525d739e, Ver: 0/0, Num Names: 0, IDs: 1
+088       Entry: ID: 0x000409, Value: 0x000090
+090        Leaf: Addr: 0x270270, Size: 0x0002e8, Codepage: 0
+048     Entry: ID: 0x000003, Value: 0x800000a0
+0a0      Language Table: Char: 0, Time: 525d739e, Ver: 0/0, Num Names: 0, IDs: 1
+0b0       Entry: ID: 0x000409, Value: 0x0000b8
+0b8        Leaf: Addr: 0x270558, Size: 0x000ea8, Codepage: 0
+018   Entry: ID: 0x00000e, Value: 0x800000c8
+0c8    Name Table: Char: 0, Time: 525d739e, Ver: 0/0, Num Names: 0, IDs: 1
+0d8     Entry: ID: 0x000065, Value: 0x800000e0
+0e0      Language Table: Char: 0, Time: 525d739e, Ver: 0/0, Num Names: 0, IDs: 1
+0f0       Entry: ID: 0x000409, Value: 0x0000f8
+0f8        Leaf: Addr: 0x271400, Size: 0x000030, Codepage: 0
+020   Entry: ID: 0x000010, Value: 0x80000108
+108    Name Table: Char: 0, Time: 525d739e, Ver: 0/0, Num Names: 0, IDs: 1
+118     Entry: ID: 0x000001, Value: 0x80000120
+120      Language Table: Char: 0, Time: 525d739e, Ver: 0/0, Num Names: 0, IDs: 1
+130       Entry: ID: 0x000409, Value: 0x000138
+138        Leaf: Addr: 0x271430, Size: 0x000298, Codepage: 0
+ Resources start at offset: 0x148
+
+Sections:
+Idx Name          Size      VMA       LMA       File off  Algn
+  0 .text         0015b188  00401000  00401000  00000400  2**4
+                  CONTENTS, ALLOC, LOAD, READONLY, CODE, DATA
+  1 .data         00003738  0055d000  0055d000  0015b600  2**5
+                  CONTENTS, ALLOC, LOAD, DATA
+  2 .rdata        00100b00  00561000  00561000  0015ee00  2**5
+                  CONTENTS, ALLOC, LOAD, READONLY, DATA
+  3 .bss          0000a888  00662000  00662000  00000000  2**5
+                  ALLOC
+  4 .idata        000024dc  0066d000  0066d000  0025fa00  2**2
+                  CONTENTS, ALLOC, LOAD, DATA
+  5 .rsrc         000016c8  00670000  00670000  00262000  2**2
+                  CONTENTS, ALLOC, LOAD, DATA
+SYMBOL TABLE:
+no symbols
+
+

@@ -1,0 +1,17 @@
+#ifndef GEMXX_INITIALIZER_LIST
+#define GEMXX_INITIALIZER_LIST
+namespace std {
+template<class T>
+class initializer_list {
+    const T* _b;
+    unsigned _n;
+    // ctor called implicitly by the compiler — do not invoke directly
+    constexpr initializer_list(const T* b, unsigned n) noexcept : _b(b), _n(n) {}
+public:
+    constexpr initializer_list() noexcept : _b(0), _n(0) {}
+    constexpr const T* begin() const noexcept { return _b; }
+    constexpr const T* end() const noexcept   { return _b + _n; }
+    constexpr unsigned size() const noexcept  { return _n; }
+};
+}
+#endif

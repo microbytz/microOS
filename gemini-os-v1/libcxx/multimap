@@ -1,0 +1,67 @@
+#ifndef GEMXX_MULTIMAP
+#define GEMXX_MULTIMAP
+// Minimal std::multimap<K,V> — insertion-ordered vector, dup keys allowed.
+#include "vector"
+#include "utility"
+
+namespace std {
+template<class K, class V> class multimap {
+    vector<pair<K,V>> e_;
+public:
+    typedef pair<K,V>* iterator;
+    typedef const pair<K,V>* const_iterator;
+    typedef K key_type;
+    typedef V mapped_type;
+
+    iterator insert(const pair<K,V>& kv) { e_.push_back(kv); return &e_[e_.size()-1]; }
+    template<class... A>
+    iterator emplace(A&&... a) { return insert(pair<K,V>(forward<A>(a)...)); }
+    iterator find(const K& k) {
+        for (unsigned i = 0; i < e_.size(); i++)
+            if (!(e_[i].first < k) && !(k < e_[i].first)) return &e_[i];
+        return end();
+    }
+    const_iterator find(const K& k) const {
+        for (unsigned i = 0; i < e_.size(); i++)
+            if (!(e_[i].first < k) && !(k < e_[i].first)) return &e_[i];
+        return end();
+    }
+    iterator begin()             { return e_.size() ? &e_[0] : 0; }
+    iterator end()               { return e_.size() ? &e_[e_.size()] : 0; }
+    const_iterator begin() const { return e_.size() ? &e_[0] : 0; }
+    const_iterator end() const   { return e_.size() ? &e_[e_.size()] : 0; }
+    unsigned size() const   { return e_.size(); }
+    bool empty() const      { return e_.empty(); }
+    void clear()            { e_.clear(); }
+    unsigned count(const K& k) const {
+        unsigned n = 0;
+        for (unsigned i = 0; i < e_.size(); i++)
+            if (!(e_[i].first < k) && !(k < e_[i].first)) n++;
+        return n;
+    }
+    void erase(iterator it) { e_.erase(&*it); }
+
+    // filtered range iterator — skips non-matching keys
+    class range_it {
+        const multimap* m_;
+        unsigned i_;
+        K k_;
+        void skip() {
+            while (i_ < m_->e_.size() &&
+                   (m_->e_[i_].first < k_ || k_ < m_->e_[i_].first)) i_++;
+        }
+    public:
+        range_it(const multimap* m, unsigned i, const K& k)
+            : m_(m), i_(i), k_(k) { skip(); }
+        range_it& operator++() { i_++; skip(); return *this; }
+        const pair<K,V>& operator*() const { return m_->e_[i_]; }
+        const pair<K,V>* operator->() const { return &m_->e_[i_]; }
+        bool operator!=(const range_it& o) const { return i_ != o.i_; }
+        bool operator==(const range_it& o) const { return i_ == o.i_; }
+    };
+    pair<range_it, range_it> equal_range(const K& k) const {
+        return { range_it(this, 0, k), range_it(this, e_.size(), k) };
+    }
+};
+}
+#endif

@@ -1,0 +1,413 @@
+#ifndef GEMXX_REGEX
+#define GEMXX_REGEX
+// Minimal std::regex — backtracking matcher with proper group semantics.
+// Supports: literals, . * + ? {n,m}, [class] ranges/^negation,
+// \d \w \s escapes, ^ $ anchors, | alternation, (…) groups (non-capturing,
+// nestable, quantifiable). sregex_iterator yields whole-match spans.
+#include "string"
+#include "vector"
+#include "stdexcept"
+extern "C" {
+char* strcpy(char*, const char*);
+}
+
+namespace std {
+
+class regex_error : public runtime_error {
+    string _w;
+public:
+    explicit regex_error(const string& w) : runtime_error(""), _w(w) {}
+    explicit regex_error(const char* w) : runtime_error(w) {}
+    const char* what() const override { return _w.empty() ? runtime_error::what() : _w.c_str(); }
+};
+
+namespace regex_constants {
+    enum flag_type { ECMAScript = 1, icase = 2 };
+    inline flag_type operator|(flag_type a, flag_type b) {
+        return (flag_type)((int)a | (int)b);
+    }
+    inline flag_type operator|=(flag_type& a, flag_type b) {
+        return a = a | b;
+    }
+}
+
+namespace re_impl {
+
+struct Piece {
+    enum Kind { LIT, ANY, CLS, GRP } kind;
+    char c;
+    char cls[64];
+    int neg;
+    int qmin, qmax;      // -1 = unbounded
+    int grp;             // GRP: index into regex::_groups
+    Piece() : kind(LIT), c(0), neg(0), qmin(1), qmax(1), grp(-1) { cls[0] = 0; }
+};
+
+struct Seq {
+    vector<Piece> pieces;
+    bool anchored_start;
+    bool anchored_end;
+    Seq() : anchored_start(false), anchored_end(false) {}
+};
+
+inline int foldc(int c, bool icase) {
+    if (icase && c >= 'A' && c <= 'Z') return c + 32;
+    return c;
+}
+
+inline bool in_class(const char* cls, char c, bool icase) {
+    c = (char)foldc(c, icase);
+    for (int i = 0; cls[i]; ) {
+        if (cls[i+1] == '-' && cls[i+2]) {
+            char lo = (char)foldc(cls[i], icase);
+            char hi = (char)foldc(cls[i+2], icase);
+            if (c >= lo && c <= hi) return true;
+            i += 3;
+        } else {
+            if (foldc(cls[i], icase) == c) return true;
+            i++;
+        }
+    }
+    return false;
+}
+
+inline bool piece_hit(const Piece& pc, char c, bool icase) {
+    switch (pc.kind) {
+    case Piece::LIT: return foldc(pc.c, icase) == foldc(c, icase);
+    case Piece::ANY: return c != 0;
+    case Piece::CLS: {
+        bool in = in_class(pc.cls, c, icase);
+        return pc.neg ? !in : in;
+    }
+    default: return false;
+    }
+}
+
+inline void read_quant(const char*& p, Piece& pc) {
+    if (*p == '*')      { pc.qmin = 0; pc.qmax = -1; p++; }
+    else if (*p == '+') { pc.qmin = 1; pc.qmax = -1; p++; }
+    else if (*p == '?') { pc.qmin = 0; pc.qmax = 1;  p++; }
+    else if (*p == '{') {
+        p++;
+        int lo = 0, hi = -1;
+        while (*p >= '0' && *p <= '9') lo = lo * 10 + (*p++ - '0');
+        if (*p == ',') {
+            p++;
+            if (*p >= '0' && *p <= '9') {
+                hi = 0;
+                while (*p >= '0' && *p <= '9') hi = hi * 10 + (*p++ - '0');
+            }
+        } else hi = lo;
+        if (*p == '}') p++;
+        pc.qmin = lo; pc.qmax = hi;
+    }
+    if (*p == '?') p++;   // lazy marker — we stay greedy, just accept it
+}
+
+} // namespace re_impl
+
+class regex {
+public:
+    typedef regex_constants::flag_type flag_type;
+    regex() : _icase(false) {}
+    regex(const string& pat) : _icase(false) { assign(pat, regex_constants::ECMAScript); }
+    regex(const string& pat, flag_type f) : _icase(false) { assign(pat, f); }
+
+    void assign(const string& pat, flag_type f) {
+        _pattern = pat;
+        _icase = ((int)f & (int)regex_constants::icase) != 0;
+        _alts.clear();
+        _groups.clear();
+        const char* p = pat.c_str();
+        while (*p) {
+            re_impl::Seq sq;
+            bool astart = false;
+            p = parse_seq(p, sq.pieces, &sq.anchored_end, &astart);
+            sq.anchored_start = astart;
+            _alts.push_back(sq);
+            while (*p == ')') p++;   // unbalanced close — skip
+        }
+        if (_alts.empty()) {
+            re_impl::Seq sq;
+            _alts.push_back(sq);     // empty pattern = empty alt
+        }
+    }
+
+    bool search(const string& s, int* ms = 0, int* me = 0) const {
+        for (unsigned a = 0; a < _alts.size(); a++) {
+            const re_impl::Seq& sq = _alts[a];
+            if (sq.anchored_start) {
+                int e = -1;
+                if (run(sq.pieces, 0, s, 0, 0, sq.anchored_end, &e)) {
+                    if (ms) *ms = 0;
+                    if (me) *me = e;
+                    return true;
+                }
+                continue;
+            }
+            for (int start = 0; start <= (int)s.size(); start++) {
+                int e = -1;
+                if (run(sq.pieces, 0, s, start, 0, sq.anchored_end, &e)) {
+                    if (ms) *ms = start;
+                    if (me) *me = e;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    bool match_exact(const string& s) const {
+        int ms, me;
+        return search(s, &ms, &me) && ms == 0 && me == (int)s.size();
+    }
+
+    string _pattern;
+    bool _icase;
+    vector<re_impl::Seq>   _alts;
+    vector<vector<re_impl::Seq> > _groups;   // group i -> its alternatives
+
+private:
+    // --- parser ---
+    // parse pieces until | ) or EOS; returns new p; sets astart on leading ^,
+    // aend on trailing $ before terminator
+    const char* parse_seq(const char* p, vector<re_impl::Piece>& out,
+                          bool* aend, bool* astart = 0) {
+        *aend = false;
+        if (astart) *astart = false;
+        if (*p == '^') { if (astart) *astart = true; p++; }
+        while (*p && *p != '|' && *p != ')') {
+            if (*p == '$' && (!p[1] || p[1] == '|' || p[1] == ')')) {
+                *aend = true; p++; continue;
+            }
+            re_impl::Piece pc;
+            if (*p == '(') {
+                p++;
+                pc.kind = re_impl::Piece::GRP;
+                pc.grp = (int)_groups.size();
+                _groups.push_back(vector<re_impl::Seq>());
+                vector<re_impl::Seq>& galts = _groups[pc.grp];
+                for (;;) {
+                    re_impl::Seq gs;
+                    bool gaend = false;
+                    p = parse_seq(p, gs.pieces, &gaend, 0);
+                    gs.anchored_start = false;
+                    gs.anchored_end = gaend;   // $ inside group = EOS of input? treat as end-of-input
+                    galts.push_back(gs);
+                    if (*p == '|') { p++; continue; }
+                    break;
+                }
+                if (*p == ')') p++;
+                re_impl::read_quant(p, pc);
+                out.push_back(pc);
+                continue;
+            }
+            if (*p == '\\' && p[1]) {
+                p++;
+                switch (*p) {
+                case 'd': pc.kind = re_impl::Piece::CLS; strcpy(pc.cls, "0-9"); break;
+                case 'w': pc.kind = re_impl::Piece::CLS; strcpy(pc.cls, "a-zA-Z0-9_"); break;
+                case 's': pc.kind = re_impl::Piece::CLS; strcpy(pc.cls, " \t\n\r"); break;
+                case 'D': pc.kind = re_impl::Piece::CLS; strcpy(pc.cls, "0-9"); pc.neg = 1; break;
+                case 'W': pc.kind = re_impl::Piece::CLS; strcpy(pc.cls, "a-zA-Z0-9_"); pc.neg = 1; break;
+                case 'S': pc.kind = re_impl::Piece::CLS; strcpy(pc.cls, " \t\n\r"); pc.neg = 1; break;
+                case 'n': pc.kind = re_impl::Piece::LIT; pc.c = '\n'; break;
+                case 't': pc.kind = re_impl::Piece::LIT; pc.c = '\t'; break;
+                case 'r': pc.kind = re_impl::Piece::LIT; pc.c = '\r'; break;
+                default:  pc.kind = re_impl::Piece::LIT; pc.c = *p; break;
+                }
+                p++;
+            } else if (*p == '.') {
+                pc.kind = re_impl::Piece::ANY; p++;
+            } else if (*p == '[') {
+                pc.kind = re_impl::Piece::CLS; p++;
+                if (*p == '^') { pc.neg = 1; p++; }
+                int i = 0;
+                while (*p && (*p != ']' || i == 0) && i < 63)
+                    pc.cls[i++] = *p++;
+                pc.cls[i] = 0;
+                if (*p == ']') p++;
+            } else {
+                pc.kind = re_impl::Piece::LIT; pc.c = *p++;
+            }
+            re_impl::read_quant(p, pc);
+            out.push_back(pc);
+        }
+        if (*p == '|') p++;
+        return p;
+    }
+
+    // --- matcher: explicit-continuation backtracking ---
+    // A Frame is one link in the continuation chain:
+    //   - seq/i:  "match pieces seq[i..] next"
+    //   - rep_pc: "decide whether to take another rep of this group piece"
+    // Frames live on the C++ stack via recursion.
+    struct Frame {
+        const vector<re_impl::Piece>* seq;
+        int i;
+        const re_impl::Piece* rep_pc;
+        int rep_n;
+        int rep_last_sp;     // string pos where current rep started (empty-loop guard)
+        const Frame* next;
+    };
+
+    bool cont(const Frame* f, const string& s, int sp, bool aend, int* end) const {
+        if (!f) {
+            if (aend && sp != (int)s.size()) return false;
+            if (end) *end = sp;
+            return true;
+        }
+        if (f->rep_pc) {
+            const re_impl::Piece& pc = *f->rep_pc;
+            // greedy: try one more rep first (unless it would loop on empty)
+            if ((pc.qmax < 0 || f->rep_n < pc.qmax) &&
+                !(f->rep_n > 0 && f->rep_last_sp == sp)) {
+                const vector<re_impl::Seq>& galts = _groups[pc.grp];
+                for (unsigned g = 0; g < galts.size(); g++) {
+                    Frame rf;                  // after one rep: rep decision again
+                    rf.seq = 0; rf.i = 0;
+                    rf.rep_pc = f->rep_pc;
+                    rf.rep_n = f->rep_n + 1;
+                    rf.rep_last_sp = sp;
+                    rf.next = f->next;
+                    Frame gf;                  // match the group alt's pieces
+                    gf.seq = &galts[g].pieces; gf.i = 0;
+                    gf.rep_pc = 0; gf.rep_n = 0; gf.rep_last_sp = 0;
+                    gf.next = &rf;
+                    if (cont(&gf, s, sp, aend, end)) return true;
+                }
+            }
+            if (f->rep_n >= pc.qmin)
+                return cont(f->next, s, sp, aend, end);
+            return false;
+        }
+        const vector<re_impl::Piece>& ps = *f->seq;
+        if (f->i >= (int)ps.size())
+            return cont(f->next, s, sp, aend, end);
+        const re_impl::Piece& pc = ps[f->i];
+        if (pc.kind == re_impl::Piece::GRP) {
+            // take one rep, then a rep-decision frame
+            const vector<re_impl::Seq>& galts = _groups[pc.grp];
+            Frame rf;
+            rf.seq = 0; rf.i = 0;
+            rf.rep_pc = &pc;
+            rf.rep_n = 1;
+            rf.rep_last_sp = sp;
+            Frame nf;
+            nf.seq = f->seq; nf.i = f->i + 1;
+            nf.rep_pc = 0; nf.rep_n = 0; nf.rep_last_sp = 0;
+            nf.next = f->next;
+            rf.next = &nf;
+            for (unsigned g = 0; g < galts.size(); g++) {
+                Frame gf;
+                gf.seq = &galts[g].pieces; gf.i = 0;
+                gf.rep_pc = 0; gf.rep_n = 0; gf.rep_last_sp = 0;
+                gf.next = &rf;
+                if (cont(&gf, s, sp, aend, end)) return true;
+            }
+            if (pc.qmin == 0) {
+                // zero reps — skip the group entirely
+                if (cont(&nf, s, sp, aend, end)) return true;
+            }
+            return false;
+        }
+        // char atom — greedy count then backtrack
+        int max_rep = (pc.qmax < 0) ? (int)s.size() - sp : pc.qmax;
+        int cnt = 0;
+        while (cnt < max_rep && sp + cnt < (int)s.size() &&
+               re_impl::piece_hit(pc, s[sp + cnt], _icase)) cnt++;
+        for (int take = cnt; take >= pc.qmin; take--) {
+            Frame nf;
+            nf.seq = f->seq; nf.i = f->i + 1;
+            nf.rep_pc = 0; nf.rep_n = 0; nf.rep_last_sp = 0;
+            nf.next = f->next;
+            if (cont(&nf, s, sp + take, aend, end)) return true;
+        }
+        return false;
+    }
+
+    bool run(const vector<re_impl::Piece>& ps, int pi, const string& s, int sp,
+             const Frame* f, bool aend, int* end) const {
+        Frame top;
+        top.seq = &ps; top.i = pi;
+        top.rep_pc = 0; top.rep_n = 0; top.rep_last_sp = 0;
+        top.next = f;
+        return cont(&top, s, sp, aend, end);
+    }
+};
+
+typedef regex basic_regex;
+
+inline bool regex_search(const string& s, const regex& re) {
+    return re.search(s);
+}
+inline bool regex_match(const string& s, const regex& re) {
+    return re.match_exact(s);
+}
+inline bool regex_search(const char* s, const regex& re) {
+    return re.search(string(s));
+}
+inline bool regex_match(const char* s, const regex& re) {
+    return re.match_exact(string(s));
+}
+
+struct smatch {
+    string _m;
+    int _pos, _len;
+    smatch() : _pos(0), _len(0) {}
+    string str() const { return _m; }
+    int position() const { return _pos; }
+    int length() const   { return _len; }
+};
+
+class sregex_iterator {
+    const string* _s;
+    regex _re;
+    int _pos, _ms, _me;
+    bool _done;
+    string _str;
+    smatch _cur;
+    void find() {
+        if (_pos > (int)_s->size()) { _done = true; return; }
+        string tail = _s->substr(_pos);
+        int ms, me;
+        if (_re.search(tail, &ms, &me) && me > ms) {
+            _ms = _pos + ms; _me = _pos + me;
+        } else if (_re.search(tail, &ms, &me)) {
+            _ms = _pos + ms; _me = _pos + me + 1;
+            if (_me > (int)_s->size()) _me = (int)_s->size();
+        } else { _done = true; return; }
+        _cur._m = _str.substr(_ms, _me - _ms);
+        _cur._pos = _ms; _cur._len = _me - _ms;
+    }
+public:
+    sregex_iterator() : _s(0), _pos(0), _ms(0), _me(0), _done(true) {}
+    sregex_iterator(const char* b, const char* e, const regex& re)
+        : _pos(0), _ms(0), _me(0), _done(false) {
+        _str = string(b, (unsigned)(e - b));
+        _s = &_str;
+        _re = re;
+        find();
+    }
+    sregex_iterator(const string& str, const regex& re)
+        : _pos(0), _ms(0), _me(0), _done(false) {
+        _str = str;
+        _s = &_str;
+        _re = re;
+        find();
+    }
+    const smatch& operator*() const { return _cur; }
+    const smatch* operator->() const { return &_cur; }
+    sregex_iterator& operator++() {
+        if (!_done) { _pos = (_me > _ms) ? _me : _me + 1; find(); }
+        return *this;
+    }
+    bool operator!=(const sregex_iterator& o) const {
+        if (_done && o._done) return false;
+        if (_done != o._done) return true;
+        return _ms != o._ms;
+    }
+    bool operator==(const sregex_iterator& o) const { return !(*this != o); }
+};
+
+} // namespace std
+#endif

@@ -1,0 +1,14 @@
+#ifndef GEMXX_CINTTYPES
+#define GEMXX_CINTTYPES
+// PRI macros — our printf takes %d %u %x %lld; PRIu64 → "llu" won't format but
+// keeps source compat (Taskwarrior prints numbers via format() anyway).
+#include <stdint.h>
+#define PRId64 "lld"
+#define PRIi64 "lld"
+#define PRIu64 "llu"
+#define PRIx64 "llx"
+#define PRId32 "d"
+#define PRIu32 "u"
+#define PRIx32 "x"
+#define PRIuMAX "llu"
+#endif

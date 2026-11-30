@@ -1,0 +1,50 @@
+#ifndef GEMXX_ITERATOR
+#define GEMXX_ITERATOR
+// Minimal iterator utilities: back_insert_iterator, iterator_traits.
+namespace std {
+
+template<class C>
+class back_insert_iterator {
+    C* _c;
+public:
+    typedef back_insert_iterator<C> type;
+    explicit back_insert_iterator(C& c) : _c(&c) {}
+    back_insert_iterator& operator=(const typename C::value_type& v) {
+        _c->push_back(v);
+        return *this;
+    }
+    back_insert_iterator& operator*()  { return *this; }
+    back_insert_iterator& operator++() { return *this; }
+    back_insert_iterator& operator++(int) { return *this; }
+};
+
+template<class C>
+back_insert_iterator<C> back_inserter(C& c) {
+    return back_insert_iterator<C>(c);
+}
+
+template<class It>
+struct iterator_traits {
+    typedef typename It::value_type value_type;
+    typedef int difference_type;
+    typedef typename It::value_type* pointer;
+    typedef typename It::value_type& reference;
+};
+
+template<class T>
+struct iterator_traits<T*> {
+    typedef T value_type;
+    typedef int difference_type;
+    typedef T* pointer;
+    typedef T& reference;
+};
+
+template<class It>
+int distance(It first, It last) {
+    int n = 0;
+    for (; first != last; ++first) n++;
+    return n;
+}
+
+} // namespace std
+#endif

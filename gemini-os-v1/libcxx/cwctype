@@ -1,0 +1,11 @@
+#ifndef GEMXX_CWCTYPE
+#define GEMXX_CWCTYPE
+#include <wctype.h>
+namespace std {
+using ::wint_t; using ::wctype_t;
+using ::iswalnum; using ::iswalpha; using ::iswblank; using ::iswcntrl;
+using ::iswdigit; using ::iswgraph; using ::iswlower; using ::iswprint;
+using ::iswpunct; using ::iswspace; using ::iswupper; using ::iswxdigit;
+using ::towlower; using ::towupper;
+}
+#endif

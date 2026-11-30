@@ -1,0 +1,19 @@
+# Gemini OS package index — "<name> <file> <description>"
+pkgdemo PKGDEMO.GPK demo package: hello app + data file
+task TASK.ELF taskwarrior clone
+sqlite SQLITE.ELF sqlite3 shell — real db engine
+qjs QJS.GPK quickjs + demo script
+lua LUA.GPK lua + demo script
+mpy MPY.ELF micropython repl
+zmachine ZPKG.GPK z-machine + demo story
+jvm JVM.GPK uJ JVM + java/kotlin packs
+tools TOOLS.GPK hexdump + base64 utils
+game2048 G2048.GPK 2048 console game
+coreutils COREUTILS.GPK grep wc head tail sort uniq tar more
+ed ED.GPK classic unix line editor
+gsh GSH.ELF gemini shell — pipelines/jobs
+dna DNA.ELF .NET cil runtime
+wasm WASM.ELF wasm3 runtime
+dosbox DOSBOX.ELF x86 pc emulator
+winebox WINEBOX.ELF win32 pe loader
+# direct-url installs: install http://host/<file>.ELF

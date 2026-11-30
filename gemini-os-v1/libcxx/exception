@@ -1,0 +1,37 @@
+#ifndef GEMXX_EXCEPTION
+#define GEMXX_EXCEPTION
+// std exception hierarchy — self-contained (no std::string dependency) so
+// <string> itself can throw. Message must outlive the exception (all current
+// throw sites pass string literals).
+namespace std {
+class exception {
+public:
+    virtual ~exception() {}
+    virtual const char* what() const { return "exception"; }
+};
+class runtime_error : public exception {
+    const char* _w;
+public:
+    explicit runtime_error(const char* w) : _w(w ? w : "") {}
+    const char* what() const override { return _w; }
+};
+class logic_error : public exception {
+    const char* _w;
+public:
+    explicit logic_error(const char* w) : _w(w ? w : "") {}
+    const char* what() const override { return _w; }
+};
+class out_of_range : public exception {
+    const char* _w;
+public:
+    explicit out_of_range(const char* w) : _w(w ? w : "") {}
+    const char* what() const override { return _w; }
+};
+class invalid_argument : public exception {
+    const char* _w;
+public:
+    explicit invalid_argument(const char* w) : _w(w ? w : "") {}
+    const char* what() const override { return _w; }
+};
+}
+#endif

@@ -1,0 +1,606 @@
+// gemini — Gemini OS runtime crate for no_std Rust apps.
+//
+// Thin idiomatic wrappers over the repo mini-libc (which itself wraps the
+// Gemini syscall ABI). Provides:
+//   - print!/println! macros (fd 1/2 writes)
+//   - fs::File, read_to_string, write
+//   - net::TcpStream / TcpListener / UdpSocket / resolve
+//   - process::exit / pid / spawn / sleep_ms
+//   - the #[global_allocator] (libc malloc), #[panic_handler], and the
+//     freestanding linker stubs — linked into every app that depends on us.
+//
+// Conventions: sockets are nonblocking at the kernel level; the wrappers
+// here poll EAGAIN/EINPROGRESS to offer blocking-style APIs, matching how
+// DNA and the C tests drive them. Errors carry raw errno values.
+#![no_std]
+#![crate_name = "gemini"]
+
+extern crate alloc;
+
+use alloc::ffi::CString;
+use core::fmt;
+
+// ---------------------------------------------------------------------------
+// libc externs
+// ---------------------------------------------------------------------------
+pub(crate) mod ffi {
+    extern "C" {
+        pub fn write(fd: i32, buf: *const u8, n: u32) -> i32;
+        pub fn read(fd: i32, buf: *mut u8, n: u32) -> i32;
+        pub fn open(path: *const u8, flags: i32) -> i32;
+        pub fn close(fd: i32) -> i32;
+        pub fn lseek(fd: i32, off: i32, whence: i32) -> i32;
+        pub fn usleep(usec: u32) -> i32;
+        pub fn getpid() -> i32;
+        pub fn spawn(path: *const u8, args: *const u8) -> i32;
+        pub fn exit(code: i32) -> !;
+        pub fn socket(af: i32, ty: i32, proto: i32) -> i32;
+        pub fn connect(fd: i32, sa: *const SockAddrIn, len: i32) -> i32;
+        pub fn bind(fd: i32, sa: *const SockAddrIn, len: i32) -> i32;
+        pub fn listen(fd: i32, backlog: i32) -> i32;
+        pub fn accept(fd: i32, sa: *mut SockAddrIn, len: *mut u32) -> i32;
+        pub fn send(fd: i32, buf: *const u8, len: i32, flags: i32) -> i32;
+        pub fn recv(fd: i32, buf: *mut u8, len: i32, flags: i32) -> i32;
+        pub fn sendto(fd: i32, buf: *const u8, len: i32, flags: i32,
+                      sa: *const SockAddrIn, salen: i32) -> i32;
+        pub fn recvfrom(fd: i32, buf: *mut u8, len: i32, flags: i32,
+                        sa: *mut SockAddrIn, salen: *mut u32) -> i32;
+        pub fn shutdown(fd: i32, how: i32) -> i32;
+        pub fn getsockname(fd: i32, sa: *mut SockAddrIn, len: *mut u32) -> i32;
+        pub fn getpeername(fd: i32, sa: *mut SockAddrIn, len: *mut u32) -> i32;
+        pub fn gethostbyname(name: *const u8) -> *const Hostent;
+        pub fn tls_wrap(fd: i32, hostname: *const u8) -> i32;
+        pub static errno: i32;
+    }
+
+    #[repr(C)]
+    pub struct SockAddrIn {
+        pub sin_family: u16,
+        pub sin_port: u16,      // network byte order
+        pub sin_addr: u32,      // network byte order
+        pub sin_zero: [u8; 8],
+    }
+
+    #[repr(C)]
+    pub struct Hostent {
+        pub h_name: *mut u8,
+        pub h_aliases: *mut *mut u8,
+        pub h_addrtype: i16,
+        pub h_length: i16,
+        pub h_addr_list: *mut *mut u8,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// errors
+// ---------------------------------------------------------------------------
+#[derive(Clone, Copy)]
+pub struct Errno(pub i32);
+impl Errno {
+    pub const AGAIN: i32 = 11;        // EAGAIN / EWOULDBLOCK
+    pub const PIPE: i32 = 32;         // EPIPE
+    pub const INPROGRESS: i32 = 115;  // EINPROGRESS
+    pub const INVAL: i32 = 22;
+    pub fn code(self) -> i32 { self.0 }
+}
+impl fmt::Display for Errno {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "errno {}", self.0)
+    }
+}
+impl fmt::Debug for Errno {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Errno({})", self.0)
+    }
+}
+pub fn last_errno() -> i32 { unsafe { ffi::errno } }
+fn err<T>() -> Result<T, Errno> { Err(Errno(last_errno())) }
+
+fn cstr(s: &str) -> Result<CString, Errno> {
+    CString::new(s).map_err(|_| Errno(Errno::INVAL))
+}
+
+// ---------------------------------------------------------------------------
+// console output
+// ---------------------------------------------------------------------------
+pub fn print_str(s: &str) {
+    unsafe { ffi::write(1, s.as_ptr(), s.len() as u32); }
+}
+pub fn eprint_str(s: &str) {
+    unsafe { ffi::write(2, s.as_ptr(), s.len() as u32); }
+}
+
+struct Stdout;
+struct Stderr;
+impl fmt::Write for Stdout {
+    fn write_str(&mut self, s: &str) -> fmt::Result { print_str(s); Ok(()) }
+}
+impl fmt::Write for Stderr {
+    fn write_str(&mut self, s: &str) -> fmt::Result { eprint_str(s); Ok(()) }
+}
+
+pub fn _print(args: fmt::Arguments) {
+    let mut o = Stdout;
+    let _ = fmt::write(&mut o, args);
+}
+pub fn _eprint(args: fmt::Arguments) {
+    let mut o = Stderr;
+    let _ = fmt::write(&mut o, args);
+}
+
+#[macro_export]
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::_print(format_args!($($arg)*)) };
+}
+#[macro_export]
+macro_rules! println {
+    ()            => { $crate::_print(format_args!("\n")) };
+    ($($arg:tt)*) => { $crate::_print(format_args!("{}\n", format_args!($($arg)*))) };
+}
+#[macro_export]
+macro_rules! eprint {
+    ($($arg:tt)*) => { $crate::_eprint(format_args!($($arg)*)) };
+}
+#[macro_export]
+macro_rules! eprintln {
+    ()            => { $crate::_eprint(format_args!("\n")) };
+    ($($arg:tt)*) => { $crate::_eprint(format_args!("{}\n", format_args!($($arg)*))) };
+}
+
+// ---------------------------------------------------------------------------
+// process
+// ---------------------------------------------------------------------------
+pub mod process {
+    use super::{cstr, err, ffi, Errno};
+
+    pub fn exit(code: i32) -> ! { unsafe { ffi::exit(code) } }
+    pub fn pid() -> i32 { unsafe { ffi::getpid() } }
+    /// Sleep at least `ms` milliseconds (kernel tick granularity).
+    pub fn sleep_ms(ms: u32) { unsafe { ffi::usleep(ms * 1000); } }
+    /// Yield a scheduler tick — used by polling loops.
+    pub fn yield_now() { unsafe { ffi::usleep(1); } }
+
+    /// Spawn another /APPS binary (ELF or .GEXE path) — returns child pid.
+    pub fn spawn(path: &str, args: &str) -> Result<i32, Errno> {
+        let p = cstr(path)?;
+        let a = cstr(args)?;
+        let r = unsafe { ffi::spawn(p.as_ptr() as *const u8, a.as_ptr() as *const u8) };
+        if r < 0 { err() } else { Ok(r) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// files
+// ---------------------------------------------------------------------------
+pub mod fs {
+    use super::{cstr, err, ffi, Errno};
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    pub const O_RDONLY: i32 = 0;
+    pub const O_WRONLY: i32 = 1;
+    pub const O_RDWR: i32 = 2;
+    pub const O_CREAT: i32 = 0x40;
+    pub const O_EXCL: i32 = 0x80;
+    pub const O_TRUNC: i32 = 0x200;
+    pub const O_APPEND: i32 = 0x400;
+
+    /// Owned file descriptor; closes on drop.
+    pub struct File { fd: i32 }
+
+    impl File {
+        pub fn open(path: &str, flags: i32) -> Result<File, Errno> {
+            let p = cstr(path)?;
+            let r = unsafe { ffi::open(p.as_ptr() as *const u8, flags) };
+            if r < 0 { err() } else { Ok(File { fd: r }) }
+        }
+        pub fn create(path: &str) -> Result<File, Errno> {
+            File::open(path, O_WRONLY | O_CREAT | O_TRUNC)
+        }
+        pub fn open_read(path: &str) -> Result<File, Errno> {
+            File::open(path, O_RDONLY)
+        }
+        pub fn fd(&self) -> i32 { self.fd }
+        pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Errno> {
+            let r = unsafe { ffi::read(self.fd, buf.as_mut_ptr(), buf.len() as u32) };
+            if r < 0 { err() } else { Ok(r as usize) }
+        }
+        pub fn write(&mut self, buf: &[u8]) -> Result<usize, Errno> {
+            let r = unsafe { ffi::write(self.fd, buf.as_ptr(), buf.len() as u32) };
+            if r < 0 { err() } else { Ok(r as usize) }
+        }
+        pub fn write_all(&mut self, mut buf: &[u8]) -> Result<(), Errno> {
+            while !buf.is_empty() {
+                let n = self.write(buf)?;
+                buf = &buf[n..];
+            }
+            Ok(())
+        }
+        pub fn read_to_end(&mut self) -> Result<Vec<u8>, Errno> {
+            let mut out = Vec::new();
+            let mut tmp = [0u8; 512];
+            loop {
+                let n = self.read(&mut tmp)?;
+                if n == 0 { break; }
+                out.extend_from_slice(&tmp[..n]);
+            }
+            Ok(out)
+        }
+        pub fn seek_set(&mut self, pos: i32) -> Result<i32, Errno> {
+            let r = unsafe { ffi::lseek(self.fd, pos, 0) };
+            if r < 0 { err() } else { Ok(r) }
+        }
+        pub fn seek_end(&mut self) -> Result<i32, Errno> {
+            let r = unsafe { ffi::lseek(self.fd, 0, 2) };
+            if r < 0 { err() } else { Ok(r) }
+        }
+    }
+
+    impl Drop for File {
+        fn drop(&mut self) { unsafe { ffi::close(self.fd); } }
+    }
+
+    pub fn read_to_string(path: &str) -> Result<String, Errno> {
+        let mut f = File::open_read(path)?;
+        let v = f.read_to_end()?;
+        String::from_utf8(v).map_err(|_| Errno(Errno::INVAL))
+    }
+
+    pub fn write(path: &str, bytes: &[u8]) -> Result<(), Errno> {
+        let mut f = File::create(path)?;
+        f.write_all(bytes)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// networking
+// ---------------------------------------------------------------------------
+pub mod net {
+    use super::{cstr, err, ffi, last_errno, process, Errno};
+    use alloc::vec::Vec;
+    use core::mem::size_of;
+
+    const AF_INET: i32 = 2;
+    const SOCK_STREAM: i32 = 1;
+    const SOCK_DGRAM: i32 = 2;
+    const SHUT_RDWR: i32 = 2;
+
+    /// IPv4 socket address (kernel sockaddr_in layout).
+    pub struct SockAddr(ffi::SockAddrIn);
+
+    impl SockAddr {
+        pub fn new(ip: [u8; 4], port: u16) -> SockAddr {
+            // sin_addr must hold network-order octets in memory — the kernel
+            // copies the raw bytes and ntohl()s them. On LE that's the u32
+            // whose value is from_le_bytes(ip).
+            SockAddr(ffi::SockAddrIn {
+                sin_family: AF_INET as u16,
+                sin_port: port.to_be(),
+                sin_addr: u32::from_le_bytes(ip),
+                sin_zero: [0; 8],
+            })
+        }
+        pub fn any(port: u16) -> SockAddr { SockAddr::new([0, 0, 0, 0], port) }
+        pub fn ip(&self) -> [u8; 4] { self.0.sin_addr.to_le_bytes() }
+        pub fn port(&self) -> u16 { u16::from_be(self.0.sin_port) }
+    }
+
+    impl core::fmt::Display for SockAddr {
+        fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+            let ip = self.ip();
+            write!(f, "{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], self.port())
+        }
+    }
+
+    /// Resolve a hostname via the kernel DNS resolver (handles the async
+    /// SYS_SOCK_DNS polling internally). IPv4 only. The hostent holds
+    /// network-order octets like POSIX — to_le_bytes recovers them on LE.
+    pub fn resolve(name: &str) -> Result<[u8; 4], Errno> {
+        let n = cstr(name)?;
+        let h = unsafe { ffi::gethostbyname(n.as_ptr() as *const u8) };
+        if h.is_null() { return err(); }
+        let list = unsafe { (*h).h_addr_list };
+        if list.is_null() { return Err(Errno(Errno::INVAL)); }
+        let a0 = unsafe { *list };
+        if a0.is_null() { return Err(Errno(Errno::INVAL)); }
+        Ok(unsafe { (*(a0 as *const u32)).to_le_bytes() })
+    }
+
+    fn sock(ty: i32) -> Result<i32, Errno> {
+        let r = unsafe { ffi::socket(AF_INET, ty, 0) };
+        if r < 0 { err() } else { Ok(r) }
+    }
+    fn close_fd(fd: i32) { unsafe { ffi::close(fd); } }
+
+    /// Connected TCP socket. Kernel sockets are nonblocking; connect/read/
+    /// write poll EAGAIN-EINPROGRESS so these APIs behave like blocking ones.
+    pub struct TcpStream { fd: i32 }
+
+    impl TcpStream {
+        pub fn connect(ip: [u8; 4], port: u16) -> Result<TcpStream, Errno> {
+            let fd = sock(SOCK_STREAM)?;
+            let sa = SockAddr::new(ip, port);
+            // Nonblocking connect polls EINPROGRESS — bounded so unreachable
+            // hosts can't hang the app (kernel also reports refusal itself).
+            for _ in 0..2000 {
+                let r = unsafe {
+                    ffi::connect(fd, &sa.0 as *const _, size_of::<ffi::SockAddrIn>() as i32)
+                };
+                if r == 0 { return Ok(TcpStream { fd }); }
+                let e = last_errno();
+                if e == Errno::INPROGRESS { process::yield_now(); continue; }
+                close_fd(fd);
+                return Err(Errno(e));
+            }
+            close_fd(fd);
+            Err(Errno(Errno::INPROGRESS))
+        }
+
+        /// TLS over TCP: resolve + connect + BearSSL handshake via the kernel
+        /// (SYS_SOCK_TLS_CONNECT). send/recv then run encrypted transparently.
+        /// One TLS session exists system-wide — EBUSY if another is active.
+        pub fn connect_tls(name: &str, port: u16) -> Result<TcpStream, Errno> {
+            let n = cstr(name)?;
+            let stream = TcpStream::connect_host(name, port)?;
+            for _ in 0..3000 {
+                let r = unsafe { ffi::tls_wrap(stream.fd, n.as_ptr() as *const u8) };
+                if r == 0 { return Ok(stream); }
+                let e = last_errno();
+                if e == Errno::INPROGRESS { process::yield_now(); continue; }
+                return Err(Errno(e));   // stream dropped → close(fd)
+            }
+            Err(Errno(Errno::INPROGRESS))
+        }
+
+        pub fn connect_host(name: &str, port: u16) -> Result<TcpStream, Errno> {
+            let ip = resolve(name)?;
+            TcpStream::connect(ip, port)
+        }
+
+        pub fn fd(&self) -> i32 { self.fd }
+
+        /// Blocking read — retries EAGAIN until data, EOF (0) or error.
+        pub fn read(&self, buf: &mut [u8]) -> Result<usize, Errno> {
+            loop {
+                let r = unsafe { ffi::recv(self.fd, buf.as_mut_ptr(), buf.len() as i32, 0) };
+                if r >= 0 { return Ok(r as usize); }
+                let e = last_errno();
+                if e == Errno::AGAIN { process::yield_now(); continue; }
+                return Err(Errno(e));
+            }
+        }
+
+        /// Nonblocking single-attempt read. Ok(None) = would block.
+        pub fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Errno> {
+            let r = unsafe { ffi::recv(self.fd, buf.as_mut_ptr(), buf.len() as i32, 0) };
+            if r >= 0 { return Ok(Some(r as usize)); }
+            let e = last_errno();
+            if e == Errno::AGAIN { return Ok(None); }
+            Err(Errno(e))
+        }
+
+        pub fn write(&self, buf: &[u8]) -> Result<usize, Errno> {
+            loop {
+                let r = unsafe { ffi::send(self.fd, buf.as_ptr(), buf.len() as i32, 0) };
+                if r >= 0 { return Ok(r as usize); }
+                let e = last_errno();
+                if e == Errno::AGAIN { process::yield_now(); continue; }
+                return Err(Errno(e));
+            }
+        }
+
+        pub fn write_all(&self, mut buf: &[u8]) -> Result<(), Errno> {
+            while !buf.is_empty() {
+                let n = self.write(buf)?;
+                buf = &buf[n..];
+            }
+            Ok(())
+        }
+
+        pub fn read_to_end(&self) -> Result<Vec<u8>, Errno> {
+            let mut out = Vec::new();
+            let mut tmp = [0u8; 512];
+            loop {
+                let n = self.read(&mut tmp)?;
+                if n == 0 { break; }
+                out.extend_from_slice(&tmp[..n]);
+            }
+            Ok(out)
+        }
+
+        pub fn peer_addr(&self) -> Result<SockAddr, Errno> {
+            let mut sa = ffi::SockAddrIn {
+                sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8],
+            };
+            let mut l = size_of::<ffi::SockAddrIn>() as u32;
+            let r = unsafe { ffi::getpeername(self.fd, &mut sa, &mut l) };
+            if r < 0 { err() } else { Ok(SockAddr(sa)) }
+        }
+
+        pub fn local_addr(&self) -> Result<SockAddr, Errno> {
+            let mut sa = ffi::SockAddrIn {
+                sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8],
+            };
+            let mut l = size_of::<ffi::SockAddrIn>() as u32;
+            let r = unsafe { ffi::getsockname(self.fd, &mut sa, &mut l) };
+            if r < 0 { err() } else { Ok(SockAddr(sa)) }
+        }
+
+        pub fn shutdown(&self) -> Result<(), Errno> {
+            let r = unsafe { ffi::shutdown(self.fd, SHUT_RDWR) };
+            if r < 0 { err() } else { Ok(()) }
+        }
+    }
+
+    impl Drop for TcpStream {
+        fn drop(&mut self) { close_fd(self.fd); }
+    }
+
+    /// Bound TCP listener. accept() returns Err(EAGAIN)-shaped Result via
+    /// try_accept; accept() polls.
+    pub struct TcpListener { fd: i32 }
+
+    impl TcpListener {
+        pub fn bind(ip: [u8; 4], port: u16, backlog: i32) -> Result<TcpListener, Errno> {
+            let fd = sock(SOCK_STREAM)?;
+            let sa = SockAddr::new(ip, port);
+            let r = unsafe {
+                ffi::bind(fd, &sa.0 as *const _, size_of::<ffi::SockAddrIn>() as i32)
+            };
+            if r < 0 { close_fd(fd); return err(); }
+            let r = unsafe { ffi::listen(fd, backlog) };
+            if r < 0 { close_fd(fd); return err(); }
+            Ok(TcpListener { fd })
+        }
+
+        /// Blocking accept — polls the pending queue.
+        pub fn accept(&self) -> Result<(TcpStream, SockAddr), Errno> {
+            loop {
+                match self.try_accept()? {
+                    Some(v) => return Ok(v),
+                    None => process::yield_now(),
+                }
+            }
+        }
+
+        pub fn try_accept(&self) -> Result<Option<(TcpStream, SockAddr)>, Errno> {
+            let mut sa = ffi::SockAddrIn {
+                sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8],
+            };
+            let mut l = size_of::<ffi::SockAddrIn>() as u32;
+            let r = unsafe { ffi::accept(self.fd, &mut sa, &mut l) };
+            if r >= 0 { return Ok(Some((TcpStream { fd: r }, SockAddr(sa)))); }
+            let e = last_errno();
+            if e == Errno::AGAIN { return Ok(None); }
+            Err(Errno(e))
+        }
+
+        pub fn local_addr(&self) -> Result<SockAddr, Errno> {
+            let mut sa = ffi::SockAddrIn {
+                sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8],
+            };
+            let mut l = size_of::<ffi::SockAddrIn>() as u32;
+            let r = unsafe { ffi::getsockname(self.fd, &mut sa, &mut l) };
+            if r < 0 { err() } else { Ok(SockAddr(sa)) }
+        }
+    }
+
+    impl Drop for TcpListener {
+        fn drop(&mut self) { close_fd(self.fd); }
+    }
+
+    /// Unbound or bound UDP socket.
+    pub struct UdpSocket { fd: i32 }
+
+    impl UdpSocket {
+        pub fn bind(ip: [u8; 4], port: u16) -> Result<UdpSocket, Errno> {
+            let fd = sock(SOCK_DGRAM)?;
+            let sa = SockAddr::new(ip, port);
+            let r = unsafe {
+                ffi::bind(fd, &sa.0 as *const _, size_of::<ffi::SockAddrIn>() as i32)
+            };
+            if r < 0 { close_fd(fd); return err(); }
+            Ok(UdpSocket { fd })
+        }
+        pub fn send_to(&self, buf: &[u8], ip: [u8; 4], port: u16) -> Result<usize, Errno> {
+            let sa = SockAddr::new(ip, port);
+            loop {
+                let r = unsafe {
+                    ffi::sendto(self.fd, buf.as_ptr(), buf.len() as i32, 0,
+                                &sa.0 as *const _, size_of::<ffi::SockAddrIn>() as i32)
+                };
+                if r >= 0 { return Ok(r as usize); }
+                let e = last_errno();
+                if e == Errno::AGAIN { process::yield_now(); continue; }
+                return Err(Errno(e));
+            }
+        }
+        /// Blocking receive — returns (bytes, sender).
+        pub fn recv_from(&self, buf: &mut [u8]) -> Result<(usize, SockAddr), Errno> {
+            let mut sa = ffi::SockAddrIn {
+                sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8],
+            };
+            let mut l = size_of::<ffi::SockAddrIn>() as u32;
+            loop {
+                let r = unsafe {
+                    ffi::recvfrom(self.fd, buf.as_mut_ptr(), buf.len() as i32, 0,
+                                  &mut sa, &mut l)
+                };
+                if r >= 0 { return Ok((r as usize, SockAddr(sa))); }
+                let e = last_errno();
+                if e == Errno::AGAIN { process::yield_now(); continue; }
+                return Err(Errno(e));
+            }
+        }
+        pub fn try_recv_from(&self, buf: &mut [u8]) -> Result<Option<(usize, SockAddr)>, Errno> {
+            let mut sa = ffi::SockAddrIn {
+                sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8],
+            };
+            let mut l = size_of::<ffi::SockAddrIn>() as u32;
+            let r = unsafe {
+                ffi::recvfrom(self.fd, buf.as_mut_ptr(), buf.len() as i32, 0,
+                              &mut sa, &mut l)
+            };
+            if r >= 0 { return Ok(Some((r as usize, SockAddr(sa)))); }
+            let e = last_errno();
+            if e == Errno::AGAIN { return Ok(None); }
+            Err(Errno(e))
+        }
+    }
+
+    impl Drop for UdpSocket {
+        fn drop(&mut self) { close_fd(self.fd); }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// freestanding glue — linked into every app via the rlib
+// ---------------------------------------------------------------------------
+use core::alloc::{GlobalAlloc, Layout};
+use core::panic::PanicInfo;
+
+extern "C" {
+    fn malloc(n: usize) -> *mut u8;
+    fn free(p: *mut u8);
+    fn exit(code: i32) -> !;
+}
+
+struct GeminiAlloc;
+unsafe impl GlobalAlloc for GeminiAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 { malloc(layout.size()) }
+    unsafe fn dealloc(&self, p: *mut u8, _layout: Layout) { free(p) }
+}
+#[global_allocator]
+static ALLOC: GeminiAlloc = GeminiAlloc;
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    eprint_str("RUST PANIC: ");
+    if let Some(loc) = info.location() {
+        eprint_str(loc.file());
+        eprint_str(":");
+        // print line via a tiny u32 formatter (no alloc in panic path)
+        let mut buf = [0u8; 10];
+        let mut n = loc.line();
+        let mut i = 10;
+        if n == 0 { buf[9] = b'0'; i = 9; }
+        while n > 0 { i -= 1; buf[i] = b'0' + (n % 10) as u8; n /= 10; }
+        unsafe {
+            ffi::write(2, buf[i..].as_ptr(), (10 - i) as u32);
+        }
+    }
+    unsafe { exit(101) }
+}
+
+// Prebuilt core/alloc objects carry unwind refs; panic=abort means these
+// never execute. Stack probes are unneeded — user stacks are eagerly mapped.
+#[no_mangle]
+pub extern "C" fn rust_eh_personality() -> i32 { 0 }
+#[no_mangle]
+pub extern "C" fn _Unwind_Resume() -> ! { unsafe { exit(3) } }
+#[no_mangle]
+pub extern "C" fn __rust_probestack() {}
+#[no_mangle]
+pub extern "C" fn ___chkstk_ms() {}
+#[no_mangle]
+pub extern "C" fn _alloca() -> ! { unsafe { exit(3) } }

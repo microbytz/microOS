@@ -1,0 +1,3 @@
+Get-Item "C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\filesystem_icon_64.bmp" | Select-Object Name, @{Name="SizeBytes";Expression={$_.Length}}
+Get-Item "C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\texteditor_icon_64.bmp" | Select-Object Name, @{Name="SizeBytes";Expression={$_.Length}}
+Get-Item "C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\calculator_icon_64.bmp" | Select-Object Name, @{Name="SizeBytes";Expression={$_.Length}}

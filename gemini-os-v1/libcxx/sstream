@@ -1,0 +1,204 @@
+#ifndef GEMXX_SSTREAM
+#define GEMXX_SSTREAM
+#include <string>
+#include <stdlib.h>
+#include <stdio.h>
+#include <ctype.h>
+
+namespace std {
+
+class ostream;
+typedef ostream& (*ostream_manip)(ostream&);
+
+class streambuf {
+public:
+    string _buf;
+    virtual ~streambuf() {}
+    virtual int sputc(char c) { _buf += c; return (unsigned char)c; }
+    virtual void flush_buf() {}
+    string str() const { return _buf; }
+    void str(const string& s) { _buf = s; }
+};
+
+class ios_base {
+public:
+    enum fmtflags { dec=1, oct_flag=2, hex=3, fixed=4, scientific=8,
+                    left=16, right=32, internal=64 };
+    enum field { basefield=3, floatfield=12, adjustfield=112 };
+    // openmode bits (as static consts so ios_base::out etc. resolve)
+    static const int in     = 1;
+    static const int out    = 2;
+    static const int app    = 4;
+    static const int binary = 8;
+    static const int ate    = 16;
+    static const int trunc  = 32;
+    static void sync_with_stdio(bool = true) {}
+};
+
+class ostream : public ios_base {
+public:
+    streambuf* _sb;
+    bool _own;
+    int _width, _prec, _base, _floatfmt;
+    char _fill;
+    ostream(streambuf* sb = 0)
+        : _sb(sb), _own(false), _width(0), _prec(6), _base(10),
+          _floatfmt(0), _fill(' '), _adjust(0) {}
+    virtual ~ostream() { if (_own) delete _sb; }
+
+    ostream& put(char c) { if (_sb) _sb->sputc(c); return *this; }
+    ostream& write(const char* s, int n) { while (n--) put(*s++); return *this; }
+    ostream& flush() { if (_sb) _sb->flush_buf(); return *this; }
+
+    ostream& width(int w)      { _width = w; return *this; }
+    ostream& precision(int p)  { _prec = p; return *this; }
+    ostream& setf(int f, int field) {
+        if (field == basefield)
+            _base = (f == hex) ? 16 : (f == oct_flag) ? 8 : 10;
+        if (field == floatfield) _floatfmt = f;
+        if (field == adjustfield)
+            _adjust = (f == left) ? 1 : 0;
+        return *this;
+    }
+    ostream& setf(int f) { _floatfmt = f; return *this; }
+
+    int _adjust;   // 0 = right (default), 1 = left
+    // emit a formatted token, honoring width/fill/adjustfield
+    void emit(const char* s, int n) {
+        int pad = _width - n;
+        _width = 0;
+        if (_adjust == 1) {
+            write(s, n);
+            for (int i = 0; i < pad; i++) put(_fill);
+        } else {
+            for (int i = 0; i < pad; i++) put(_fill);
+            write(s, n);
+        }
+    }
+    void emit(const char* s) { emit(s, strlen(s)); }
+
+    void emit_int(long v) {
+        char tmp[24]; int n = 0;
+        unsigned long uv;
+        if (_base != 16 && v < 0) { put('-'); uv = (unsigned long)-v; }
+        else uv = (unsigned long)v;
+        unsigned base = _base ? _base : 10;
+        if (!uv) tmp[n++] = '0';
+        while (uv) { unsigned d = uv % base; tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); uv /= base; }
+        char out[24]; int m = 0;
+        while (n) out[m++] = tmp[--n];
+        out[m] = 0;
+        emit(out, m);
+    }
+    void emit_uint(unsigned long v) {
+        char tmp[24]; int n = 0;
+        unsigned base = _base ? _base : 10;
+        if (!v) tmp[n++] = '0';
+        while (v) { unsigned d = v % base; tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); v /= base; }
+        char out[24]; int m = 0;
+        while (n) out[m++] = tmp[--n];
+        out[m] = 0;
+        emit(out, m);
+    }
+    void emit_double(double v) {
+        char tmp[48];
+        if (_floatfmt == fixed) {
+            // %.*f with _prec decimals — our snprintf takes %.3f style via emit_f64
+            snprintf(tmp, 48, "%f", v);   // emits %.3f-ish; trim below
+        } else {
+            snprintf(tmp, 48, "%g", v);
+        }
+        emit(tmp);
+    }
+
+    ostream& operator<<(ostream_manip f) { return f(*this); }
+    ostream& operator<<(const string& s)  { emit(s.c_str(), s.size()); return *this; }
+    ostream& operator<<(const char* s)    { emit(s); return *this; }
+    ostream& operator<<(char c)           { char t[2]={c,0}; emit(t); return *this; }
+    ostream& operator<<(int v)            { emit_int(v); return *this; }
+    ostream& operator<<(unsigned v)       { emit_uint(v); return *this; }
+    ostream& operator<<(long v)           { emit_int(v); return *this; }
+    ostream& operator<<(unsigned long v)  { emit_uint(v); return *this; }
+    ostream& operator<<(long long v)      { emit_int((long)v); return *this; }
+    ostream& operator<<(unsigned long long v) { emit_uint((unsigned long)v); return *this; }
+    ostream& operator<<(double v)         { emit_double(v); return *this; }
+    ostream& operator<<(float v)          { emit_double(v); return *this; }
+    ostream& operator<<(const void* p)    { char b[16]; snprintf(b,16,"%x",(unsigned)(size_t)p); emit(b); return *this; }
+    ostream& operator<<(bool v)           { emit(v ? "true" : "false"); return *this; }
+};
+
+inline ostream& endl(ostream& o) { o.put('\n'); return o.flush(); }
+inline ostream& ends(ostream& o) { return o; }
+inline ostream& flush(ostream& o) { return o.flush(); }
+inline ostream& hex(ostream& o)  { o._base = 16; return o; }
+inline ostream& dec(ostream& o)  { o._base = 10; return o; }
+inline ostream& oct(ostream& o)  { o._base = 8; return o; }
+inline ostream& left(ostream& o)  { o._adjust = 1; return o; }
+inline ostream& right(ostream& o) { o._adjust = 0; return o; }
+inline ostream& fixed(ostream& o) { o._floatfmt = ios_base::fixed; return o; }
+inline ostream& scientific(ostream& o) { o._floatfmt = ios_base::scientific; return o; }
+
+class stringbuf : public streambuf {
+public:
+    int sputc(char c) override { _buf += c; return (unsigned char)c; }
+};
+
+class ostringstream : public ostream {
+    stringbuf _sb;
+public:
+    ostringstream() : ostream(&_sb) {}
+    string str() const { return _sb._buf; }
+    void str(const string& s) { _sb._buf = s; }
+};
+
+class istringstream {
+    string _s;
+    int _pos;
+public:
+    istringstream(const string& s) : _s(s), _pos(0) {}
+    bool eof() const { return _pos >= (int)_s.size(); }
+    bool fail() const { return _pos >= (int)_s.size(); }
+    char get() { return _pos < (int)_s.size() ? _s[_pos++] : '\0'; }
+    istringstream& operator>>(string& out) {
+        out.clear();
+        while (_pos < (int)_s.size() && isspace(_s[_pos])) _pos++;
+        while (_pos < (int)_s.size() && !isspace(_s[_pos])) out += _s[_pos++];
+        return *this;
+    }
+    istringstream& operator>>(int& v) {
+        string t; *this >> t; v = (int)strtol(t.c_str(), 0, 10); return *this;
+    }
+    istringstream& operator>>(double& v) {
+        string t; *this >> t; v = strtod(t.c_str(), 0); return *this;
+    }
+    void unget() { if (_pos > 0) _pos--; }
+};
+
+class stringstream : public ostream {
+    stringbuf _sb;
+    int _pos;
+public:
+    stringstream() : ostream(&_sb), _pos(0) {}
+    stringstream(const string& s) : ostream(&_sb), _pos(0) { _sb._buf = s; }
+    string str() const { return _sb._buf; }
+    void str(const string& s) { _sb._buf = s; _pos = 0; }
+    stringstream& operator>>(string& out) {
+        out.clear();
+        while (_pos < (int)_sb._buf.size() && isspace(_sb._buf[_pos])) _pos++;
+        while (_pos < (int)_sb._buf.size() && !isspace(_sb._buf[_pos]))
+            out += _sb._buf[_pos++];
+        return *this;
+    }
+    stringstream& operator>>(int& v) {
+        string t; *this >> t; v = (int)strtol(t.c_str(), 0, 10); return *this;
+    }
+    stringstream& operator>>(double& v) {
+        string t; *this >> t; v = strtod(t.c_str(), 0); return *this;
+    }
+};
+
+// std::ios alias — libstdc++ name used by callers (formatHex etc.)
+typedef ios_base ios;
+
+} // namespace std
+#endif

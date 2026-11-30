@@ -1,0 +1,11 @@
+#ifndef GEMXX_CSTDIO
+#define GEMXX_CSTDIO
+#include <stdio.h>
+namespace std {
+using ::printf; using ::fprintf; using ::snprintf; using ::vsnprintf;
+using ::puts; using ::putchar; using ::fputs; using ::fgets;
+using ::fopen; using ::fclose; using ::fread; using ::fwrite;
+using ::fseek; using ::ftell; using ::fflush; using ::remove; using ::rename;
+using ::FILE;
+}
+#endif

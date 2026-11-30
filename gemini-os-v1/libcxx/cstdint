@@ -1,0 +1,4 @@
+#ifndef GEMXX_CSTDINT
+#define GEMXX_CSTDINT
+#include <stdint.h>
+#endif

@@ -1,0 +1,74 @@
+#ifndef GEMXX_RANDOM
+#define GEMXX_RANDOM
+// Minimal <random>: mt19937, random_device, uniform_int_distribution.
+#include "limits"
+#include <time.h>
+
+namespace std {
+
+class mt19937 {
+    typedef unsigned long uint32;
+    uint32 state_[624];
+    int idx_;
+    void twist() {
+        static const uint32 mag[2] = {0, 0x9908B0DF};
+        for (int i = 0; i < 624; i++) {
+            uint32 y = (state_[i] & 0x80000000) | (state_[(i + 1) % 624] & 0x7FFFFFFF);
+            state_[i] = state_[(i + 397) % 624] ^ (y >> 1) ^ mag[y & 1];
+        }
+    }
+public:
+    typedef unsigned long result_type;
+    mt19937() { seed(5489); }
+    explicit mt19937(result_type s) { seed(s); }
+    void seed(result_type s) {
+        state_[0] = s;
+        for (int i = 1; i < 624; i++)
+            state_[i] = 1812433253UL * (state_[i-1] ^ (state_[i-1] >> 30)) + i;
+        idx_ = 624;
+    }
+    result_type operator()() {
+        if (idx_ >= 624) { twist(); idx_ = 0; }
+        uint32 y = state_[idx_++];
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9D2C5680;
+        y ^= (y << 15) & 0xEFC60000;
+        y ^= y >> 18;
+        return y;
+    }
+    static result_type min() { return 0; }
+    static result_type max() { return 0xFFFFFFFF; }
+};
+
+class random_device {
+    unsigned seq_;
+public:
+    typedef unsigned result_type;
+    random_device() : seq_(0) {}
+    result_type operator()() {
+        // no OS entropy source — seed from wall clock + counter
+        seq_++;
+        unsigned t = (unsigned)time(0);
+        unsigned x = t ^ (seq_ * 2654435761u);
+        x ^= x >> 15; x *= 0x2C1B3C6D;
+        x ^= x >> 12; x *= 0x297A2D39;
+        x ^= x >> 15;
+        return x;
+    }
+    static result_type min() { return 0; }
+    static result_type max() { return 0xFFFFFFFF; }
+};
+
+template<class Int = int> class uniform_int_distribution {
+    Int a_, b_;
+public:
+    typedef Int result_type;
+    uniform_int_distribution(Int a, Int b) : a_(a), b_(b) {}
+    template<class Eng> Int operator()(Eng& e) {
+        if (a_ == b_) return a_;
+        return (Int)(a_ + (e() % (typename Eng::result_type)(b_ - a_ + 1)));
+    }
+};
+
+} // namespace std
+#endif

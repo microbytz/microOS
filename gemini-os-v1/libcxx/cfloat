@@ -1,0 +1,4 @@
+#ifndef GEMXX_CFLOAT
+#define GEMXX_CFLOAT
+#include <float.h>
+#endif

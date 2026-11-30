@@ -1,0 +1,4 @@
+#ifndef GEMXX_CLOCALE
+#define GEMXX_CLOCALE
+#include <locale.h>
+#endif

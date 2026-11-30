@@ -1,0 +1,69 @@
+#ifndef GEMXX_IOSTREAM
+#define GEMXX_IOSTREAM
+#include <sstream>
+#include <stdio.h>
+
+namespace std {
+
+class fd_ostream : public ostream {
+    int _fd;
+public:
+    fd_ostream(int fd, streambuf* sb) : ostream(sb), _fd(fd) {}
+    int fd() const { return _fd; }
+};
+
+class fd_streambuf : public streambuf {
+    int _fd;
+public:
+    fd_streambuf(int fd) : _fd(fd) {}
+    int sputc(char c) override {
+        _buf += c;
+        if (c == '\n' || _buf.size() > 120) flush_buf();
+        return (unsigned char)c;
+    }
+    void flush_buf() override {
+        if (_buf.size()) {
+            ::write(_fd, _buf.c_str(), _buf.size());
+            _buf.clear();
+        }
+    }
+};
+
+// minimal input stream — reads stdin char-by-char via getchar
+class istream : public ios_base {
+public:
+    bool _eof;
+    istream() : _eof(false) {}
+    bool eof() const { return _eof; }
+    explicit operator bool() const { return !_eof; }
+    bool operator!() const { return _eof; }
+    bool good() const { return !_eof; }
+    bool fail() const { return _eof; }
+    istream& operator>>(string& out) {
+        out.clear();
+        int c;
+        do { c = ::getchar(); } while (c != -1 && isspace(c));
+        if (c == -1) { _eof = true; return *this; }
+        while (c != -1 && !isspace(c)) { out += (char)c; c = ::getchar(); }
+        return *this;
+    }
+    istream& getline(string& out, char delim = '\n') {
+        out.clear();
+        int c;
+        while ((c = ::getchar()) != -1 && c != delim) out += (char)c;
+        if (c == -1) _eof = true;
+        return *this;
+    }
+    int get() { int c = ::getchar(); if (c == -1) _eof = true; return c; }
+};
+
+extern fd_streambuf cout_sb;
+extern fd_streambuf cerr_sb;
+extern fd_ostream cout;
+extern fd_ostream cerr;
+extern istream cin;
+
+inline istream& getline(istream& is, string& s) { is.getline(s); return is; }
+
+} // namespace std
+#endif

@@ -1,0 +1,18 @@
+#ifndef GEMCXX_NEW
+#define GEMCXX_NEW
+// Placement new/delete — required for vector<T> element construction.
+typedef unsigned int size_t;
+namespace std {
+class bad_alloc {
+public:
+    bad_alloc() noexcept {}
+    virtual ~bad_alloc() noexcept {}
+    virtual const char* what() const noexcept { return "bad_alloc"; }
+};
+}
+extern "C" void* malloc(size_t);
+inline void* operator new(size_t, void* p) noexcept  { return p; }
+inline void* operator new[](size_t, void* p) noexcept { return p; }
+inline void operator delete(void*, void*) noexcept   {}
+inline void operator delete[](void*, void*) noexcept {}
+#endif

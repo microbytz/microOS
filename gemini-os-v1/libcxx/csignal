@@ -1,0 +1,4 @@
+#ifndef GEMXX_CSIGNAL
+#define GEMXX_CSIGNAL
+#include <signal.h>
+#endif

@@ -1,0 +1,9 @@
+#ifndef GEMXX_CTIME
+#define GEMXX_CTIME
+#include <time.h>
+namespace std {
+using ::time_t; using ::clock_t; using ::tm;
+using ::time; using ::gettimeofday; using ::times;
+using ::gmtime; using ::localtime; using ::mktime; using ::strftime; using ::tzset;
+}
+#endif

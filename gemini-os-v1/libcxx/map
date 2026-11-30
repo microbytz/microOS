@@ -1,0 +1,94 @@
+#ifndef GEMCXX_MAP
+#define GEMCXX_MAP
+// Minimal std::map<K,V> — sorted-vector-backed, operator[] inserts default.
+#include "vector"
+#include "utility"
+#include "stdexcept"
+
+namespace std {
+template<class K, class V> class map {
+    vector<pair<K,V>> e_;
+    unsigned lower(const K& k) const {
+        unsigned lo = 0;
+        while (lo < e_.size() && e_[lo].first < k) lo++;
+        return lo;
+    }
+public:
+    typedef pair<K,V>* iterator;
+    typedef const pair<K,V>* const_iterator;
+    typedef K key_type;
+    typedef V mapped_type;
+
+    map() {}
+    map(initializer_list<pair<K,V>> il) {
+        for (auto& p : il) insert(p);
+    }
+
+    V& operator[](const K& k) {
+        unsigned i = lower(k);
+        if (i < e_.size() && !(k < e_[i].first)) return e_[i].second;
+        e_.resize(e_.size() + 1);
+        for (unsigned j = e_.size() - 1; j > i; j--)
+            e_[j] = move(e_[j - 1]);
+        e_[i] = pair<K,V>(k, V());
+        return e_[i].second;
+    }
+    template<class... A>
+    pair<iterator, bool> emplace(A&&... a) {
+        return insert(pair<K,V>(forward<A>(a)...));
+    }
+    pair<iterator, bool> insert(const pair<K,V>& kv) {
+        unsigned i = lower(kv.first);
+        if (i < e_.size() && !(kv.first < e_[i].first)) return { &e_[i], false };
+        e_.resize(e_.size() + 1);
+        for (unsigned j = e_.size() - 1; j > i; j--)
+            e_[j] = move(e_[j - 1]);
+        e_[i] = kv;
+        return { &e_[i], true };
+    }
+    iterator find(const K& k) {
+        unsigned i = lower(k);
+        return (i < e_.size() && !(k < e_[i].first)) ? &e_[i] : end();
+    }
+    const_iterator find(const K& k) const {
+        unsigned i = lower(k);
+        return (i < e_.size() && !(k < e_[i].first)) ? &e_[i] : end();
+    }
+    V& at(const K& k)             { return (*this)[k]; }
+    const V& at(const K& k) const {
+        const_iterator it = find(k);
+        if (it == end()) throw out_of_range("map::at");
+        return it->second;
+    }
+    iterator begin()             { return e_.size() ? &e_[0] : 0; }
+    iterator end()               { return e_.size() ? &e_[e_.size()] : 0; }
+    const_iterator begin() const { return e_.size() ? &e_[0] : 0; }
+    const_iterator end() const   { return e_.size() ? &e_[e_.size()] : 0; }
+    unsigned size() const   { return e_.size(); }
+    bool empty() const      { return e_.empty(); }
+    void clear()            { e_.clear(); }
+    int count(const K& k) const { return find(k) != end() ? 1 : 0; }
+    bool operator==(const map& o) const {
+        if (size() != o.size()) return false;
+        auto i = begin(); auto j = o.begin();
+        for (; i != end(); ++i, ++j)
+            if (!(i->first == j->first) || !(i->second == j->second)) return false;
+        return true;
+    }
+    bool operator!=(const map& o) const { return !(*this == o); }
+    unsigned erase(const K& k) {
+        unsigned i = lower(k);
+        if (i < e_.size() && !(k < e_[i].first)) {
+            for (unsigned j = i; j + 1 < e_.size(); j++)
+                e_[j] = move(e_[j + 1]);
+            e_.pop_back();
+            return 1;
+        }
+        return 0;
+    }
+    void erase(iterator it) { if (it != end()) erase(it->first); }
+};
+}
+// libstdc++ pulls <multimap> transitively through <map> — mirror that.
+#include "multimap"
+#endif

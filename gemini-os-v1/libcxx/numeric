@@ -1,0 +1,11 @@
+#ifndef GEMXX_NUMERIC
+#define GEMXX_NUMERIC
+#include "utility"
+namespace std {
+template<class It, class T>
+T accumulate(It first, It last, T init) {
+    for (; first != last; ++first) init = init + *first;
+    return init;
+}
+}
+#endif

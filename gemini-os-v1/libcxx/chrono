@@ -1,0 +1,62 @@
+#ifndef GEMXX_CHRONO
+#define GEMXX_CHRONO
+// Minimal std::chrono — durations as scaled int64, one clock type.
+#include "time.h"
+
+namespace std {
+namespace chrono {
+
+// duration<Rep, Scale> where Scale = ticks per second (stored as int constant)
+template<class Rep, long long Scale> class duration {
+public:
+    typedef Rep rep;
+    static const long long scale = Scale;   // ticks per second
+    Rep _n;
+    constexpr duration() : _n(0) {}
+    constexpr explicit duration(Rep n) : _n(n) {}
+    constexpr Rep count() const { return _n; }
+    duration operator-(const duration& o) const { return duration(_n - o._n); }
+    duration operator+(const duration& o) const { return duration(_n + o._n); }
+};
+
+typedef duration<long long, 1>            seconds;
+typedef duration<long long, 1000>         milliseconds;
+typedef duration<long long, 1000000>      microseconds;
+typedef duration<long long, 1000000000>   nanoseconds;
+
+// all durations internally stored as nanosecond counts
+template<class Clock> class time_point {
+public:
+    typedef Clock clock;
+    typedef long long rep;
+    typedef nanoseconds duration;
+    long long _ns;
+    time_point() : _ns(0) {}
+    explicit time_point(long long ns) : _ns(ns) {}
+    nanoseconds time_since_epoch() const { return nanoseconds(_ns); }
+    nanoseconds operator-(const time_point& o) const { return nanoseconds(_ns - o._ns); }
+};
+
+// duration_cast — convert counts between tick scales (ns-based math)
+template<class To, class Rep, long long Scale>
+To duration_cast(const duration<Rep, Scale>& d) {
+    typedef typename To::rep ToRep;
+    // From ticks: FromScale ticks/s → ns; then ns → ToScale ticks
+    long long ns = (long long)d.count() * (1000000000LL / Scale);
+    ToRep out = (ToRep)(ns / (1000000000LL / To::scale));
+    return To(out);
+}
+
+class high_resolution_clock {
+public:
+    typedef time_point<high_resolution_clock> time_point;
+    static time_point now() {
+        return time_point((long long)::time(0) * 1000000000LL);
+    }
+};
+typedef high_resolution_clock system_clock;
+typedef high_resolution_clock steady_clock;
+
+} // namespace chrono
+} // namespace std
+#endif

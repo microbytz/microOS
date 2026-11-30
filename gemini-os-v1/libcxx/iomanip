@@ -1,0 +1,23 @@
+#ifndef GEMXX_IOMANIP
+#define GEMXX_IOMANIP
+#include <sstream>
+
+namespace std {
+
+struct _setw   { int n; };
+struct _setfill{ char c; };
+struct _setprec{ int p; };
+struct _setbase{ int b; };
+
+inline _setw    setw(int n)          { return {n}; }
+inline _setfill setfill(char c)      { return {c}; }
+inline _setprec setprecision(int p)  { return {p}; }
+inline _setbase setbase(int b)       { return {b}; }
+
+inline ostream& operator<<(ostream& o, _setw s)    { o._width = s.n; return o; }
+inline ostream& operator<<(ostream& o, _setfill s) { o._fill = s.c; return o; }
+inline ostream& operator<<(ostream& o, _setprec s) { o._prec = s.p; return o; }
+inline ostream& operator<<(ostream& o, _setbase s) { o._base = s.b; return o; }
+
+} // namespace std
+#endif

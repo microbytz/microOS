@@ -1,0 +1,4 @@
+#ifndef GEMXX_CASSERT
+#define GEMXX_CASSERT
+#include <assert.h>
+#endif

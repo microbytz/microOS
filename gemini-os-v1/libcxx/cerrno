@@ -1,0 +1,4 @@
+#ifndef GEMXX_CERRNO
+#define GEMXX_CERRNO
+#include <errno.h>
+#endif

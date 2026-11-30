@@ -1,0 +1,12 @@
+# Workspace-level vendored toolchains (downloads, not project source)
+binaryen/
+go/
+kotlinc/
+tinygo/
+
+# Agent/session config
+.devin/
+
+# Junk file accidentally created by a shell redirect ('nul' is a
+# Windows reserved device name and cannot be checked out anyway)
+nul

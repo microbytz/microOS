@@ -1,0 +1,181 @@
+#ifndef GEMXX_LIST
+#define GEMXX_LIST
+// Minimal std::list<T> — doubly-linked list, enough for Taskwarrior usage.
+#include "utility"
+#include "stdexcept"
+
+namespace std {
+template<class T> class list {
+    struct Node {
+        T v;
+        Node* prev;
+        Node* next;
+        Node(const T& x, Node* p, Node* n) : v(x), prev(p), next(n) {}
+        Node(T&& x, Node* p, Node* n) : v(move(x)), prev(p), next(n) {}
+    };
+    Node* h_;   // sentinel: h_->next = head, h_->prev = tail
+    unsigned n_;
+    void init() {
+        h_ = (Node*)malloc(sizeof(Node));
+        h_->prev = h_->next = h_;
+    }
+public:
+    class iterator {
+        Node* p_;
+    public:
+        iterator() : p_(0) {}
+        explicit iterator(Node* p) : p_(p) {}
+        iterator& operator++() { p_ = p_->next; return *this; }
+        iterator operator++(int) { iterator t = *this; p_ = p_->next; return t; }
+        iterator& operator--() { p_ = p_->prev; return *this; }
+        T& operator*() const { return p_->v; }
+        T* operator->() const { return &p_->v; }
+        bool operator!=(const iterator& o) const { return p_ != o.p_; }
+        bool operator==(const iterator& o) const { return p_ == o.p_; }
+        friend class list;
+    };
+    class const_iterator {
+        const Node* p_;
+    public:
+        const_iterator() : p_(0) {}
+        explicit const_iterator(const Node* p) : p_(p) {}
+        const_iterator& operator++() { p_ = p_->next; return *this; }
+        const_iterator operator++(int) { const_iterator t = *this; p_ = p_->next; return t; }
+        const T& operator*() const { return p_->v; }
+        const T* operator->() const { return &p_->v; }
+        bool operator!=(const const_iterator& o) const { return p_ != o.p_; }
+        bool operator==(const const_iterator& o) const { return p_ == o.p_; }
+        friend class list;
+    };
+
+    list() : n_(0) { init(); }
+    list(const list& o) : n_(0) {
+        init();
+        for (Node* p = o.h_->next; p != o.h_; p = p->next) push_back(p->v);
+    }
+    list(list&& o) noexcept : h_(o.h_), n_(o.n_) {
+        o.h_ = 0; o.n_ = 0;
+        o.init();
+    }
+    list& operator=(const list& o) {
+        if (this == &o) return *this;
+        clear();
+        for (Node* p = o.h_->next; p != o.h_; p = p->next) push_back(p->v);
+        return *this;
+    }
+    list& operator=(list&& o) noexcept {
+        if (this == &o) return *this;
+        clear();
+        free(h_);
+        h_ = o.h_; n_ = o.n_;
+        o.h_ = 0; o.n_ = 0;
+        o.init();
+        return *this;
+    }
+    ~list() { clear(); free(h_); }
+
+    unsigned size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+
+    void clear() {
+        Node* p = h_->next;
+        while (p != h_) {
+            Node* nx = p->next;
+            p->~Node();
+            free(p);
+            p = nx;
+        }
+        h_->prev = h_->next = h_;
+        n_ = 0;
+    }
+
+    T& front() { return h_->next->v; }
+    T& back()  { return h_->prev->v; }
+    const T& front() const { return h_->next->v; }
+    const T& back() const  { return h_->prev->v; }
+
+    void push_back(const T& v) { insert_node(h_, v); }
+    void push_back(T&& v)      { insert_node(h_, move(v)); }
+    void push_front(const T& v) { insert_node(h_->next, v); }
+    void push_front(T&& v)     { insert_node(h_->next, move(v)); }
+    void pop_back()  { erase_node(h_->prev); }
+    void pop_front() { erase_node(h_->next); }
+    template<class... A>
+    void emplace_back(A&&... a) { insert_node(h_, T(forward<A>(a)...)); }
+
+    iterator insert(iterator pos, const T& v) {
+        Node* n = insert_node(pos.p_, v);
+        return iterator(n);
+    }
+    iterator erase(iterator pos) {
+        Node* p = pos.p_;
+        Node* nx = p->next;
+        erase_node(p);
+        return iterator(nx);
+    }
+
+    iterator begin() { return iterator(h_->next); }
+    iterator end()   { return iterator(h_); }
+    const_iterator begin() const { return const_iterator(h_->next); }
+    const_iterator end() const   { return const_iterator(h_); }
+
+    // splice entire `src` before pos — O(1), empties src
+    void splice(iterator pos, list& src) {
+        if (src.empty()) return;
+        Node* a = src.h_->next;
+        Node* b = src.h_->prev;
+        Node* at = pos.p_;
+        Node* before = at->prev;
+        before->next = a; a->prev = before;
+        b->next = at; at->prev = b;
+        n_ += src.n_;
+        src.h_->next = src.h_->prev = src.h_;
+        src.n_ = 0;
+    }
+    void splice(iterator pos, list& src, iterator it) {
+        Node* n = it.p_;
+        n->prev->next = n->next;
+        n->next->prev = n->prev;
+        src.n_--;
+        Node* at = pos.p_;
+        Node* before = at->prev;
+        before->next = n; n->prev = before;
+        n->next = at; at->prev = n;
+        n_++;
+    }
+    void remove(const T& v) {
+        for (Node* p = h_->next; p != h_; ) {
+            Node* nx = p->next;
+            if (p->v == v) { erase_node(p); }
+            p = nx;
+        }
+    }
+private:
+    Node* insert_node(Node* at, const T& v) {
+        Node* n = (Node*)malloc(sizeof(Node));
+        new (&n->v) T(v);
+        Node* before = at->prev;
+        n->prev = before; n->next = at;
+        before->next = n; at->prev = n;
+        n_++;
+        return n;
+    }
+    Node* insert_node(Node* at, T&& v) {
+        Node* n = (Node*)malloc(sizeof(Node));
+        new (&n->v) T(move(v));
+        Node* before = at->prev;
+        n->prev = before; n->next = at;
+        before->next = n; at->prev = n;
+        n_++;
+        return n;
+    }
+    void erase_node(Node* p) {
+        p->prev->next = p->next;
+        p->next->prev = p->prev;
+        p->~Node();
+        free(p);
+        n_--;
+    }
+};
+}
+#endif

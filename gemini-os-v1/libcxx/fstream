@@ -1,0 +1,119 @@
+#ifndef GEMXX_FSTREAM
+#define GEMXX_FSTREAM
+// Minimal std::fstream/ifstream/ofstream — FILE*-backed, text mode only.
+#include "sstream"
+#include "string"
+#include <stdio.h>
+#include <fcntl.h>
+
+namespace std {
+
+class filebuf : public streambuf {
+public:
+    FILE* f_;
+    filebuf(FILE* f) : f_(f) {}
+    int sputc(char c) override {
+        if (f_) ::fputc(c, f_);
+        return (unsigned char)c;
+    }
+};
+
+class fstream_base {
+protected:
+    FILE* _f;
+    bool _fail;
+    filebuf _fb;
+public:
+    fstream_base(FILE* f = 0) : _f(f), _fail(f == 0), _fb(f) {}
+    bool is_open() const { return _f != 0; }
+    bool fail() const    { return _fail; }
+    bool good() const    { return !_fail && _f != 0; }
+    bool bad() const     { return _fail; }
+    explicit operator bool() const { return good(); }
+    void close() {
+        if (_f) { ::fclose(_f); _f = 0; _fb.f_ = 0; }
+    }
+    void _set_fail() { _fail = true; }
+    filebuf* rdbuf() { return &_fb; }
+};
+
+class ifstream : public fstream_base {
+public:
+    ifstream() {}
+    explicit ifstream(const string& path, int = 0) { open(path); }
+    explicit ifstream(const char* path, int = 0)   { open(path); }
+    ~ifstream() { close(); }
+    void open(const string& path) { open(path.c_str()); }
+    void open(const char* path) {
+        _f = ::fopen(path, "r");
+        _fb.f_ = _f;
+        _fail = (_f == 0);
+    }
+    int get() { if (!_f) return -1; return ::fgetc(_f); }
+    ifstream& getline(char* buf, int n) {
+        if (!_f || !::fgets(buf, n)) _fail = true;
+        return *this;
+    }
+    bool eof() const { return !_f; }
+};
+
+class ofstream : public fstream_base {
+public:
+    ofstream() {}
+    explicit ofstream(const string& path, int = 0) { open(path); }
+    explicit ofstream(const char* path, int = 0)   { open(path); }
+    ~ofstream() { close(); }
+    void open(const string& path) { open(path.c_str()); }
+    void open(const char* path) {
+        _f = ::fopen(path, "w");
+        _fb.f_ = _f;
+        _fail = (_f == 0);
+    }
+    ofstream& operator<<(const string& s) {
+        if (_f) ::fwrite(s.c_str(), 1, s.size(), _f);
+        return *this;
+    }
+    ofstream& operator<<(const char* s) {
+        if (_f) ::fwrite(s, 1, strlen(s), _f);
+        return *this;
+    }
+    ofstream& operator<<(char c) {
+        if (_f) ::fputc(c, _f);
+        return *this;
+    }
+    ofstream& operator<<(filebuf* sb) {
+        if (_f && sb && sb->f_) {
+            int c;
+            while ((c = ::fgetc(sb->f_)) >= 0) ::fputc(c, _f);
+        }
+        return *this;
+    }
+    ofstream& write(const char* s, unsigned n) {
+        if (_f) ::fwrite(s, 1, n, _f);
+        return *this;
+    }
+    void flush() { if (_f) ::fflush(_f); }
+};
+
+class fstream : public fstream_base {
+public:
+    fstream() {}
+    explicit fstream(const string& path) { open(path); }
+    ~fstream() { close(); }
+    void open(const string& path) {
+        _f = ::fopen(path.c_str(), "r+");
+        _fb.f_ = _f;
+        _fail = (_f == 0);
+    }
+};
+
+inline ifstream& getline(ifstream& is, string& s) {
+    s.clear();
+    int c;
+    while ((c = is.get()) >= 0 && c != '\n') s += (char)c;
+    if (c < 0 && s.empty()) is._set_fail();
+    return is;
+}
+
+} // namespace std
+#endif

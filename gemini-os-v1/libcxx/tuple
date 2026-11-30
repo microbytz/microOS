@@ -1,0 +1,76 @@
+#ifndef GEMXX_TUPLE
+#define GEMXX_TUPLE
+// Minimal std::tuple — recursive head+tail, std::get<I> and std::get<T>.
+#include "utility"
+
+namespace std {
+
+template<class... Ts> class tuple;
+
+template<> class tuple<> {
+public:
+    tuple() {}
+};
+
+template<class T, class... Rest>
+class tuple<T, Rest...> : public tuple<Rest...> {
+public:
+    T head;
+    tuple() : tuple<Rest...>(), head() {}
+    tuple(const T& h, const Rest&... r) : tuple<Rest...>(r...), head(h) {}
+    template<class... U>
+    tuple(const tuple<U...>&) {}
+    typedef T first_type;
+    typedef tuple<Rest...> rest_type;
+};
+
+template<unsigned I, class T> struct _telem;
+template<unsigned I, class T, class... Rest>
+struct _telem<I, tuple<T, Rest...>> {
+    static auto get(tuple<T, Rest...>& t)
+        -> decltype(_telem<I - 1, tuple<Rest...>>::get(t)) {
+        return _telem<I - 1, tuple<Rest...>>::get(t);
+    }
+    static auto get(const tuple<T, Rest...>& t)
+        -> decltype(_telem<I - 1, tuple<Rest...>>::get(t)) {
+        return _telem<I - 1, tuple<Rest...>>::get(t);
+    }
+};
+template<class T, class... Rest>
+struct _telem<0, tuple<T, Rest...>> {
+    static T& get(tuple<T, Rest...>& t) { return t.head; }
+    static const T& get(const tuple<T, Rest...>& t) { return t.head; }
+};
+
+template<unsigned I, class... Ts>
+auto get(tuple<Ts...>& t) -> decltype(_telem<I, tuple<Ts...>>::get(t)) {
+    return _telem<I, tuple<Ts...>>::get(t);
+}
+template<unsigned I, class... Ts>
+auto get(const tuple<Ts...>& t) -> decltype(_telem<I, tuple<Ts...>>::get(t)) {
+    return _telem<I, tuple<Ts...>>::get(t);
+}
+
+template<class... Ts>
+tuple<Ts...> make_tuple(const Ts&... vs) { return tuple<Ts...>(vs...); }
+
+// get<T> for single-type tuples used by Lexer::Type / Variant-style code
+template<class T, class Tuple> struct _tfind;
+template<class T, class... Rest>
+struct _tfind<T, tuple<T, Rest...>> {
+    static T& get(tuple<T, Rest...>& t) { return t.head; }
+    static const T& get(const tuple<T, Rest...>& t) { return t.head; }
+};
+template<class T, class U, class... Rest>
+struct _tfind<T, tuple<U, Rest...>> {
+    static T& get(tuple<U, Rest...>& t) { return _tfind<T, tuple<Rest...>>::get(t); }
+    static const T& get(const tuple<U, Rest...>& t) { return _tfind<T, tuple<Rest...>>::get(t); }
+};
+
+template<class T, class... Ts>
+T& get(tuple<Ts...>& t) { return _tfind<T, tuple<Ts...>>::get(t); }
+template<class T, class... Ts>
+const T& get(const tuple<Ts...>& t) { return _tfind<T, tuple<Ts...>>::get(t); }
+
+} // namespace std
+#endif

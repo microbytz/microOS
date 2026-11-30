@@ -1,0 +1,12 @@
+#ifndef GEMXX_CMATH
+#define GEMXX_CMATH
+#include <math.h>
+namespace std {
+using ::fabs; using ::fabsf; using ::floor; using ::floorf;
+using ::ceil; using ::round; using ::roundf; using ::fmod;
+using ::sqrt; using ::pow; using ::exp; using ::log; using ::log10;
+using ::lround;
+using ::sin; using ::cos; using ::tan; using ::atan2;
+using ::copysign; using ::isnan; using ::isinf;
+}
+#endif

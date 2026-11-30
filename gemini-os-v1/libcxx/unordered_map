@@ -1,0 +1,214 @@
+#ifndef GEMXX_UNORDERED_MAP
+#define GEMXX_UNORDERED_MAP
+// Minimal std::unordered_map<K,V> — open-addressed (linear probe) hash table.
+#include "vector"
+#include "utility"
+#include "string"
+#include "stdexcept"
+
+namespace std {
+
+template<class T> struct hash;
+
+template<> struct hash<string> {
+    unsigned operator()(const string& s) const {
+        unsigned h = 5381;
+        for (unsigned i = 0; i < s.size(); i++)
+            h = h * 33 + (unsigned char)s[i];
+        return h;
+    }
+};
+template<> struct hash<int> {
+    unsigned operator()(int k) const { return (unsigned)k * 2654435761u; }
+};
+template<> struct hash<unsigned> {
+    unsigned operator()(unsigned k) const { return k * 2654435761u; }
+};
+template<> struct hash<unsigned long> {
+    unsigned operator()(unsigned long k) const { return (unsigned)k * 2654435761u; }
+};
+template<> struct hash<long long> {
+    unsigned operator()(long long k) const { return (unsigned)k * 2654435761u; }
+};
+template<> struct hash<const char*> {
+    unsigned operator()(const char* s) const {
+        unsigned h = 5381;
+        if (s) while (*s) h = h * 33 + (unsigned char)*s++;
+        return h;
+    }
+};
+
+template<class K, class V, class Hash = hash<K> >
+class unordered_map {
+    enum State : unsigned char { EMPTY = 0, FULL = 1, DEAD = 2 };
+    struct Slot {
+        pair<K,V> kv;
+        State st;
+        Slot() : kv(), st(EMPTY) {}
+    };
+    Slot* t_;
+    unsigned cap_, n_;
+    Hash h_;
+
+    static unsigned next_pow2(unsigned n) {
+        unsigned p = 8;
+        while (p < n) p <<= 1;
+        return p;
+    }
+    void rehash(unsigned ncap) {
+        Slot* nt = new Slot[ncap];
+        for (unsigned i = 0; i < cap_; i++) {
+            if (t_[i].st == FULL) {
+                unsigned h = h_(t_[i].kv.first) & (ncap - 1);
+                while (nt[h].st == FULL) h = (h + 1) & (ncap - 1);
+                nt[h].kv = t_[i].kv;
+                nt[h].st = FULL;
+            }
+        }
+        delete[] t_;
+        t_ = nt;
+        cap_ = ncap;
+    }
+    unsigned probe(const K& k) const {
+        if (!cap_) return 0;
+        unsigned h = h_(k) & (cap_ - 1);
+        for (;;) {
+            if (t_[h].st == EMPTY) return h | 0x80000000u;   // insert slot
+            if (t_[h].st == FULL &&
+                !(t_[h].kv.first < k) && !(k < t_[h].kv.first))
+                return h;                                   // found
+            h = (h + 1) & (cap_ - 1);
+        }
+    }
+public:
+    // vector-backed iterator over live entries (rebuilt lazily not needed —
+    // simple iterator = index walker)
+    class iterator {
+        unordered_map* m_;
+        unsigned i_;
+        void skip() { while (i_ < m_->cap_ && m_->t_[i_].st != FULL) i_++; }
+    public:
+        iterator(unordered_map* m, unsigned i) : m_(m), i_(i) { skip(); }
+        iterator& operator++() { i_++; skip(); return *this; }
+        pair<K,V>& operator*() const { return m_->t_[i_].kv; }
+        pair<K,V>* operator->() const { return &m_->t_[i_].kv; }
+        bool operator!=(const iterator& o) const { return i_ != o.i_; }
+        bool operator==(const iterator& o) const { return i_ == o.i_; }
+    };
+    class const_iterator {
+        const unordered_map* m_;
+        unsigned i_;
+        void skip() { while (i_ < m_->cap_ && m_->t_[i_].st != FULL) i_++; }
+    public:
+        const_iterator(const unordered_map* m, unsigned i) : m_(m), i_(i) { skip(); }
+        const_iterator& operator++() { i_++; skip(); return *this; }
+        const pair<K,V>& operator*() const { return m_->t_[i_].kv; }
+        const pair<K,V>* operator->() const { return &m_->t_[i_].kv; }
+        bool operator!=(const const_iterator& o) const { return i_ != o.i_; }
+        bool operator==(const const_iterator& o) const { return i_ == o.i_; }
+    };
+
+    unordered_map() : t_(0), cap_(0), n_(0) {}
+    unordered_map(initializer_list<pair<K,V>> il) : t_(0), cap_(0), n_(0) {
+        for (auto& p : il) (*this)[p.first] = p.second;
+    }
+    ~unordered_map() { delete[] t_; }
+    unordered_map(const unordered_map& o) : t_(0), cap_(0), n_(0) { *this = o; }
+    unordered_map(unordered_map&& o) noexcept
+        : t_(o.t_), cap_(o.cap_), n_(o.n_) {
+        o.t_ = 0; o.cap_ = 0; o.n_ = 0;
+    }
+    unordered_map& operator=(const unordered_map& o) {
+        if (this == &o) return *this;
+        delete[] t_;
+        cap_ = o.cap_; n_ = o.n_;
+        t_ = cap_ ? new Slot[cap_] : 0;
+        for (unsigned i = 0; i < cap_; i++) {
+            t_[i].st = o.t_[i].st;
+            if (o.t_[i].st == FULL) t_[i].kv = o.t_[i].kv;
+        }
+        return *this;
+    }
+    unordered_map& operator=(unordered_map&& o) noexcept {
+        if (this == &o) return *this;
+        delete[] t_;
+        t_ = o.t_; cap_ = o.cap_; n_ = o.n_;
+        o.t_ = 0; o.cap_ = 0; o.n_ = 0;
+        return *this;
+    }
+
+    V& operator[](const K& k) {
+        if (n_ * 4 >= cap_ * 3 || !cap_) {   // keep load < 0.75
+            unsigned ncap = cap_ ? cap_ * 2 : 16;
+            rehash(ncap);
+        }
+        unsigned h = probe(k);
+        if (h & 0x80000000u) {
+            unsigned i = h & ~0x80000000u;
+            new (&t_[i].kv) pair<K,V>(k, V());
+            t_[i].st = FULL;
+            n_++;
+            return t_[i].kv.second;
+        }
+        return t_[h].kv.second;
+    }
+    iterator find(const K& k) {
+        if (!cap_) return end();
+        unsigned h = probe(k);
+        if (h & 0x80000000u) return end();
+        return iterator(this, h);
+    }
+    const_iterator find(const K& k) const {
+        if (!cap_) return end();
+        unsigned h = probe(k);
+        if (h & 0x80000000u) return end();
+        return const_iterator(this, h);
+    }
+    V& at(const K& k)             { return (*this)[k]; }
+    const V& at(const K& k) const {
+        if (!cap_) throw out_of_range("unordered_map::at");
+        unsigned h = probe(k);
+        if (h & 0x80000000u) throw out_of_range("unordered_map::at");
+        return t_[h].kv.second;
+    }
+    iterator begin()             { return iterator(this, 0); }
+    iterator end()               { return iterator(this, cap_); }
+    const_iterator begin() const { return const_iterator(this, 0); }
+    const_iterator end() const   { return const_iterator(this, cap_); }
+    unsigned size() const   { return n_; }
+    bool empty() const      { return n_ == 0; }
+    int  count(const K& k) const {
+        if (!cap_) return 0;
+        unsigned h = probe(k);
+        return (h & 0x80000000u) ? 0 : 1;
+    }
+    void clear() {
+        for (unsigned i = 0; i < cap_; i++) {
+            if (t_[i].st == FULL) t_[i].kv.~pair<K,V>();
+            t_[i].st = EMPTY;
+        }
+        n_ = 0;
+    }
+    template<class... A>
+    pair<iterator, bool> emplace(A&&... a) {
+        return insert(pair<K,V>(forward<A>(a)...));
+    }
+    pair<iterator, bool> insert(const pair<K,V>& kv) {
+        iterator it = find(kv.first);
+        if (it != end()) return { it, false };
+        (*this)[kv.first] = kv.second;
+        return { find(kv.first), true };
+    }
+    unsigned erase(const K& k) {
+        if (!cap_) return 0;
+        unsigned h = probe(k);
+        if (h & 0x80000000u) return 0;
+        t_[h].kv.~pair<K,V>();
+        t_[h].st = DEAD;
+        n_--;
+        return 1;
+    }
+    void erase(iterator it) { erase(it->first); }
+};
+}
+#endif

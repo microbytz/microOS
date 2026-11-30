@@ -1,0 +1,19 @@
+#ifndef GEMXX_STACK
+#define GEMXX_STACK
+#include "vector"
+namespace std {
+template<class T, class C = vector<T> > class stack {
+    C c_;
+public:
+    void push(const T& v)  { c_.push_back(v); }
+    void push(T&& v)       { c_.push_back(move(v)); }
+    template<class... A>
+    void emplace(A&&... a) { c_.emplace_back(forward<A>(a)...); }
+    void pop()             { c_.pop_back(); }
+    T& top()               { return c_.back(); }
+    const T& top() const   { return c_.back(); }
+    unsigned size() const  { return c_.size(); }
+    bool empty() const     { return c_.empty(); }
+};
+}
+#endif

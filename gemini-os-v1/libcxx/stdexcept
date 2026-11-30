@@ -1,0 +1,6 @@
+#ifndef GEMXX_STDEXCEPT
+#define GEMXX_STDEXCEPT
+// stdexcept == <exception> here; the classes live in libcxx/exception so
+// <string> can throw them without a circular include.
+#include "exception"
+#endif

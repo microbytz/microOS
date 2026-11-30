@@ -1,0 +1,4 @@
+#ifndef GEMXX_CLIMITS
+#define GEMXX_CLIMITS
+#include <limits.h>
+#endif

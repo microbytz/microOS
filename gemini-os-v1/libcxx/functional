@@ -1,0 +1,56 @@
+#ifndef GEMCXX_FUNCTIONAL
+#define GEMCXX_FUNCTIONAL
+// Minimal <functional>: std::function<R(A...)> via type erasure + std::ref.
+#include "utility"
+extern "C" {
+void* malloc(unsigned);
+void  free(void*);
+void* memcpy(void*, const void*, unsigned);
+}
+
+namespace std {
+template<class T> struct reference_wrapper {
+    T* p;
+    reference_wrapper(T& t) : p(&t) {}
+    T& get() const { return *p; }
+    operator T&() const { return *p; }
+};
+template<class T> reference_wrapper<T> ref(T& t) { return reference_wrapper<T>(t); }
+
+template<class> class function;
+
+template<class R, class... A>
+class function<R(A...)> {
+    struct base {
+        virtual R call(A...) = 0;
+        virtual base* clone() = 0;
+        virtual ~base() {}
+    };
+    template<class F> struct holder : base {
+        F f;
+        holder(const F& fn) : f(fn) {}
+        holder(F&& fn) : f(move(fn)) {}
+        R call(A... a) override { return f(a...); }
+        base* clone() override { return new holder<F>(f); }
+    };
+    base* h_;
+public:
+    function() : h_(0) {}
+    function(int) : h_(0) {}                      // nullptr-ish
+    template<class F> function(F f) : h_(new holder<F>(move(f))) {}
+    function(const function& o) : h_(o.h_ ? o.h_->clone() : 0) {}
+    function(function&& o) noexcept : h_(o.h_) { o.h_ = 0; }
+    ~function() { if (h_) delete h_; }
+    function& operator=(const function& o) {
+        if (this != &o) { if (h_) delete h_; h_ = o.h_ ? o.h_->clone() : 0; }
+        return *this;
+    }
+    function& operator=(function&& o) noexcept {
+        if (this != &o) { if (h_) delete h_; h_ = o.h_; o.h_ = 0; }
+        return *this;
+    }
+    R operator()(A... a) const { return h_->call(a...); }
+    explicit operator bool() const { return h_ != 0; }
+};
+}
+#endif

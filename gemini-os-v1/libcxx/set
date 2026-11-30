@@ -1,0 +1,56 @@
+#ifndef GEMXX_SET
+#define GEMXX_SET
+// Minimal std::set<K> — sorted-vector-backed.
+#include "vector"
+#include "utility"
+
+namespace std {
+template<class K> class set {
+    vector<K> e_;
+    unsigned lower(const K& k) const {
+        unsigned lo = 0;
+        while (lo < e_.size() && e_[lo] < k) lo++;
+        return lo;
+    }
+public:
+    typedef const K* iterator;
+    typedef const K* const_iterator;
+
+    set() {}
+    set(initializer_list<K> il) { for (auto& k : il) insert(k); }
+    set& operator=(initializer_list<K> il) {
+        clear();
+        for (auto& k : il) insert(k);
+        return *this;
+    }
+
+    pair<iterator, bool> insert(const K& k) {
+        unsigned i = lower(k);
+        if (i < e_.size() && !(k < e_[i])) return { &e_[i], false };
+        e_.resize(e_.size() + 1);
+        for (unsigned j = e_.size() - 1; j > i; j--)
+            e_[j] = move(e_[j - 1]);
+        e_[i] = k;
+        return { &e_[i], true };
+    }
+    iterator find(const K& k) const {
+        unsigned i = lower(k);
+        return (i < e_.size() && !(k < e_[i])) ? &e_[i] : end();
+    }
+    const_iterator begin() const { return e_.size() ? &e_[0] : 0; }
+    const_iterator end() const   { return e_.size() ? &e_[e_.size()] : 0; }
+    unsigned size() const   { return e_.size(); }
+    bool empty() const      { return e_.empty(); }
+    void clear()            { e_.clear(); }
+    int count(const K& k) const { return find(k) != end() ? 1 : 0; }
+    void erase(const K& k) {
+        unsigned i = lower(k);
+        if (i < e_.size() && !(k < e_[i])) {
+            for (unsigned j = i; j + 1 < e_.size(); j++)
+                e_[j] = move(e_[j + 1]);
+            e_.pop_back();
+        }
+    }
+};
+}
+#endif

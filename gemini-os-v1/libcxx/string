@@ -1,0 +1,344 @@
+#ifndef GEMCXX_STRING
+#define GEMCXX_STRING
+// Minimal std::string — heap-backed, move-aware, no SSO.
+extern "C" {
+int   strlen(const char*);
+void* memcpy(void*, const void*, unsigned);
+void* memmove(void*, const void*, unsigned);
+int   memcmp(const void*, const void*, unsigned);
+int   strncmp(const char*, const char*, unsigned);
+void* malloc(unsigned);
+void  free(void*);
+void* realloc(void*, unsigned);
+long  strtol(const char*, char**, int);
+double strtod(const char*, char**);
+int   snprintf(char*, unsigned, const char*, ...);
+}
+#include "utility"
+#include "exception"
+
+namespace std {
+class string {
+    char* p_;
+    unsigned len_, cap_;
+    void ensure(unsigned need) {
+        if (need <= cap_) return;
+        unsigned nc = cap_ ? cap_ * 2 : 16;
+        if (nc < need) nc = need;
+        char* np = (char*)malloc(nc);
+        if (p_) memcpy(np, p_, len_ + 1);
+        if (p_) free(p_);
+        p_ = np; cap_ = nc;
+    }
+public:
+    typedef unsigned size_type;
+    typedef int difference_type;
+    typedef char value_type;
+    typedef char* iterator;
+    typedef const char* const_iterator;
+    static const size_type npos = 0xFFFFFFFFu;
+
+    string() : p_(0), len_(0), cap_(0) {}
+    string(const char* s) : p_(0), len_(0), cap_(0) {
+        if (s) { len_ = (unsigned)strlen(s); ensure(len_ + 1); memcpy(p_, s, len_ + 1); }
+    }
+    string(const char* s, size_type n) : p_(0), len_(0), cap_(0) {
+        ensure(n + 1); memcpy(p_, s, n); len_ = n; p_[len_] = 0;
+    }
+    string(size_type n, char c) : p_(0), len_(0), cap_(0) {
+        ensure(n + 1);
+        for (size_type i = 0; i < n; i++) p_[i] = c;
+        len_ = n; p_[len_] = 0;
+    }
+    string(const string& o) : p_(0), len_(0), cap_(0) {
+        if (o.p_) { ensure(o.len_ + 1); memcpy(p_, o.p_, o.len_ + 1); len_ = o.len_; }
+    }
+    string(string&& o) noexcept : p_(o.p_), len_(o.len_), cap_(o.cap_) {
+        o.p_ = 0; o.len_ = 0; o.cap_ = 0;
+    }
+    ~string() { if (p_) free(p_); }
+
+    string& operator=(const string& o) {
+        if (this != &o) {
+            if (o.p_) { ensure(o.len_ + 1); memcpy(p_, o.p_, o.len_ + 1); len_ = o.len_; }
+            else { len_ = 0; if (p_) p_[0] = 0; }
+        }
+        return *this;
+    }
+    string& operator=(string&& o) noexcept {
+        if (this != &o) {
+            if (p_) free(p_);
+            p_ = o.p_; len_ = o.len_; cap_ = o.cap_;
+            o.p_ = 0; o.len_ = 0; o.cap_ = 0;
+        }
+        return *this;
+    }
+    string& operator=(const char* s) { *this = string(s); return *this; }
+    string& operator=(char c)        { *this = string(1, c); return *this; }
+
+    const char* c_str() const   { return p_ ? p_ : ""; }
+    char* data()                { return p_ ? p_ : (char*)""; }
+    const char* data() const    { return p_ ? p_ : ""; }
+    size_type size() const      { return len_; }
+    size_type length() const    { return len_; }
+    size_type capacity() const  { return cap_; }
+    bool empty() const          { return len_ == 0; }
+    void clear()                { len_ = 0; if (p_) p_[0] = 0; }
+    void reserve(size_type n)   { ensure(n + 1); }
+    void resize(size_type n, char c = 0) {
+        ensure(n + 1);
+        for (size_type i = len_; i < n; i++) p_[i] = c;
+        len_ = n; if (p_) p_[len_] = 0;
+    }
+
+    // Element access: std::string guarantees s[s.size()] == '\0', and a
+    // default-constructed string has p_ == 0 — return a reference to a shared
+    // NUL sentinel so both cases stay safe (writing it is caller-UB anyway).
+    static char& nil() { static char z = 0; return z; }
+    char& operator[](size_type i)             { if (!p_ || i > len_) return nil(); return p_[i]; }
+    const char& operator[](size_type i) const { if (!p_ || i > len_) return nil(); return p_[i]; }
+    char& at(size_type i)                     { if (!p_ || i >= len_) throw std::out_of_range("string::at"); return p_[i]; }
+    const char& at(size_type i) const         { if (!p_ || i >= len_) throw std::out_of_range("string::at"); return p_[i]; }
+    char& front()             { return (*this)[0]; }
+    const char& front() const { return (*this)[0]; }
+    char& back()              { return len_ ? p_[len_ - 1] : nil(); }
+    const char& back() const  { return len_ ? p_[len_ - 1] : nil(); }
+    iterator begin()             { return p_; }
+    iterator end()               { return p_ + len_; }
+    const_iterator begin() const { return p_; }
+    const_iterator end() const   { return p_ + len_; }
+
+    string& append(const char* s, size_type n) {
+        ensure(len_ + n + 1);
+        memcpy(p_ + len_, s, n);
+        len_ += n; p_[len_] = 0;
+        return *this;
+    }
+    string& append(const char* s)            { return append(s, (size_type)strlen(s)); }
+    string& append(const string& o)          { return append(o.c_str(), o.len_); }
+    string& append(size_type n, char c)      { for (; n; n--) push_back(c); return *this; }
+    string& assign(const string& s)          { return *this = s; }
+    string& assign(const char* s)            { return *this = s; }
+    string& assign(const char* s, size_type n) { *this = string(s, n); return *this; }
+    string& append(const_iterator first, const_iterator last) {
+        return append(first, (size_type)(last - first));
+    }
+    string& append(const string& s, size_type pos, size_type n = npos) {
+        if (!s.p_ || pos >= s.len_) return *this;
+        if (n > s.len_ - pos) n = s.len_ - pos;
+        return append(s.p_ + pos, n);
+    }
+    string& assign(const string& s, size_type pos, size_type n = npos) {
+        *this = s.substr(pos, n); return *this;
+    }
+    string& operator+=(const char* s)        { return append(s); }
+    string& operator+=(const string& o)      { return append(o); }
+    string& operator+=(char c)               { return append(&c, 1); }
+    void push_back(char c)                   { append(&c, 1); }
+    void pop_back()                          { if (len_) { len_--; p_[len_] = 0; } }
+
+    size_type find(const char* s, size_type pos = 0) const {
+        if (!p_ || !s) return npos;
+        size_type sl = (size_type)strlen(s);
+        if (sl > len_) return npos;
+        for (size_type i = pos; i + sl <= len_; i++)
+            if (memcmp(p_ + i, s, sl) == 0) return i;
+        return npos;
+    }
+    size_type find(const string& s, size_type pos = 0) const {
+        return find(s.c_str(), pos);
+    }
+    size_type find(char c, size_type pos = 0) const {
+        if (!p_) return npos;
+        for (size_type i = pos; i < len_; i++) if (p_[i] == c) return i;
+        return npos;
+    }
+    size_type find_first_of(const string& s, size_type pos = 0) const {
+        if (!p_) return npos;
+        for (size_type i = pos; i < len_; i++)
+            if (s.find(p_[i]) != npos) return i;
+        return npos;
+    }
+    size_type find_first_not_of(const string& s, size_type pos = 0) const {
+        if (!p_) return npos;
+        for (size_type i = pos; i < len_; i++)
+            if (s.find(p_[i]) == npos) return i;
+        return npos;
+    }
+    size_type find_first_of(char c, size_type pos = 0) const {
+        return find(c, pos);
+    }
+    size_type find_last_of(char c, size_type pos = npos) const {
+        if (!p_ || !len_) return npos;
+        size_type i = (pos == npos || pos >= len_) ? len_ - 1 : pos;
+        for (;; i--) {
+            if (p_[i] == c) return i;
+            if (i == 0) break;
+        }
+        return npos;
+    }
+    size_type find_last_of(const char* s, size_type pos = npos) const {
+        if (!p_ || !len_ || !s || !*s) return npos;
+        size_type i = (pos == npos || pos >= len_) ? len_ - 1 : pos;
+        for (;; i--) {
+            for (const char* p = s; *p; p++)
+                if (p_[i] == *p) return i;
+            if (i == 0) break;
+        }
+        return npos;
+    }
+    size_type find_last_of(const string& s, size_type pos = npos) const {
+        return find_last_of(s.c_str(), pos);
+    }
+    size_type find_last_not_of(char c, size_type pos = npos) const {
+        if (!p_ || !len_) return npos;
+        size_type i = (pos == npos || pos >= len_) ? len_ - 1 : pos;
+        for (;; i--) {
+            if (p_[i] != c) return i;
+            if (i == 0) break;
+        }
+        return npos;
+    }
+    size_type find_first_not_of(char c, size_type pos = 0) const {
+        if (!p_) return npos;
+        for (size_type i = pos; i < len_; i++)
+            if (p_[i] != c) return i;
+        return npos;
+    }
+    size_type find_last_not_of(const string& s, size_type pos = npos) const {
+        if (!p_ || !len_) return npos;
+        size_type i = (pos == npos || pos >= len_) ? len_ - 1 : pos;
+        for (;; i--) {
+            if (s.find(p_[i]) == npos) return i;
+            if (i == 0) break;
+        }
+        return npos;
+    }
+    size_type rfind(char c, size_type pos = npos) const {
+        if (!p_ || !len_) return npos;
+        size_type i = (pos == npos || pos >= len_) ? len_ - 1 : pos;
+        for (;; i--) {
+            if (p_[i] == c) return i;
+            if (i == 0) break;
+        }
+        return npos;
+    }
+    size_type rfind(const string& s, size_type pos = npos) const {
+        if (!p_ || !len_ || s.len_ > len_) return npos;
+        size_type i = (pos == npos || pos > len_ - s.len_) ? len_ - s.len_ : pos;
+        for (;; i--) {
+            if (memcmp(p_ + i, s.c_str(), s.len_) == 0) return i;
+            if (i == 0) break;
+        }
+        return npos;
+    }
+
+    string substr(size_type pos, size_type n = npos) const {
+        if (pos > len_) throw std::out_of_range("string::substr");
+        if (!p_ || pos == len_) return string();
+        if (n > len_ - pos) n = len_ - pos;
+        return string(p_ + pos, n);
+    }
+    string& insert(size_type pos, const string& s) {
+        if (pos > len_) pos = len_;
+        ensure(len_ + s.len_ + 1);
+        memmove(p_ + pos + s.len_, p_ + pos, len_ - pos + 1);
+        memcpy(p_ + pos, s.c_str(), s.len_);
+        len_ += s.len_;
+        return *this;
+    }
+    string& erase(size_type pos = 0, size_type n = npos) {
+        if (!p_ || pos >= len_) return *this;
+        if (n == npos || pos + n > len_) n = len_ - pos;
+        memmove(p_ + pos, p_ + pos + n, len_ - pos - n + 1);
+        len_ -= n;
+        return *this;
+    }
+    string& replace(size_type pos, size_type n, const string& s) {
+        erase(pos, n);
+        insert(pos, s);
+        return *this;
+    }
+    string& replace(size_type pos, size_type n, const char* s) {
+        return replace(pos, n, string(s));
+    }
+
+    int compare(const string& o) const {
+        size_type m = len_ < o.len_ ? len_ : o.len_;
+        int r = p_ && o.p_ ? memcmp(p_, o.p_, m) : (p_ ? 1 : (o.p_ ? -1 : 0));
+        return r ? r : (int)(len_ - o.len_);
+    }
+    int compare(size_type pos, size_type n, const string& o) const {
+        return substr(pos, n).compare(o);
+    }
+    int compare(size_type pos, size_type n, const char* s) const {
+        return substr(pos, n).compare(string(s));
+    }
+    int compare(size_type pos, size_type n, const char* s, size_type sl) const {
+        return substr(pos, n).compare(string(s, sl));
+    }
+    bool starts_with(const string& s) const { return compare(0, s.len_, s) == 0; }
+    bool ends_with(const string& s) const {
+        return len_ >= s.len_ && substr(len_ - s.len_).compare(s) == 0;
+    }
+
+    bool operator==(const string& o) const { return compare(o) == 0; }
+    bool operator!=(const string& o) const { return compare(o) != 0; }
+    bool operator<(const string& o)  const { return compare(o) < 0; }
+    bool operator<=(const string& o) const { return compare(o) <= 0; }
+    bool operator>(const string& o)  const { return compare(o) > 0; }
+    bool operator>=(const string& o) const { return compare(o) >= 0; }
+    bool operator==(const char* s) const { return compare(string(s)) == 0; }
+    bool operator!=(const char* s) const { return compare(string(s)) != 0; }
+};
+inline string operator+(const string& a, const string& b) {
+    string r(a); r += b; return r;
+}
+inline string operator+(const string& a, const char* b) {
+    string r(a); r += b; return r;
+}
+inline string operator+(const char* a, const string& b) {
+    string r(a); r += b; return r;
+}
+inline string operator+(const string& a, char b) {
+    string r(a); r += b; return r;
+}
+inline string operator+(char a, const string& b) {
+    string r(1, a); r += b; return r;
+}
+inline bool operator==(const char* a, const string& b) { return b == a; }
+inline bool operator!=(const char* a, const string& b) { return b != a; }
+
+// numeric conversions — std::stoi/stol/stod/stof
+inline int stoi(const string& s) {
+    return (int)strtol(s.c_str(), 0, 10);
+}
+inline long stol(const string& s) {
+    return strtol(s.c_str(), 0, 10);
+}
+inline long long stoll(const string& s) {
+    return (long long)strtol(s.c_str(), 0, 10);
+}
+inline float stof(const string& s) {
+    return (float)strtod(s.c_str(), 0);
+}
+inline double stod(const string& s) {
+    return strtod(s.c_str(), 0);
+}
+inline string to_string(int v) {
+    char b[16]; snprintf(b, 16, "%d", v); return string(b);
+}
+inline string to_string(unsigned v) {
+    char b[16]; snprintf(b, 16, "%u", v); return string(b);
+}
+inline string to_string(long v) {
+    char b[16]; snprintf(b, 16, "%d", (int)v); return string(b);
+}
+inline string to_string(long long v) {
+    char b[24]; snprintf(b, 24, "%lld", v); return string(b);
+}
+inline string to_string(double v) {
+    char b[32]; snprintf(b, 32, "%g", v); return string(b);
+}
+}
+#endif

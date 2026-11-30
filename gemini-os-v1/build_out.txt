@@ -1,0 +1,34 @@
+Building Gemini OS...
+Build CWD: C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1
+[app-build] gcc -m32 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -mgeneral-regs-only -mno-80387 -O2 -IC:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps -c C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\hello.c -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\hello.o
+[app-build] nasm -f win32 C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\crt0.asm -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o
+[app-build] ld -m i386pe -nostdlib --image-base 0 -T C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\app.ld C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\hello.o -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\hello.tmp
+[app-build] objcopy -O binary C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\hello.tmp C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\hello.bin
+[app-build] hello: 4176 bytes, entry+0 -> HELLO.GEXE
+[app-build] gcc -m32 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -mgeneral-regs-only -mno-80387 -O2 -IC:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps -c C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\keys.c -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\keys.o
+[app-build] nasm -f win32 C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\crt0.asm -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o
+[app-build] ld -m i386pe -nostdlib --image-base 0 -T C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\app.ld C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\keys.o -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\keys.tmp
+[app-build] objcopy -O binary C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\keys.tmp C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\keys.bin
+[app-build] keys: 4176 bytes, entry+0 -> KEYS.GEXE
+[app-build] gcc -m32 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -mgeneral-regs-only -mno-80387 -O2 -IC:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps -c C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\notes.c -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\notes.o
+[app-build] nasm -f win32 C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\crt0.asm -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o
+[app-build] ld -m i386pe -nostdlib --image-base 0 -T C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\app.ld C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\notes.o -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\notes.tmp
+[app-build] objcopy -O binary C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\notes.tmp C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\notes.bin
+[app-build] notes: 4176 bytes, entry+0 -> NOTES.GEXE
+[app-build] gcc -m32 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -mgeneral-regs-only -mno-80387 -O2 -IC:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps -c C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\spin.c -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\spin.o
+[app-build] nasm -f win32 C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\crt0.asm -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o
+[app-build] ld -m i386pe -nostdlib --image-base 0 -T C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\app.ld C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\spin.o -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\spin.tmp
+[app-build] objcopy -O binary C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\spin.tmp C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\spin.bin
+[app-build] spin: 4176 bytes, entry+0 -> SPIN.GEXE
+[app-build] gcc -m32 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -mgeneral-regs-only -mno-80387 -O2 -IC:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps -c C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\tasks.c -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\tasks.o
+[app-build] nasm -f win32 C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\crt0.asm -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o
+[app-build] ld -m i386pe -nostdlib --image-base 0 -T C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps\app.ld C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\crt0.o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\tasks.o -o C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\tasks.tmp
+[app-build] objcopy -O binary C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\tasks.tmp C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_out\tasks.bin
+[app-build] tasks: 4176 bytes, entry+0 -> TASKS.GEXE
+[app-build] wrote C:\Users\PAWAN SRIVASTAVA\Desktop\Gemini_OS_Workspace\gemini-os-v1\apps_snapshot.c (30 app(s))
+Wrote gemini-os.iso (25212928 bytes)
+
+Build successful
+  Raw disk image: os-image.img
+  Bootable ISO   : gemini-os.iso
+You can run it by typing '.\run.bat'

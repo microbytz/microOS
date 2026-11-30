@@ -1,0 +1,54 @@
+#ifndef GEMCXX_UTILITY
+#define GEMCXX_UTILITY
+// Minimal <utility>: move/forward/swap/pair + type traits.
+namespace std {
+template<class T> struct remove_reference      { typedef T type; };
+template<class T> struct remove_reference<T&>  { typedef T type; };
+template<class T> struct remove_reference<T&&> { typedef T type; };
+
+template<class T>
+typename remove_reference<T>::type&& move(T&& t) noexcept {
+    return static_cast<typename remove_reference<T>::type&&>(t);
+}
+template<class T> T&& forward(typename remove_reference<T>::type& t) noexcept {
+    return static_cast<T&&>(t);
+}
+template<class T> void swap(T& a, T& b) noexcept {
+    T t = move(a); a = move(b); b = move(t);
+}
+template<class A, class B> struct pair {
+    A first; B second;
+    pair() : first(), second() {}
+    pair(const A& a, const B& b) : first(a), second(b) {}
+};
+template<class A, class B> pair<A,B> make_pair(const A& a, const B& b) {
+    return pair<A,B>(a, b);
+}
+
+template<class T> T&& declval() noexcept;   // declaration only
+
+template<class It> struct reverse_iterator {
+    It it;
+    reverse_iterator() {}
+    explicit reverse_iterator(It i) : it(i) {}
+    typename remove_reference<decltype(*declval<It>())>::type& operator*() const {
+        It t = it; return *--t;
+    }
+    auto operator->() const -> decltype(&*it) { It t = it; --t; return &*t; }
+    reverse_iterator& operator++() { --it; return *this; }
+    reverse_iterator operator++(int) { reverse_iterator t = *this; --it; return t; }
+    reverse_iterator& operator--() { ++it; return *this; }
+    bool operator!=(const reverse_iterator& o) const { return it != o.it; }
+    bool operator==(const reverse_iterator& o) const { return it == o.it; }
+    It base() const { return it; }
+};
+
+// std::begin/end — range access, pulled in transitively everywhere
+template<class C> auto begin(C& c) -> decltype(c.begin()) { return c.begin(); }
+template<class C> auto begin(const C& c) -> decltype(c.begin()) { return c.begin(); }
+template<class C> auto end(C& c) -> decltype(c.end()) { return c.end(); }
+template<class C> auto end(const C& c) -> decltype(c.end()) { return c.end(); }
+template<class T, unsigned N> T* begin(T(&a)[N]) { return a; }
+template<class T, unsigned N> T* end(T(&a)[N]) { return a + N; }
+}
+#endif

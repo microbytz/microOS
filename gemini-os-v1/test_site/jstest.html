@@ -1,0 +1,24 @@
+<html>
+<head><title>JS Engine Test</title></head>
+<body>
+<h1>JS Engine Test</h1>
+<p>Static content line.</p>
+<script>
+var total = 0;
+for (var i = 1; i <= 10; i++) total += i;
+document.write("doc.write: sum 1..10 = " + total + "\n");
+document.writeln("writeln line works");
+console.log("console.log works");
+alert("alert reached the status bar");
+bogus();
+document.write("THIS SHOULD NOT APPEAR\n");
+</script>
+<script>
+document.write("second script still ran\n");
+var s = "";
+for (var i = 0; i < 5; i++) s += "*";
+console.log("stars: " + s);
+</script>
+<p>End of page.</p>
+</body>
+</html>
