@@ -362,6 +362,7 @@ static int STDCALL k_ReadConsoleA(unsigned h, void* b, unsigned n, unsigned* rd,
 typedef struct { int pid; int exited; int code; } wb_proc_t;
 static wb_proc_t wb_proc[WB_PROC_MAX];
 extern int kill(int, int);                  // SYS_KILL: sig 0 = terminate
+extern int spawn2(const char*, const char*, int, int);   // SYS_SPAWN2: fd grafting
 
 static int wb_proc_alloc(int pid){
 	for(int i = 0; i < WB_PROC_MAX; i++)
@@ -424,6 +425,7 @@ static void* STDCALL k_CreateFileW(const unsigned short* path, unsigned access,
 	char pb[256]; wb_w2a(path, pb, sizeof(pb));
 	return k_CreateFileA(pb, access, share, sa, disp, flags, templ);
 }
+static void wb_sync_close(unsigned h);              // fwd — defined with the sync tables
 static int STDCALL k_CloseHandle(unsigned h){
 	if(h >= WB_H_PROC && h < WB_H_PROC + WB_PROC_MAX){
 		if(wb_proc[h - WB_H_PROC].pid <= 0){ w_lasterr = 6; return 0; }
@@ -431,6 +433,7 @@ static int STDCALL k_CloseHandle(unsigned h){
 		return 1;
 	}
 	if(h >= 0x6000 && h < 0x6000 + 0x1000) return 1;   // thread pseudo-handle
+	if(h >= 0x7100 && h < 0x7300 + 16){ wb_sync_close(h); return 1; }
 	int fd = wh_get(h);
 	if(fd < 0){ w_lasterr = 6; return 0; }
 	if(h >= 0x2000){ wh_fd[h - 0x2000] = -1; close(fd); }
@@ -826,7 +829,24 @@ static int STDCALL k_CreateProcessA(const char* app, char* cmdline, void* psa,
 	char fspath[256], args[512];
 	if(wb_pe_path(exename, fspath, sizeof fspath) < 0){ w_lasterr = 2; return 0; }
 	snprintf(args, sizeof args, "%s %s", fspath, rest);
-	int pid = spawn("/APPS/WINEBOX.ELF", args);
+	// STARTF_USESTDHANDLES (0x100): graft the caller's std handles onto the
+	// child via SYS_SPAWN2 — this is what makes output-capture pipes work
+	// (compiler drivers reading assembler/linker output). STARTUPINFO:
+	// dwFlags@44, hStdInput@56, hStdOutput@60 (hStdError@64 shares stdout
+	// in the 2-fd graft model; the console fds are the spawn2 default).
+	int in_fd = -1, out_fd = -1;
+	if(si){
+		unsigned fl = *(const unsigned*)((const char*)si + 44);
+		if(fl & 0x100){
+			int fi = wh_get(*(const unsigned*)((const char*)si + 56));
+			int fo = wh_get(*(const unsigned*)((const char*)si + 60));
+			if(fi >= 0) in_fd = fi;
+			if(fo >= 0) out_fd = fo;
+		}
+	}
+	int pid = (in_fd >= 0 || out_fd >= 0)
+		? spawn2("/APPS/WINEBOX.ELF", args, in_fd, out_fd)
+		: spawn("/APPS/WINEBOX.ELF", args);
 	if(pid < 0){ w_lasterr = 193; return 0; }   // ERROR_BAD_EXE_FORMAT
 	int slot = wb_proc_alloc(pid);
 	if(slot < 0){ kill(pid, 0); w_lasterr = 8; return 0; }
@@ -1688,6 +1708,28 @@ static int reg_query(unsigned k, const char* name, unsigned* t, void* d, unsigne
 		*s = reg_vals[i].len;
 	}
 	return 0;
+}
+// Hive persistence: both tables serialize verbatim (fixed-size records)
+// to /APPDATA/WINREG.BIN. Concurrent winebox processes are last-writer-
+// wins — acceptable for app config, documented in AGENTS.md.
+static void reg_save(void){
+	int fd = open("/APPDATA/WINREG.BIN", O_WRONLY | O_CREAT | O_TRUNC);
+	if(fd < 0) return;
+	unsigned hdr[4] = {0x47455257u, 1, 24, 64};    // 'WREG', v1
+	if(write(fd, hdr, sizeof hdr) < 0){ close(fd); return; }
+	write(fd, reg_keys, sizeof reg_keys);
+	write(fd, reg_vals, sizeof reg_vals);
+	close(fd);
+}
+static void reg_load(void){
+	int fd = open("/APPDATA/WINREG.BIN", O_RDONLY);
+	if(fd < 0) return;
+	unsigned hdr[4];
+	if(read(fd, hdr, sizeof hdr) == (int)sizeof hdr && hdr[0] == 0x47455257u){
+		if(read(fd, reg_keys, sizeof reg_keys) < 0){ close(fd); return; }
+		read(fd, reg_vals, sizeof reg_vals);
+	}
+	close(fd);
 }
 static int STDCALL a_RegOpenKeyW(unsigned h, const void* n, void* out){
 	char a[96]; wb_w2a(n, a, sizeof(a)); return reg_open(h, a, out, 0);
@@ -6020,6 +6062,158 @@ static unsigned STDCALL k_WinExec(const char* cmdline, unsigned show){
 }
 static int STDCALL s_ShellAboutW(unsigned h, const void* a, const void* o,
 		unsigned i){ return 1; }
+// ole32 additions: the base set (CoInitialize/CoCreateInstance/OleInitialize/
+// RegisterDragDrop) lives in the ole32/shell32 section further up — these
+// fill out the common task-mem + apartment-exit surface.
+static int STDCALL o_CoInitializeEx(void* p, unsigned c){ (void)p; (void)c; return 0; }
+static void* STDCALL o_CoTaskMemAlloc(unsigned sz){ return malloc(sz ? sz : 1); }
+static void STDCALL o_CoTaskMemFree(void* p){ free(p); }
+// ---- comdlg32: real modal file picker from builtin controls -------------------
+// A LISTBOX of the directory + filename EDIT + OK/Cancel buttons, driven by an
+// internal message loop. OPENFILENAME offsets (x86): hwndOwner@4,
+// lpstrFilter@12, nFilterIndex@24, lpstrFile@28, nMaxFile@32,
+// lpstrInitialDir@44, lpstrTitle@48, Flags@52.
+static int cd_done, cd_ok;
+static char cd_dir[200];
+static char* cd_out; static unsigned cd_outmax;
+static unsigned cd_edit = 0, cd_list = 0;
+static unsigned STDCALL cd_dlgproc(unsigned hwnd, unsigned msg,
+		unsigned wp, unsigned lp){
+	if(msg == 0x111){                                // WM_COMMAND
+		unsigned id = wp & 0xFFFF, note = wp >> 16;
+		if(id == 100 && note == 1){                  // LBN_SELCHANGE
+			int sel = (int)u_SendMessageA(cd_list, 0x188 /*LB_GETCURSEL*/, 0, 0);
+			if(sel >= 0){
+				char nm[128]; nm[0] = 0;
+				u_SendMessageA(cd_list, 0x189 /*LB_GETTEXT*/,
+				               (unsigned)sel, (unsigned)nm);
+				u_SendMessageA(cd_edit, 0x0C /*WM_SETTEXT*/, 0, (unsigned)nm);
+			}
+			return 0;
+		}
+		if(id == 1 || (id == 100 && note == 2)){     // OK or LBN_DBLCLK
+			char nm[128]; nm[0] = 0;
+			u_SendMessageA(cd_edit, 0x0D /*WM_GETTEXT*/, 120, (unsigned)nm);
+			if(nm[0] && cd_out){
+				if(nm[0] == '/' || (nm[0] && nm[1] == ':'))
+					strncpy(cd_out, nm, cd_outmax - 1);
+				else
+					snprintf(cd_out, cd_outmax, "%s\\%s", cd_dir, nm);
+				cd_out[cd_outmax - 1] = 0;
+				cd_ok = 1;
+			}
+			cd_done = 1;
+			return 0;
+		}
+		if(id == 2){ cd_done = 1; return 0; }        // Cancel
+	}
+	if(msg == 0x10){ cd_done = 1; return 0; }        // WM_CLOSE
+	return u_DefWindowProcA(hwnd, msg, wp, lp);
+}
+// Host-listing helper: win32 dir ("C:\foo") -> host root ("/APPDATA/foo").
+static void cd_hostdir(const char* wdir, char* out, int osz){
+	if(!wdir || !*wdir) wdir = "C:\\";
+	char tmp[256];
+	if(wdir[0] && wdir[1] == ':'){
+		char d = (char)toupper((unsigned char)wdir[0]);
+		snprintf(tmp, sizeof tmp, "%s%s", d == 'D' ? "/APPS/" : "/APPDATA/",
+		         wdir + 2);
+	} else strncpy(tmp, wdir, sizeof tmp - 1);
+	tmp[sizeof tmp - 1] = 0;
+	for(char* c = tmp; *c; c++) if(*c == '\\') *c = '/';
+	strncpy(out, tmp, osz - 1); out[osz - 1] = 0;
+}
+static int cd_filedlg(void* ofnp, int wide){
+	if(!ofnp) return 0;
+	const unsigned* p = (const unsigned*)ofnp;
+	unsigned ofn_flags = p[13];
+	const char* idir_a = 0; char idir_conv[128];
+	if(wide){
+		const unsigned short* ws = (const unsigned short*)p[11];
+		if(ws) for(int i = 0; i < 120 && (idir_conv[i] = (char)ws[i]); i++);
+		idir_a = ws ? idir_conv : 0;
+	} else idir_a = (const char*)p[11];
+	// remember the win32-style dir for output composition
+	if(idir_a && *idir_a){
+		strncpy(cd_dir, idir_a, sizeof cd_dir - 1);
+		cd_dir[sizeof cd_dir - 1] = 0;
+	} else strcpy(cd_dir, "C:");
+	for(char* c = cd_dir; *c; c++) if(*c == '/') *c = '\\';
+	int dl = strlen(cd_dir);
+	while(dl > 2 && cd_dir[dl - 1] == '\\') cd_dir[--dl] = 0;
+	// output buffer (ANSI editing buffer; widened at the end if needed)
+	static char outbuf[260]; outbuf[0] = 0;
+	cd_out = outbuf; cd_outmax = sizeof outbuf;
+	cd_done = 0; cd_ok = 0;
+	// register the picker class once
+	static int cd_reg;
+	if(!cd_reg){
+		unsigned wc[12] = {0};
+		wc[1] = (unsigned)cd_dlgproc;
+		wc[9] = (unsigned)"WBCOMDLG";
+		u_RegisterClassA(wc);
+		cd_reg = 1;
+	}
+	unsigned parent = p[1];
+	unsigned dlg = u_CreateWindowExA(0, (unsigned)"WBCOMDLG",
+		"Open", 0x00C00000 | 0x00080000,          // CAPTION|SYSMENU
+		140, 90, 460, 330, parent, 0, 0, 0);
+	if(!dlg) return 0;
+	unsigned chvis = 0x40000000 | 0x10000000;       // WS_CHILD|WS_VISIBLE
+	cd_list = u_CreateWindowExA(0, (unsigned)"LISTBOX", "",
+		chvis | 0x200, 8, 8, 428, 224, dlg, 100, 0, 0);
+	cd_edit = u_CreateWindowExA(0, (unsigned)"EDIT", "",
+		chvis | 0x800000, 8, 240, 300, 24, dlg, 101, 0, 0);
+	u_CreateWindowExA(0, (unsigned)"BUTTON", "OK",
+		chvis, 316, 240, 120, 24, dlg, 1, 0, 0);
+	u_CreateWindowExA(0, (unsigned)"BUTTON", "Cancel",
+		chvis, 316, 272, 120, 24, dlg, 2, 0, 0);
+	// populate the listbox from the initial dir
+	char hdir[256]; cd_hostdir(idir_a, hdir, sizeof hdir);
+	DIR* d = opendir(hdir);
+	if(d){
+		struct dirent* de;
+		while((de = readdir(d))){
+			if(de->d_name[0] == '.') continue;
+			u_SendMessageA(cd_list, 0x180 /*LB_ADDSTRING*/,
+			               0, (unsigned)de->d_name);
+		}
+		closedir(d);
+	}
+	// seed the edit with any initial filename the caller passed
+	if(!wide && p[7] && *(const char*)p[7])
+		u_SendMessageA(cd_edit, 0x0C, 0, p[7]);
+	else if(wide && p[7] && *(const unsigned short*)p[7]){
+		const unsigned short* ws = (const unsigned short*)p[7];
+		char seed[120];
+		for(int i = 0; i < 110 && (seed[i] = (char)ws[i]); i++);
+		u_SendMessageA(cd_edit, 0x0C, 0, (unsigned)seed);
+	}
+	// modal loop: the app's own pump is suspended for the duration
+	unsigned m[8];
+	while(!cd_done){
+		if(u_GetMessageA(m, 0, 0, 0) <= 0) break;
+		u_DispatchMessageA(m);
+	}
+	u_DestroyWindow(dlg);
+	if(!cd_ok) return 0;
+	if(wide){
+		unsigned short* ws = (unsigned short*)p[7];
+		unsigned cap = p[8];
+		int n = strlen(outbuf); if((unsigned)n >= cap) n = cap - 1;
+		for(int i = 0; i < n; i++) ws[i] = (unsigned char)outbuf[i];
+		ws[n] = 0;
+	} else {
+		strncpy((char*)p[7], outbuf, p[8] - 1);
+		((char*)p[7])[p[8] - 1] = 0;
+	}
+	(void)ofn_flags;
+	return 1;
+}
+static int STDCALL cd_GetOpenFileNameA(void* ofn){ return cd_filedlg(ofn, 0); }
+static int STDCALL cd_GetSaveFileNameA(void* ofn){ return cd_filedlg(ofn, 0); }
+static int STDCALL cd_GetOpenFileNameW(void* ofn){ return cd_filedlg(ofn, 1); }
+static int STDCALL cd_GetSaveFileNameW(void* ofn){ return cd_filedlg(ofn, 1); }
 // ---- gdi32: printing stubs + W wrappers ---------------------------------------
 static int STDCALL g_StartDocW(unsigned dc, const void* di){ return 0; }
 static int STDCALL g_SetMapMode(unsigned dc, int m){ return 1; }
@@ -8093,10 +8287,29 @@ static int CDECL m__spawnve(int mode, const char* p, char* const* a, char* const
 	(void)e;
 	return m__spawnvp(mode, p, (const char* const*)a);
 }
-// system(): no cmd.exe, so the first whitespace token is the program.
-// PE targets run under a fresh WINEBOX (same route as _spawnvp).
+// system(): no cmd.exe — the closest shell is busybox-w32's sh. The kernel
+// argline splitter is whitespace-only (no quoting), so the command goes
+// into a script file and busybox runs `sh file` — real shell semantics
+// (pipes, redirects, &&). Falls back to first-token direct exec without it.
 static int CDECL m_system(const char* cmd){
 	if(!cmd || !*cmd) return 0;
+	char probe[256];
+	if(wb_pe_path("BUSYBOX.EXE", probe, sizeof probe) == 0){
+		int fd = open("/APPDATA/WBSYSTEM.TMP", O_WRONLY | O_CREAT | O_TRUNC);
+		if(fd >= 0){
+			write(fd, cmd, strlen(cmd));
+			write(fd, "\n", 1);
+			close(fd);
+			char args[512];
+			snprintf(args, sizeof args, "%s sh /APPDATA/WBSYSTEM.TMP", probe);
+			int pid = spawn("/APPS/WINEBOX.ELF", args);
+			if(pid >= 0){
+				int st = 0;
+				while(waitpid(pid, &st, 0) == 0) __syscall1(SYS_PROCESS_SLEEP, 1);
+				return st;
+			}
+		}
+	}
 	char buf[256]; const char* av[8];
 	strncpy(buf, cmd, sizeof buf - 1); buf[sizeof buf - 1] = 0;
 	int n = 0; char* s = buf;
@@ -8524,6 +8737,14 @@ typedef struct { volatile unsigned used, count; unsigned max;
 static wb_mtx_t wb_mtx[WB_SYNC_MAX];
 static wb_evt_t wb_evt[WB_SYNC_MAX];
 static wb_sem_t wb_sem[WB_SYNC_MAX];
+// CloseHandle on a sync object frees its slot. winebox handles are
+// process-global (not per-proc refcounted), so this matches what single-
+// process apps observe; named objects simply become re-creatable.
+static void wb_sync_close(unsigned h){
+	if(h >= WB_H_MTX && h < WB_H_MTX + WB_SYNC_MAX) wb_mtx[h - WB_H_MTX].used = 0;
+	else if(h >= WB_H_EVT && h < WB_H_EVT + WB_SYNC_MAX) wb_evt[h - WB_H_EVT].used = 0;
+	else if(h >= WB_H_SEM && h < WB_H_SEM + WB_SYNC_MAX) wb_sem[h - WB_H_SEM].used = 0;
+}
 
 static void wb_namecpy(char* d, const char* s){
 	if(!s){ d[0] = 0; return; }
@@ -9178,10 +9399,17 @@ static const imp_t imports[] = {
 	// ole32
 	{"OleInitialize", o_OleInitialize}, {"OleUninitialize", o_OleUninitialize},
 	{"CoCreateInstance", o_CoCreateInstance},
+	{"CoInitializeEx", o_CoInitializeEx},
+	{"CoTaskMemAlloc", o_CoTaskMemAlloc}, {"CoTaskMemFree", o_CoTaskMemFree},
 	{"RegisterDragDrop", o_RegisterDragDrop}, {"DoDragDrop", o_DoDragDrop},
 	{"ReleaseStgMedium", o_ReleaseStgMedium},
 	// shell32
 	{"SHBrowseForFolderA", sh_BrowseForFolderA},
+	// comdlg32
+	{"GetOpenFileNameA", cd_GetOpenFileNameA},
+	{"GetSaveFileNameA", cd_GetSaveFileNameA},
+	{"GetOpenFileNameW", cd_GetOpenFileNameW},
+	{"GetSaveFileNameW", cd_GetSaveFileNameW},
 	{"SHGetMalloc", sh_GetMalloc}, {"SHGetPathFromIDListA", sh_GetPathFromIDListA},
 	// kernel32 additions
 	{"lstrcmpA", k_lstrcmpA}, {"lstrcmpiA", k_lstrcmpiA},
@@ -9966,12 +10194,14 @@ int main(int argc, char** argv){
 	seh_install();
 	wb_builtin_classes();
 	tls_init();
+	reg_load();
 
 	if(setjmp(exit_env) == 0) run_pe();
 	for(wb_mod_t* m = wb_modules; m; m = m->next)   // DLL_PROCESS_DETACH
 		if(m->entry)
 			((int (STDCALL *)(unsigned,unsigned,void*))(m->base + m->entry))
 				((unsigned)m->base, 0, 0);
+	reg_save();
 	printf("WINEBOX: session done, exit=%d\n", exited);
 	return 0;
 }

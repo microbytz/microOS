@@ -180,3 +180,26 @@
 - winebox msvcrt additions for win32-compiler-class apps: strtod,
   _strlwr, _lock/_unlock (no-op, single-threaded), _spawnvp/_cwait
   (ENOENT stubs), data exports _acmdln/_fmode/_winmajor/__initenv.
+- winebox process/sync/registry/comdlg32 round (post-CPTEST):
+  - CreateProcessA/W honors STARTF_USESTDHANDLES: STARTUPINFO std handles
+    (dwFlags@44, hStdInput@56, hStdOutput@60) are resolved through wh_get
+    and grafted onto the child via spawn2/SYS_SPAWN2 (stdin+stdout only —
+    the kernel grafts exactly 2 fds; stderr shares stdout). Without the
+    flag the child gets the console defaults.
+  - CloseHandle frees mutex/event/semaphore slots (0x7100/0x7200/0x7300
+    ranges) — previously they leaked their 16-entry tables.
+  - system()/_wsystem: writes the command to /APPDATA/WBSYSTEM.TMP and
+    runs `busybox sh file` through a fresh WINEBOX when BUSYBOX.EXE is
+    present (kernel argv splitting is whitespace-only — quoted shell
+    commands CANNOT survive spawn argv; the script file is the workaround).
+    Falls back to first-token direct exec without busybox.
+  - Registry persistence: reg_keys/reg_vals serialize verbatim to
+    /APPDATA/WINREG.BIN (magic 'WREG' v1) at winebox exit, loaded at
+    startup. Last-writer-wins across concurrent winebox processes.
+  - ole32: base set predates this round; added CoInitializeEx,
+    CoTaskMemAlloc/CoTaskMemFree.
+  - comdlg32 GetOpenFileName/GetSaveFileName A+W: REAL modal picker built
+    from winebox's builtin controls (LISTBOX of the initial dir + filename
+    EDIT + OK/Cancel), driven by an internal GetMessage/DispatchMessage
+    loop. OPENFILENAME x86 offsets: lpstrFile@28, nMaxFile@32,
+    lpstrInitialDir@44. No filter/glob support yet — all entries list.
