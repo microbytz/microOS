@@ -352,6 +352,58 @@ static int STDCALL k_WriteConsoleA(unsigned h, const void* s, unsigned n, unsign
 static int STDCALL k_ReadConsoleA(unsigned h, void* b, unsigned n, unsigned* rd, void* r){
 	return k_ReadFile(h, b, n, rd, r);
 }
+// ---- child processes --------------------------------------------------------
+// A Win32 child is a fresh WINEBOX.ELF instance launched on the target PE
+// via SYS_SPAWN — real process isolation (own address space, own loader
+// state). Handles live at WB_H_PROC+i and are waited via SYS_WAIT exactly
+// like winebox thread handles (0x6000+tid).
+#define WB_PROC_MAX 8
+#define WB_H_PROC   0x3000
+typedef struct { int pid; int exited; int code; } wb_proc_t;
+static wb_proc_t wb_proc[WB_PROC_MAX];
+extern int kill(int, int);                  // SYS_KILL: sig 0 = terminate
+
+static int wb_proc_alloc(int pid){
+	for(int i = 0; i < WB_PROC_MAX; i++)
+		if(wb_proc[i].pid <= 0){
+			wb_proc[i].pid = pid; wb_proc[i].exited = 0; wb_proc[i].code = 0;
+			return i;
+		}
+	return -1;
+}
+// Nonblocking reap: 1 if the child has exited (code captured), 0 if running.
+static int wb_proc_done(wb_proc_t* p){
+	if(p->exited) return 1;
+	int r = (int)__syscall1(SYS_WAIT, (unsigned)p->pid);
+	if(r == -11) return 0;                    // still running
+	p->exited = 1; p->code = (r < 0) ? 0 : r;
+	return 1;
+}
+// Resolve a PE path: drive-letter map, backslashes, then /APPS + /APPDATA
+// basename fallbacks. Returns a guest fs path or -1.
+static int wb_pe_path(const char* name, char* out, int osz){
+	char buf[256];
+	if(!name || !*name) return -1;
+	if(name[0] && name[1] == ':'){
+		char d = (char)toupper((unsigned char)name[0]);
+		snprintf(buf, sizeof buf, "%s%s", d == 'D' ? "/APPS/" : "/APPDATA/", name + 2);
+	} else {
+		strncpy(buf, name, sizeof buf - 1); buf[sizeof buf - 1] = 0;
+	}
+	for(char* c = buf; *c; c++) if(*c == '\\') *c = '/';
+	while(buf[0] == '/' && buf[1] == '/') memmove(buf, buf + 1, strlen(buf));
+	int fd = open(buf, O_RDONLY);
+	if(fd >= 0){ close(fd); strncpy(out, buf, osz - 1); out[osz - 1] = 0; return 0; }
+	const char* base = strrchr(buf, '/'); base = base ? base + 1 : buf;
+	char cand[256];
+	snprintf(cand, sizeof cand, "/APPS/%s", base);
+	fd = open(cand, O_RDONLY);
+	if(fd >= 0){ close(fd); strncpy(out, cand, osz - 1); out[osz - 1] = 0; return 0; }
+	snprintf(cand, sizeof cand, "/APPDATA/%s", base);
+	fd = open(cand, O_RDONLY);
+	if(fd >= 0){ close(fd); strncpy(out, cand, osz - 1); out[osz - 1] = 0; return 0; }
+	return -1;
+}
 static void* STDCALL k_CreateFileA(const char* path, unsigned access, unsigned share,
 		void* sa, unsigned disp, unsigned flags, unsigned templ){
 	// '/'-absolute paths and drive-letter paths both pass straight to our fs
@@ -373,6 +425,12 @@ static void* STDCALL k_CreateFileW(const unsigned short* path, unsigned access,
 	return k_CreateFileA(pb, access, share, sa, disp, flags, templ);
 }
 static int STDCALL k_CloseHandle(unsigned h){
+	if(h >= WB_H_PROC && h < WB_H_PROC + WB_PROC_MAX){
+		if(wb_proc[h - WB_H_PROC].pid <= 0){ w_lasterr = 6; return 0; }
+		wb_proc[h - WB_H_PROC].pid = -1;              // release; child keeps running
+		return 1;
+	}
+	if(h >= 0x6000 && h < 0x6000 + 0x1000) return 1;   // thread pseudo-handle
 	int fd = wh_get(h);
 	if(fd < 0){ w_lasterr = 6; return 0; }
 	if(h >= 0x2000){ wh_fd[h - 0x2000] = -1; close(fd); }
@@ -714,13 +772,93 @@ static unsigned STDCALL k_GetCurrentProcess(void){ return H_PROC; }
 static unsigned STDCALL k_GetCurrentProcessId(void){ return (unsigned)getpid(); }
 static unsigned STDCALL k_GetCurrentThreadId(void){ return wb_tid(); }
 static unsigned STDCALL k_GetCurrentThread(void){ return 0x6000 + wb_tid(); }
-static int STDCALL k_TerminateProcess(unsigned h, unsigned code){ w_exit(code); return 0; }
+static int STDCALL k_TerminateProcess(unsigned h, unsigned code){
+	if(h >= WB_H_PROC && h < WB_H_PROC + WB_PROC_MAX){
+		wb_proc_t* p = &wb_proc[h - WB_H_PROC];
+		if(p->pid <= 0){ w_lasterr = 6; return 0; }
+		if(kill(p->pid, 0) < 0 && !p->exited){ w_lasterr = 5; return 0; }
+		p->exited = 1; p->code = (int)code;
+		return 1;
+	}
+	w_exit(code); return 0;                       // pseudo handle = self
+}
 static void STDCALL k_ExitProcess(unsigned code){ w_exit(code); }
-static int STDCALL k_GetExitCodeProcess(unsigned h, unsigned* out){ *out = 0x103; return 1; }
-static int STDCALL k_CreateProcessA(void* a, void* b, void* c, void* d, int e,
-		unsigned f, void* g, void* h, void* i, void* j){ w_lasterr = 50; return 0; }
-static int STDCALL k_OpenProcess(unsigned a, int i, unsigned pid){ return 0; }
-static int STDCALL k_GetProcessId(unsigned h){ return (int)getpid(); }
+static int STDCALL k_GetExitCodeProcess(unsigned h, unsigned* out){
+	if(!out) return 0;
+	if(h >= WB_H_PROC && h < WB_H_PROC + WB_PROC_MAX){
+		wb_proc_t* p = &wb_proc[h - WB_H_PROC];
+		if(p->pid <= 0){ w_lasterr = 6; return 0; }
+		if(!wb_proc_done(p)){ *out = 0x103; return 1; }   // STILL_ACTIVE
+		*out = (unsigned)p->code; return 1;
+	}
+	*out = 0x103; return 1;                   // pseudo handles: still active
+}
+static int STDCALL k_CreateProcessA(const char* app, char* cmdline, void* psa,
+		void* tsa, int inherit, unsigned cflags, void* env, const char* curdir,
+		void* si, unsigned* pi){
+	(void)psa; (void)tsa; (void)inherit; (void)env; (void)curdir; (void)si;
+	(void)cflags;   // CREATE_SUSPENDED unsupported — child runs immediately
+	char exename[260]; const char* rest = "";
+	if(app && *app){
+		strncpy(exename, app, sizeof exename - 1); exename[sizeof exename - 1] = 0;
+		const char* r = cmdline ? cmdline : "";
+		if(*r == '"'){ const char* e = strchr(r + 1, '"'); r = e ? e + 1 : r + strlen(r); }
+		else while(*r && *r != ' ') r++;
+		while(*r == ' ') r++;
+		rest = r;
+	} else if(cmdline && *cmdline){
+		const char* r = cmdline;
+		if(*r == '"'){
+			const char* e = strchr(r + 1, '"');
+			int closed = e != 0; if(!e) e = r + strlen(r);
+			unsigned n = (unsigned)(e - r - 1);
+			if(n >= sizeof exename) n = sizeof exename - 1;
+			memcpy(exename, r + 1, n); exename[n] = 0; r = closed ? e + 1 : e;
+		} else {
+			const char* e = r; while(*e && *e != ' ') e++;
+			unsigned n = (unsigned)(e - r);
+			if(n >= sizeof exename) n = sizeof exename - 1;
+			memcpy(exename, r, n); exename[n] = 0; r = e;
+		}
+		while(*r == ' ') r++;
+		rest = r;
+	} else { w_lasterr = 87; return 0; }        // ERROR_INVALID_PARAMETER
+	char fspath[256], args[512];
+	if(wb_pe_path(exename, fspath, sizeof fspath) < 0){ w_lasterr = 2; return 0; }
+	snprintf(args, sizeof args, "%s %s", fspath, rest);
+	int pid = spawn("/APPS/WINEBOX.ELF", args);
+	if(pid < 0){ w_lasterr = 193; return 0; }   // ERROR_BAD_EXE_FORMAT
+	int slot = wb_proc_alloc(pid);
+	if(slot < 0){ kill(pid, 0); w_lasterr = 8; return 0; }
+	if(pi){ pi[0] = WB_H_PROC + slot; pi[1] = 0x6000 + pid; pi[2] = (unsigned)pid; pi[3] = (unsigned)pid; }
+	return 1;
+}
+static int STDCALL k_CreateProcessW(const unsigned short* app, unsigned short* cmdline,
+		void* psa, void* tsa, int inherit, unsigned cflags, void* env,
+		const unsigned short* curdir, void* si, unsigned* pi){
+	char a[260], c[1024], d[260];
+	const char* ap = 0, *cp = 0, *dp = 0;
+	if(app){ wb_w2a(app, a, sizeof a); ap = a; }
+	if(cmdline){ wb_w2a(cmdline, c, sizeof c); cp = c; }
+	if(curdir){ wb_w2a(curdir, d, sizeof d); dp = d; }
+	return k_CreateProcessA(ap, (char*)cp, psa, tsa, inherit, cflags, env, dp, si, pi);
+}
+static int STDCALL k_OpenProcess(unsigned access, int inherit, unsigned pid){
+	(void)access; (void)inherit;
+	int r = (int)__syscall1(SYS_WAIT, pid);
+	if(r == -3){ w_lasterr = 87; return 0; }    // no such process
+	int slot = wb_proc_alloc((int)pid);
+	if(slot < 0){ w_lasterr = 8; return 0; }
+	if(r != -11){ wb_proc[slot].exited = 1; wb_proc[slot].code = r; }
+	return WB_H_PROC + slot;
+}
+static int STDCALL k_GetProcessId(unsigned h){
+	if(h >= WB_H_PROC && h < WB_H_PROC + WB_PROC_MAX){
+		wb_proc_t* p = &wb_proc[h - WB_H_PROC];
+		return p->pid > 0 ? p->pid : 0;
+	}
+	return (int)getpid();
+}
 static int STDCALL k_SetErrorMode(unsigned m){ return 0; }
 // ---------------- SEH over POSIX signal delivery --------------------------
 // The kernel delivers ring-3 CPU faults to our sigaction handler with a
@@ -5850,8 +5988,36 @@ static unsigned STDCALL s_DragQueryFileW(unsigned h, unsigned i,
 		unsigned short* b, unsigned n){ return 0xFFFFFFFF; }
 static void STDCALL s_DragFinish(unsigned h){}
 static void STDCALL s_SHAddToRecentDocs(unsigned t, const void* p){}
-static unsigned STDCALL s_ShellExecuteW(unsigned h, const void* op,
-		const void* f, const void* pa, const void* d, int sh){ return 33; }
+static unsigned STDCALL s_ShellExecuteA(unsigned h, const char* op,
+		const char* f, const char* pa, const char* d, int sh){
+	(void)h; (void)d; (void)sh;
+	if(op && strcasecmp(op, "open")) return 31;
+	if(!f) return 31;
+	char fspath[256], args[512];
+	if(wb_pe_path(f, fspath, sizeof fspath) < 0) return 2;
+	snprintf(args, sizeof args, "%s %s", fspath, pa ? pa : "");
+	if(spawn("/APPS/WINEBOX.ELF", args) < 0) return 8;
+	return 33;
+}
+static unsigned STDCALL s_ShellExecuteW(unsigned h, const unsigned short* op,
+		const unsigned short* f, const unsigned short* pa, const unsigned short* d, int sh){
+	(void)h; (void)d; (void)sh;
+	char ob[32], fb[260], pb[512];
+	if(op){ wb_w2a(op, ob, sizeof ob); if(strcasecmp(ob, "open")) return 31; }
+	if(!f) return 31;
+	wb_w2a(f, fb, sizeof fb);
+	if(pa) wb_w2a(pa, pb, sizeof pb); else pb[0] = 0;
+	char fspath[256], args[512];
+	if(wb_pe_path(fb, fspath, sizeof fspath) < 0) return 2;   // SE_ERR_FNF
+	snprintf(args, sizeof args, "%s %s", fspath, pb);
+	if(spawn("/APPS/WINEBOX.ELF", args) < 0) return 8;        // SE_ERR_NOASSOC-ish
+	return 33;
+}
+static unsigned STDCALL k_WinExec(const char* cmdline, unsigned show){
+	(void)show;
+	unsigned pi[4];
+	return k_CreateProcessA(0, (char*)cmdline, 0, 0, 0, 0, 0, 0, 0, pi) ? 33 : 2;
+}
 static int STDCALL s_ShellAboutW(unsigned h, const void* a, const void* o,
 		unsigned i){ return 1; }
 // ---- gdi32: printing stubs + W wrappers ---------------------------------------
@@ -6389,13 +6555,58 @@ static char* CDECL m__strlwr(char* s){
 }
 static void CDECL m__lock(int i){ (void)i; }
 static void CDECL m__unlock(int i){ (void)i; }
-// spawn/wait: no child-process support — report ENOENT so callers take
-// their failure path instead of believing a child ran.
+// _spawnvp/_cwait — real child processes. .exe targets run under a fresh
+// WINEBOX.ELF (same route as CreateProcess); anything else spawns directly
+// (ELF apps are launchable on their own). _P_WAIT waits via SYS_WAIT;
+// _P_NOWAIT returns the pid as the "handle"; _P_OVERLAY waits then exits
+// with the child's status (the caller never returns, matching execvp).
+static int wb_spawn_child(const char* name, const char* const* av){
+	char args[512]; int o = 0;
+	for(int i = 1; av && av[i] && o < (int)sizeof args - 2; i++){
+		if(o) args[o++] = ' ';
+		int al = (int)strlen(av[i]);
+		if(o + al >= (int)sizeof args) break;
+		memcpy(args + o, av[i], al); o += al;
+	}
+	args[o] = 0;
+	int nl = (int)strlen(name);
+	int is_exe = nl > 4 && !strcasecmp(name + nl - 4, ".exe");
+	if(is_exe){
+		char fspath[256], wargs[512];
+		if(wb_pe_path(name, fspath, sizeof fspath) < 0){ w_errno_var = 2; return -1; }
+		snprintf(wargs, sizeof wargs, "%s %s", fspath, args);
+		return spawn("/APPS/WINEBOX.ELF", wargs);
+	}
+	int pid = spawn(name, args[0] ? args : 0);
+	if(pid < 0){
+		char cand[256];
+		snprintf(cand, sizeof cand, "/APPS/%s", name);
+		pid = spawn(cand, args[0] ? args : 0);
+		if(pid < 0){
+			snprintf(cand, sizeof cand, "/APPS/%s.ELF", name);
+			pid = spawn(cand, args[0] ? args : 0);
+		}
+	}
+	if(pid < 0) w_errno_var = 2;
+	return pid;
+}
 static int CDECL m__spawnvp(int mode, const char* name, const char* const* av){
-	(void)mode; (void)name; (void)av; w_errno_var = 2; return -1;
+	if(!name || !*name){ w_errno_var = 22; return -1; }
+	int pid = wb_spawn_child(name, av);
+	if(pid < 0) return -1;
+	if(mode == 1 || mode == 3 || mode == 4) return pid;   // _P_NOWAIT*/_P_DETACH
+	int st = 0;
+	while(waitpid(pid, &st, 0) == 0) __syscall1(SYS_PROCESS_SLEEP, 1);
+	if(mode == 2) w_exit(st);                             // _P_OVERLAY
+	return st;                                            // _P_WAIT
 }
 static int CDECL m__cwait(int* st, int pid, int action){
-	(void)st; (void)pid; (void)action; w_errno_var = 2; return -1;
+	(void)action;
+	if(pid <= 0){ w_errno_var = 3; return -1; }
+	int s = 0;
+	while(waitpid(pid, &s, 0) == 0) __syscall1(SYS_PROCESS_SLEEP, 1);
+	if(st) *st = s;
+	return pid;
 }
 static char*    w_acmdln_v;              // _acmdln data export (char*)
 static unsigned w_winmajor_v = 6;        // _winmajor data export
@@ -7878,9 +8089,37 @@ static int CDECL m__putenv(const char* s){
 	*eq = 0;
 	return setenv(kv, eq + 1, 1);
 }
-static int CDECL m__spawnve(int mode, const char* p, char* const* a, char* const* e){ return -1; }
-static int CDECL m__wsystem(const unsigned short* cmd){ return -1; }
-static int CDECL m_system(const char* cmd){ return -1; }
+static int CDECL m__spawnve(int mode, const char* p, char* const* a, char* const* e){
+	(void)e;
+	return m__spawnvp(mode, p, (const char* const*)a);
+}
+// system(): no cmd.exe, so the first whitespace token is the program.
+// PE targets run under a fresh WINEBOX (same route as _spawnvp).
+static int CDECL m_system(const char* cmd){
+	if(!cmd || !*cmd) return 0;
+	char buf[256]; const char* av[8];
+	strncpy(buf, cmd, sizeof buf - 1); buf[sizeof buf - 1] = 0;
+	int n = 0; char* s = buf;
+	while(*s && n < 7){
+		while(*s == ' ') s++;
+		if(!*s) break;
+		av[n++] = s;
+		while(*s && *s != ' ') s++;
+		if(*s) *s++ = 0;
+	}
+	av[n] = 0;
+	int pid = wb_spawn_child(av[0], av);
+	if(pid < 0) return -1;
+	int st = 0;
+	while(waitpid(pid, &st, 0) == 0) __syscall1(SYS_PROCESS_SLEEP, 1);
+	return st;
+}
+static int CDECL m__wsystem(const unsigned short* cmd){
+	char a[256];
+	if(!cmd) return 0;
+	wb_w2a(cmd, a, sizeof a);
+	return m_system(a);
+}
 static int CDECL m__creat(const char* p, int m){ return open(p, O_WRONLY | O_CREAT | O_TRUNC); }
 static char* CDECL m__mktemp(char* t){ return t; }
 static long long CDECL m__mktime64(void* tm){ return (long long)time(0); }
@@ -8465,6 +8704,17 @@ static unsigned wb_thr_wait(unsigned tid, unsigned ms){
 
 // Unified dispatcher behind WaitForSingleObject/WaitForMultipleObjects.
 static unsigned wb_wait_obj(unsigned h, unsigned ms){
+	if(h >= WB_H_PROC && h < WB_H_PROC + WB_PROC_MAX){
+		wb_proc_t* p = &wb_proc[h - WB_H_PROC];
+		if(p->pid <= 0) return 0;
+		unsigned waited = 0;
+		for(;;){
+			if(wb_proc_done(p)) return 0;                    // WAIT_OBJECT_0
+			if(!ms) return 0x102;                            // WAIT_TIMEOUT
+			if(ms != 0xFFFFFFFFu && waited >= ms) return 0x102;
+			wb_sleep_ms(55); waited += 55;
+		}
+	}
 	if(h >= 0x6000 && h < 0x6000 + 0x1000) return wb_thr_wait(h - 0x6000, ms);
 	if(h >= WB_H_MTX && h < WB_H_MTX + WB_SYNC_MAX){
 		wb_mtx_t* m = &wb_mtx[h - WB_H_MTX];
@@ -8584,7 +8834,8 @@ static const imp_t imports[] = {
 	{"GetCurrentThread", k_GetCurrentThread},
 	{"TerminateProcess", k_TerminateProcess}, {"ExitProcess", k_ExitProcess},
 	{"GetExitCodeProcess", k_GetExitCodeProcess},
-	{"CreateProcessA", k_CreateProcessA}, {"CreateProcessW", k_CreateProcessA},
+	{"CreateProcessA", k_CreateProcessA}, {"CreateProcessW", k_CreateProcessW},
+	{"WinExec", k_WinExec},
 	{"OpenProcess", k_OpenProcess}, {"GetProcessId", k_GetProcessId},
 	{"SetErrorMode", k_SetErrorMode}, {"RaiseException", k_RaiseException},
 	{"SetUnhandledExceptionFilter", k_SetUnhandledExceptionFilter},
@@ -9151,6 +9402,7 @@ static const imp_t imports[] = {
 	{"DragFinish", s_DragFinish},
 	{"SHAddToRecentDocs", s_SHAddToRecentDocs},
 	{"ShellAboutW", s_ShellAboutW}, {"ShellExecuteW", s_ShellExecuteW},
+	{"ShellExecuteA", s_ShellExecuteA},
 	// gdi32
 	{"StartDocW", g_StartDocW},
 	{"SetMapMode", g_SetMapMode},
@@ -9679,7 +9931,7 @@ static void run_pe(void){
 }
 
 int main(int argc, char** argv){
-	printf("WINEBOX: win32 console personality (build B3)\n");
+	printf("WINEBOX: win32 console personality (build B4)\n");
 	if(argc < 2){ printf("usage: winebox prog.exe [args]\n"); return 1; }
 	strncpy(w_progname, argv[1], 255); w_progname[255] = 0;
 	const char* base = strrchr(w_progname, '/');

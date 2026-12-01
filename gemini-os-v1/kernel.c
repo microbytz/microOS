@@ -924,6 +924,9 @@ void kernel_main() {
                 // real-DLL loading: imports gem_* exports from GEMDLL.DLL
                 gemini_exe_load_args(wb, "/APPS/DLLTEST.EXE");
                 gemini_exe_load_args(wb, "/APPS/CRTEST.EXE");
+                // CreateProcess test: spawns CRTEST.EXE as a child
+                // WINEBOX process, waits, verifies exit code 0.
+                gemini_exe_load_args(wb, "/APPS/CPTEST.EXE");
             }
             // gsh: pipelines, redirects, builtin threads, external spawn.
             fs_node_t* gs = fs_find_child(apps, "GSH.ELF");

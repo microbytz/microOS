@@ -39,10 +39,50 @@
 - `SYS_GUI_SET_TITLE` (77) propagates SetWindowTextA/W to the native title bar.
 - 0x0-sized top-level CreateWindow falls back to usable defaults.
 - PE test generators: `win32/mk_dlltest.py` (GEMDLL.DLL + DLLTEST.EXE),
-  `win32/mk_crtest.py` (CRTEST.EXE), `win32/build_pe.py` (PE wrapper builder).
-- After rebuilding `posix/WINEBOX.ELF`, run `tools/patch_winebox_snap.py` to
-  regenerate `app_file_144` in apps_snapshot.c, then recompile
-  apps_snapshot.o and relink (the .o is what actually ships).
+  `win32/mk_crtest.py` (CRTEST.EXE), `win32/mk_cproctest.py` (CPTEST.EXE —
+  CreateProcess/wait/exit-code test), `win32/build_pe.py` (PE wrapper builder).
+- WINEBOX link recipe (no script — run by hand):
+  `gcc -m32 -ffreestanding -nostdlib -fno-stack-protector -fno-pic
+   -mgeneral-regs-only -mno-80387 -O2 -Ilibc -Iposix -c posix/winebox.c -o posix/winebox.o`
+  `ld -m i386pe --image-base 0 -T tools/posix.ld posix_build/crt0.o posix/winebox.o
+   posix_build/compat.o posix_build/cpp_support.o posix_build/setjmp.o posix_build/eh.o
+   posix_build/ehbegin.o posix_build/ehend.o posix_build/eh_support.o posix_build/fpbits.o
+   posix_build/libc.o -o posix_build/winebox.tmp.exe`
+  `objcopy -O elf32-i386 posix_build/winebox.tmp.exe posix/WINEBOX.ELF`
+  `posix_build/fpbits.o` comes from `libc/fpbits.asm` (nasm -f win32) —
+  x87 asm __fixdfdi/__floatdidf/__truncdfsf2; needed because the mingw
+  install is x86_64-only and its libgcc.a is the wrong machine type.
+  Symbols need THREE leading underscores in nasm (PE decoration adds one
+  to the C-level __fixdfdi).
+- After rebuilding `posix/WINEBOX.ELF` (or any posix/ payload), run
+  `python tools/patch_winebox_snap.py` (optionally "GUEST=posix/HOST" pairs)
+  to patch apps_snapshot.c, then recompile apps_snapshot.o and relink.
+  The tool resolves the guest name -> app_file_* array DYNAMICALLY —
+  array indices shift whenever build_apps.py re-enumerates posix/, so
+  never hardcode an index (patching app_file_144 blindly once overwrote
+  WHICH.ELF and left WINEBOX.ELF stale — tests then ran the OLD binary).
+- Win32 process creation: `CreateProcessA/W` spawns a fresh WINEBOX.ELF
+  process via SYS_SPAWN with the resolved PE path + args as its argline
+  (child = real process isolation). Handles live at WB_H_PROC (0x3000+i,
+  8 slots) and dispatch through wb_wait_obj -> SYS_WAIT exactly like
+  thread handles (0x6000+tid). GetExitCodeProcess caches the exit code
+  per handle (SYS_WAIT reaps once; STILL_ACTIVE=0x103 while running).
+  TerminateProcess uses kill(pid, 0) — the sig-0 legacy terminate.
+  CloseHandle on a process handle only releases the slot (child keeps
+  running); on a thread handle it is a no-op success. pi[1] (hThread) is
+  a pseudo-handle 0x6000+pid — waiting on it happens to wait for the
+  child since SYS_WAIT is pid-keyed, but it is NOT a real thread object.
+  _spawnvp/_spawnve/_cwait/system/_wsystem/WinExec/ShellExecuteA/W all
+  route through the same wb_spawn_child path (.exe -> fresh WINEBOX,
+  anything else -> direct ELF spawn).
+  Verified by CPTEST.EXE: `CPTEST: PASS` (child CRTEST.EXE runs, its own
+  `CRTEST: PASS` double-prints through the shared console — expected).
+- Debugging winebox behavior end-to-end: guest memory can be dumped via
+  QMP `human-monitor-command` `pmemsave 0 268435456 gs.bin` — payload
+  files sit contiguously in PMM RAM, so the exact bytes of any /APPS
+  file can be byte-compared against the host copy to prove what the
+  guest is really running (this is how the stale-winebox red herring
+  was eliminated).
 - Region shims (CombineRgn/GetRgnBox/OffsetRgn/SelectClipRgn) must return
   region-type codes (1=NULLREGION, 2=SIMPLEREGION), NOT booleans — FLTK's
   clip-empty test branches on `CombineRgn(...)-1`; returning 1 unconditionally
