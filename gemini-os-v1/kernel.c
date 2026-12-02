@@ -582,6 +582,31 @@ static void pkginstall_tick(void) {
 }
 #endif
 
+// registry persistence reader: REGTEST1 (main autotest burst) writes
+// HKCU\software\gtest\magic and exits, flushing the hive to
+// /APPDATA/WINREG.BIN. REGTEST2 launches here — well after REGTEST1's
+// winebox process is gone — and PASS proves the cross-process round-trip.
+static int      gaptest_stage = 0;
+uint32_t        gaptest_reg1_pid = 0;   // set by the autotest burst
+
+static void gaptest_tick(void) {
+    extern int gemini_exe_load_args(fs_node_t*, const char*);
+    extern int gemini_exe_is_valid(fs_node_t*);
+    extern int process_is_alive(uint32_t);
+    if (gaptest_stage) return;
+    // Launch REGTEST2 only after REGTEST1's winebox process has exited —
+    // the hive flush happens at process exit, so a fixed tick count is a
+    // race under TCG. Fallback tick for the no-winebox path.
+    int reg1_gone = gaptest_reg1_pid && !process_is_alive(gaptest_reg1_pid);
+    if (!reg1_gone && timer_ticks < 1200) return;
+    fs_node_t* root = fs_get_root();
+    fs_node_t* apps = root ? fs_find_child(root, "APPS") : 0;
+    fs_node_t* wb = apps ? fs_find_child(apps, "WINEBOX.ELF") : 0;
+    if (wb && gemini_exe_is_valid(wb))
+        gemini_exe_load_args(wb, "/APPS/REGTEST2.EXE");
+    gaptest_stage = 1;
+}
+
 // tcc self-compile demo: drop hello.c into /APPDATA, compile it with TCC.ELF
 // (auto-linking /APPS/CRT1.O + LIBC.A + LIBTCC1.A), then run the produced ELF.
 // Proves the full on-device toolchain: preprocess -> compile -> link -> exec.
@@ -927,6 +952,17 @@ void kernel_main() {
                 // CreateProcess test: spawns CRTEST.EXE as a child
                 // WINEBOX process, waits, verifies exit code 0.
                 gemini_exe_load_args(wb, "/APPS/CPTEST.EXE");
+                // registry persistence writer: HKCU\software\gtest\magic.
+                // REGTEST2 reads it back later (see gaptest_tick) after
+                // this process has exited and flushed the hive.
+                {
+                    extern uint32_t gaptest_reg1_pid;
+                    int r1 = gemini_exe_load_args(wb, "/APPS/REGTEST1.EXE");
+                    if (r1 > 0) gaptest_reg1_pid = (uint32_t)r1;
+                }
+                // pipe inheritance: child stdout grafted onto a CreatePipe
+                // write end through STARTF_USESTDHANDLES.
+                gemini_exe_load_args(wb, "/APPS/PIETEST.EXE");
             }
             // gsh: pipelines, redirects, builtin threads, external spawn.
             fs_node_t* gs = fs_find_child(apps, "GSH.ELF");
@@ -1109,6 +1145,7 @@ void kernel_main() {
         netinstall_tick();
         pkginstall_tick();
         tcctest_tick();
+        gaptest_tick();
 #endif
 
         // Cooperatively run any ready processes (user apps included).

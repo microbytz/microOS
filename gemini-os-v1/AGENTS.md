@@ -193,9 +193,33 @@
     present (kernel argv splitting is whitespace-only — quoted shell
     commands CANNOT survive spawn argv; the script file is the workaround).
     Falls back to first-token direct exec without busybox.
-  - Registry persistence: reg_keys/reg_vals serialize verbatim to
+  - Registry persistence: reg_keys/reg_vals serialize to
     /APPDATA/WINREG.BIN (magic 'WREG' v1) at winebox exit, loaded at
-    startup. Last-writer-wins across concurrent winebox processes.
+    startup. Save is MERGE-on-write, not verbatim: concurrent winebox
+    processes all flush at exit and a raw overwrite lets a later-exiting
+    process clobber keys it never knew (the autotest burst runs a dozen
+    at once — REGTEST caught this). Keys/values are append-only so the
+    union merge is correct; per-key+name the in-memory copy wins.
+    The write itself is atomic via per-pid temp file + rename
+    (WR%04X.TMP -> WINREG.BIN): a direct O_TRUNC write leaves the hive
+    zero-length for the whole save, and a concurrent saver merging in
+    that window reads an "empty" hive then clobbers the completed one —
+    this made REGTEST flaky (passed with printf-instrumented builds
+    whose serial output spaced the saves apart, failed without).
+    Residual accepted risk: a saver that reads generation N while
+    another commits N+1 can still clobber N+1-only keys — microsecond
+    window, no locking exists.
+    CRITICAL: RegCloseKey must NOT clear the slot's used flag — registry
+    keys are persistent objects, and the slot table IS the key store (it
+    is what the hive serializes). Closing a handle that deleted the key
+    made every write evaporate at hive-save time (REGTEST caught this).
+    Slots are never recycled within a session (24 keys/64 values max).
+  - Runtime test PEs: win32/mk_gaptests.py builds REGTEST1/REGTEST2
+    (cross-process hive round-trip — REGTEST2 launches from gaptest_tick
+    only after REGTEST1's process exits, since the hive flush happens at
+    process exit; fixed tick counts are a race under TCG) and PIETEST
+    (CreatePipe + STARTF_USESTDHANDLES inheritance — child CRTEST.EXE
+    stdout grafted onto the pipe, parent scans for "CRTEST").
   - ole32: base set predates this round; added CoInitializeEx,
     CoTaskMemAlloc/CoTaskMemFree.
   - comdlg32 GetOpenFileName/GetSaveFileName A+W: REAL modal picker built

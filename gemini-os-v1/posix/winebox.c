@@ -1713,13 +1713,80 @@ static int reg_query(unsigned k, const char* name, unsigned* t, void* d, unsigne
 // to /APPDATA/WINREG.BIN. Concurrent winebox processes are last-writer-
 // wins — acceptable for app config, documented in AGENTS.md.
 static void reg_save(void){
-	int fd = open("/APPDATA/WINREG.BIN", O_WRONLY | O_CREAT | O_TRUNC);
+	// Merge with the on-disk hive before writing: other winebox processes
+	// flush at exit too, and a verbatim overwrite lets a later-exiting
+	// process clobber keys it never knew about (the autotest burst runs
+	// a dozen concurrent winebox instances — REGTEST caught this). Keys
+	// and values are append-only, so the correct merge is a union: file
+	// entries survive, in-memory entries win per key+name.
+	static struct { int used; char path[96]; } fk[24];
+	static struct { int used, key; char name[64]; unsigned type, len;
+	                unsigned char data[48]; } fv[64];
+	memset(fk, 0, sizeof fk);
+	memset(fv, 0, sizeof fv);
+	int fd = open("/APPDATA/WINREG.BIN", O_RDONLY);
+	if(fd >= 0){
+		unsigned hdr[4];
+		if(read(fd, hdr, sizeof hdr) == (int)sizeof hdr &&
+		   hdr[0] == 0x47455257u){
+			if(read(fd, fk, sizeof fk) == (int)sizeof fk)
+				read(fd, fv, sizeof fv);
+		}
+		close(fd);
+	}
+	int kmap[24];
+	for(int i = 0; i < 24; i++){
+		kmap[i] = -1;
+		if(!reg_keys[i].used) continue;
+		int j;
+		for(j = 0; j < 24; j++)
+			if(fk[j].used && !strcmp(fk[j].path, reg_keys[i].path)) break;
+		if(j == 24){
+			for(j = 0; j < 24 && fk[j].used; j++);
+			if(j < 24){
+				fk[j].used = 1;
+				strncpy(fk[j].path, reg_keys[i].path, 95);
+				fk[j].path[95] = 0;
+			}
+		}
+		if(j < 24) kmap[i] = j;
+	}
+	for(int i = 0; i < 64; i++){
+		if(!reg_vals[i].used) continue;
+		int mk = reg_vals[i].key;
+		if(mk < 0 || mk >= 24 || kmap[mk] < 0) continue;
+		int fi = kmap[mk], j;
+		for(j = 0; j < 64; j++)
+			if(fv[j].used && fv[j].key == fi &&
+			   !strcmp(fv[j].name, reg_vals[i].name)) break;
+		if(j == 64){
+			for(j = 0; j < 64 && fv[j].used; j++);
+			if(j == 64) continue;
+		}
+		fv[j].used = 1;
+		fv[j].key = fi;
+		strncpy(fv[j].name, reg_vals[i].name, 63);
+		fv[j].type = reg_vals[i].type;
+		fv[j].len = reg_vals[i].len;
+		memcpy(fv[j].data, reg_vals[i].data, 48);
+	}
+	// Write-to-temp + rename: with a dozen winebox processes exiting in a
+	// burst, a direct O_TRUNC write leaves the hive zero-length for the
+	// whole save — a concurrent saver merging in that window reads an
+	// "empty" hive and then clobbers the completed one, losing keys
+	// (REGTEST flaked exactly this way: passed with slow printf-observability
+	// builds, failed without). The rename is the atomic commit point.
+	// per-pid tmp name: concurrent savers must not share the scratch file
+	char tmp[64];
+	snprintf(tmp, sizeof tmp, "/APPDATA/WR%04X.TMP", getpid() & 0xFFFF);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC);
 	if(fd < 0) return;
 	unsigned hdr[4] = {0x47455257u, 1, 24, 64};    // 'WREG', v1
 	if(write(fd, hdr, sizeof hdr) < 0){ close(fd); return; }
-	write(fd, reg_keys, sizeof reg_keys);
-	write(fd, reg_vals, sizeof reg_vals);
+	write(fd, fk, sizeof fk);
+	write(fd, fv, sizeof fv);
 	close(fd);
+	rename(tmp, "/APPDATA/WINREG.BIN");
 }
 static void reg_load(void){
 	int fd = open("/APPDATA/WINREG.BIN", O_RDONLY);
@@ -1752,7 +1819,11 @@ static int STDCALL a_RegCreateKeyExA(unsigned h, const char* n, unsigned r,
 	return reg_open(h, n, out, 1);
 }
 static int STDCALL a_RegCloseKey(unsigned k){
-	if(reg_valid(k)) reg_keys[k - REG_HK0].used = 0;
+	// Registry keys are persistent objects, not handles — closing the handle
+	// must NOT delete the key. The slot table IS the key store (and what the
+	// hive serializes), so used stays set. Slots are never recycled within
+	// a session (24 max); documented in AGENTS.md.
+	(void)k;
 	return 0;
 }
 static int STDCALL a_RegSetValueExW(unsigned k, const void* n, unsigned r,
