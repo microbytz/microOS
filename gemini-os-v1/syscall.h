@@ -88,6 +88,10 @@
 #define SYS_GUI_BLIT            79   // blit(win, x, y, w<<16|h, argb_buf*) bulk pixels
                                     // 2=restore 3=geometry(arg3=x|y<<16,
                                     // arg4=w|h<<16) -> 0/-1
+#define SYS_SPAWN3              80   // spawn3(path,args,in,out,err) — SPAWN2 + stderr
+                                    // graft via regs->edi (5th arg). Separate number
+                                    // because prebuilt spawn2 binaries leave garbage
+                                    // in edi — SPAWN2 must never read it.
 
 // SYS_PROC_LIST row layout � must stay identical in apps/gemini_app.h.
 typedef struct {

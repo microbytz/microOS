@@ -57,6 +57,7 @@
 #define SYS_SPAWN2       69
 #define SYS_STDIN_RELEASE 70
 #define SYS_RMDIR        76
+#define SYS_SPAWN3       80   // spawn2 + stderr graft (5th arg in edi)
 
 // Signal numbers (Linux i386 values).
 #define SIGHUP     1
@@ -135,6 +136,11 @@ static inline uint32_t __syscall3(uint32_t n, uint32_t a, uint32_t b, uint32_t c
 static inline uint32_t __syscall4(uint32_t n, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     uint32_t r;
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "b"(a), "c"(b), "d"(c), "S"(d) : "memory");
+    return r;
+}
+static inline uint32_t __syscall5(uint32_t n, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) {
+    uint32_t r;
+    __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "b"(a), "c"(b), "d"(c), "S"(d), "D"(e) : "memory");
     return r;
 }
 

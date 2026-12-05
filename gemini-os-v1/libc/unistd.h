@@ -34,6 +34,8 @@ int     execlp(const char* path, const char* arg0, ...);
 int     execve(const char* path, char** argv, char** envp);
 int     waitpid(pid_t pid, int* status, int flags);
 int     spawn(const char* path, const char* args);   // non-POSIX: launch by path -> pid
+int     spawn2(const char* path, const char* args, int in_fd, int out_fd);
+int     spawn3(const char* path, const char* args, int in_fd, int out_fd, int err_fd);
 int     getuid(void);
 int     geteuid(void);
 int     getgid(void);

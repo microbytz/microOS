@@ -1196,6 +1196,16 @@ int spawn2(const char* path, const char* args, int in_fd, int out_fd) {
                            (unsigned)(in_fd < 0 ? -1 : in_fd),
                            (unsigned)(out_fd < 0 ? -1 : out_fd));
 }
+// spawn3(path, args, in_fd, out_fd, err_fd) — spawn2 + stderr grafting
+// through SYS_SPAWN3 (the err fd travels in edi as the 5th syscall arg).
+int spawn3(const char* path, const char* args, int in_fd, int out_fd, int err_fd) {
+    if (!path) return -1;
+    return (int)__syscall5(SYS_SPAWN3, (unsigned)path,
+                           (unsigned)(args ? args : 0),
+                           (unsigned)(in_fd < 0 ? -1 : in_fd),
+                           (unsigned)(out_fd < 0 ? -1 : out_fd),
+                           (unsigned)(err_fd < 0 ? -1 : err_fd));
+}
 // Yield console stdin ownership so a foreground child can claim it.
 int stdin_release(void) { return (int)__syscall0(SYS_STDIN_RELEASE); }
 int atexit(void (*fn)(void)) { (void)fn; return 0; }

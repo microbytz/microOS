@@ -363,6 +363,7 @@ typedef struct { int pid; int exited; int code; } wb_proc_t;
 static wb_proc_t wb_proc[WB_PROC_MAX];
 extern int kill(int, int);                  // SYS_KILL: sig 0 = terminate
 extern int spawn2(const char*, const char*, int, int);   // SYS_SPAWN2: fd grafting
+extern int spawn3(const char*, const char*, int, int, int);  // SYS_SPAWN3: + stderr
 
 static int wb_proc_alloc(int pid){
 	for(int i = 0; i < WB_PROC_MAX; i++)
@@ -830,22 +831,24 @@ static int STDCALL k_CreateProcessA(const char* app, char* cmdline, void* psa,
 	if(wb_pe_path(exename, fspath, sizeof fspath) < 0){ w_lasterr = 2; return 0; }
 	snprintf(args, sizeof args, "%s %s", fspath, rest);
 	// STARTF_USESTDHANDLES (0x100): graft the caller's std handles onto the
-	// child via SYS_SPAWN2 — this is what makes output-capture pipes work
+	// child via SYS_SPAWN3 — this is what makes output-capture pipes work
 	// (compiler drivers reading assembler/linker output). STARTUPINFO:
-	// dwFlags@44, hStdInput@56, hStdOutput@60 (hStdError@64 shares stdout
-	// in the 2-fd graft model; the console fds are the spawn2 default).
-	int in_fd = -1, out_fd = -1;
+	// dwFlags@44, hStdInput@56, hStdOutput@60, hStdError@64 — stderr gets
+	// its own graft through the 3-fd spawn; the console fds are the default.
+	int in_fd = -1, out_fd = -1, err_fd = -1;
 	if(si){
 		unsigned fl = *(const unsigned*)((const char*)si + 44);
 		if(fl & 0x100){
 			int fi = wh_get(*(const unsigned*)((const char*)si + 56));
 			int fo = wh_get(*(const unsigned*)((const char*)si + 60));
+			int fe = wh_get(*(const unsigned*)((const char*)si + 64));
 			if(fi >= 0) in_fd = fi;
 			if(fo >= 0) out_fd = fo;
+			if(fe >= 0) err_fd = fe;
 		}
 	}
-	int pid = (in_fd >= 0 || out_fd >= 0)
-		? spawn2("/APPS/WINEBOX.ELF", args, in_fd, out_fd)
+	int pid = (in_fd >= 0 || out_fd >= 0 || err_fd >= 0)
+		? spawn3("/APPS/WINEBOX.ELF", args, in_fd, out_fd, err_fd)
 		: spawn("/APPS/WINEBOX.ELF", args);
 	if(pid < 0){ w_lasterr = 193; return 0; }   // ERROR_BAD_EXE_FORMAT
 	int slot = wb_proc_alloc(pid);
@@ -1710,18 +1713,30 @@ static int reg_query(unsigned k, const char* name, unsigned* t, void* d, unsigne
 	return 0;
 }
 // Hive persistence: both tables serialize verbatim (fixed-size records)
-// to /APPDATA/WINREG.BIN. Concurrent winebox processes are last-writer-
-// wins — acceptable for app config, documented in AGENTS.md.
+// to /APPDATA/WINREG.BIN. Concurrent saves are serialized with a lockfile:
+// O_EXCL creation is atomic in the kernel, so the first creator wins and
+// everyone else spin-waits a tick at a time. Without it, two processes
+// reading generation N and writing N+1 in any interleaving lose keys —
+// merge-union alone cannot close that window (REGTEST flaked on exactly
+// this). A process dying mid-save leaks the lock; accepted, documented.
+static int reg_lock(void){
+	for(int t = 0; t < 400; t++){
+		int fd = open("/APPDATA/WINREG.LCK", O_WRONLY | O_CREAT | O_EXCL);
+		if(fd >= 0){ close(fd); return 1; }
+		__syscall1(SYS_PROCESS_SLEEP, 1);
+	}
+	return 0;
+}
+static void reg_unlock(void){ unlink("/APPDATA/WINREG.LCK"); }
 static void reg_save(void){
-	// Merge with the on-disk hive before writing: other winebox processes
-	// flush at exit too, and a verbatim overwrite lets a later-exiting
-	// process clobber keys it never knew about (the autotest burst runs
-	// a dozen concurrent winebox instances — REGTEST caught this). Keys
-	// and values are append-only, so the correct merge is a union: file
-	// entries survive, in-memory entries win per key+name.
+	// Merge with the on-disk hive before writing: verbatim overwrite lets
+	// a later-exiting process clobber keys it never knew about. Keys and
+	// values are append-only, so union is the correct merge: file entries
+	// survive, in-memory entries win per key+name.
 	static struct { int used; char path[96]; } fk[24];
 	static struct { int used, key; char name[64]; unsigned type, len;
 	                unsigned char data[48]; } fv[64];
+	int locked = reg_lock();
 	memset(fk, 0, sizeof fk);
 	memset(fv, 0, sizeof fv);
 	int fd = open("/APPDATA/WINREG.BIN", O_RDONLY);
@@ -1787,6 +1802,7 @@ static void reg_save(void){
 	write(fd, fv, sizeof fv);
 	close(fd);
 	rename(tmp, "/APPDATA/WINREG.BIN");
+	if(locked) reg_unlock();
 }
 static void reg_load(void){
 	int fd = open("/APPDATA/WINREG.BIN", O_RDONLY);
@@ -1865,14 +1881,8 @@ static int STDCALL a_SaferComputeTokenFromLevel(unsigned a, unsigned b, unsigned
 // ------------------------------------------------------------ user32/gdi32
 // Real window + message-pump layer mapped onto our native GUI syscalls
 // (SYS_GUI_WIN_CREATE / FILL_RECT / DRAW_STRING / SET_PIXEL / INPUT_POLL).
+// __syscall5 (edi = 5th arg) now comes from glibc_min.h — same definition.
 #ifndef WINBOX_HOST
-static inline uint32_t __syscall5(uint32_t n, uint32_t a, uint32_t b,
-                                  uint32_t c, uint32_t d, uint32_t e){
-	uint32_t r;
-	__asm__ volatile("int $0x80" : "=a"(r)
-		: "a"(n), "b"(a), "c"(b), "d"(c), "S"(d), "D"(e) : "memory");
-	return r;
-}
 #define W32_SC_WINCREATE   6
 #define W32_SC_FILLRECT    3
 #define W32_SC_DRAWSTR     4
@@ -1891,7 +1901,6 @@ static inline uint32_t __syscall5(uint32_t n, uint32_t a, uint32_t b,
 #define W32_SC_SLEEP       0
 #define W32_SC_YIELD       0
 #define W32_SC_BLIT        0
-static uint32_t __syscall5(uint32_t n, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e){ return 0; }
 #endif
 
 #define WB_MAXWIN 128
@@ -6181,6 +6190,40 @@ static unsigned STDCALL cd_dlgproc(unsigned hwnd, unsigned msg,
 	if(msg == 0x10){ cd_done = 1; return 0; }        // WM_CLOSE
 	return u_DefWindowProcA(hwnd, msg, wp, lp);
 }
+// Case-insensitive glob: '*' and '?', ';'-separated alternatives
+// ("*.C;*.H"). *.* and * match everything.
+static int cd_glob1(const char* pat, const char* s){
+	while(*pat){
+		if(*pat == '*'){
+			while(*pat == '*') pat++;
+			if(!*pat) return 1;
+			for(const char* t = s; ; t++){
+				if(cd_glob1(pat, t)) return 1;
+				if(!*t) return 0;
+			}
+		}
+		char a = *pat, b = *s;
+		if(a >= 'A' && a <= 'Z') a += 32;
+		if(b >= 'A' && b <= 'Z') b += 32;
+		if(*pat == '?'){
+			if(!*s) return 0;
+		} else if(a != b) return 0;
+		pat++; s++;
+	}
+	return !*s;
+}
+static int cd_globmatch(const char* pats, const char* name){
+	char seg[64];
+	while(*pats){
+		int i = 0;
+		while(*pats && *pats != ';' && i < 60) seg[i++] = *pats++;
+		seg[i] = 0;
+		while(*pats == ';') pats++;
+		if(i && cd_glob1(seg, name)) return 1;
+		if(!*pats) break;
+	}
+	return 0;
+}
 // Host-listing helper: win32 dir ("C:\foo") -> host root ("/APPDATA/foo").
 static void cd_hostdir(const char* wdir, char* out, int osz){
 	if(!wdir || !*wdir) wdir = "C:\\";
@@ -6239,13 +6282,34 @@ static int cd_filedlg(void* ofnp, int wide){
 		chvis, 316, 240, 120, 24, dlg, 1, 0, 0);
 	u_CreateWindowExA(0, (unsigned)"BUTTON", "Cancel",
 		chvis, 316, 272, 120, 24, dlg, 2, 0, 0);
-	// populate the listbox from the initial dir
+	// populate the listbox from the initial dir, honoring lpstrFilter:
+	// the filter is double-NUL terminated label\0pattern\0... pairs,
+	// nFilterIndex@24 is 1-based, patterns may be ';'-separated globs.
+	char pat[96]; pat[0] = 0;
+	{
+		const char* fp = 0; char fconv[160];
+		if(wide){
+			const unsigned short* ws = (const unsigned short*)p[3];
+			if(ws){ int i; for(i = 0; i < 150 && (fconv[i] = (char)ws[i]); i++); fconv[i] = 0; fp = fconv; }
+		} else fp = (const char*)p[3];
+		if(fp && *fp){
+			unsigned idx = p[6] ? p[6] : 1;      // nFilterIndex, 1-based
+			const char* s = fp;
+			for(unsigned n = 1; n < idx && *s; n++){
+				s += strlen(s) + 1;              // skip label
+				if(*s) s += strlen(s) + 1;       // skip pattern
+			}
+			if(*s) s += strlen(s) + 1;           // skip our label -> pattern
+			if(*s){ strncpy(pat, s, 95); pat[95] = 0; }
+		}
+	}
 	char hdir[256]; cd_hostdir(idir_a, hdir, sizeof hdir);
 	DIR* d = opendir(hdir);
 	if(d){
 		struct dirent* de;
 		while((de = readdir(d))){
 			if(de->d_name[0] == '.') continue;
+			if(pat[0] && !cd_globmatch(pat, de->d_name)) continue;
 			u_SendMessageA(cd_list, 0x180 /*LB_ADDSTRING*/,
 			               0, (unsigned)de->d_name);
 		}
@@ -6259,6 +6323,16 @@ static int cd_filedlg(void* ofnp, int wide){
 		char seed[120];
 		for(int i = 0; i < 110 && (seed[i] = (char)ws[i]); i++);
 		u_SendMessageA(cd_edit, 0x0C, 0, (unsigned)seed);
+	}
+	// deterministic self-test hook: lpstrFile pre-filled with "@AUTO"
+	// selects row 0 and accepts the dialog through the REAL WM_COMMAND
+	// handler path (LBN_SELCHANGE -> edit fill -> OK -> path resolution).
+	// Only native input delivery is bypassed, and that path is covered
+	// by the D+ QMP click tests — this proves the picker logic itself.
+	if(!wide && p[7] && !strncmp((const char*)p[7], "@AUTO", 5)){
+		u_SendMessageA(cd_list, 0x186 /*LB_SETCURSEL*/, 0, 0);
+		cd_dlgproc(dlg, 0x111, 100 | (1 << 16), cd_list);
+		cd_dlgproc(dlg, 0x111, 1, 0);
 	}
 	// modal loop: the app's own pump is suspended for the duration
 	unsigned m[8];

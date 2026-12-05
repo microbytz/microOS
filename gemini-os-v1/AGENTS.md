@@ -182,10 +182,15 @@
   (ENOENT stubs), data exports _acmdln/_fmode/_winmajor/__initenv.
 - winebox process/sync/registry/comdlg32 round (post-CPTEST):
   - CreateProcessA/W honors STARTF_USESTDHANDLES: STARTUPINFO std handles
-    (dwFlags@44, hStdInput@56, hStdOutput@60) are resolved through wh_get
-    and grafted onto the child via spawn2/SYS_SPAWN2 (stdin+stdout only —
-    the kernel grafts exactly 2 fds; stderr shares stdout). Without the
-    flag the child gets the console defaults.
+    (dwFlags@44, hStdInput@56, hStdOutput@60, hStdError@64) are resolved
+    through wh_get and grafted onto the child via spawn3/SYS_SPAWN3 (all
+    three std fds). Without the flag the child gets the console defaults.
+  - SYS_SPAWN3 (80) = SYS_SPAWN2 + stderr graft. It is a SEPARATE number
+    on purpose: the 5th syscall arg travels in edi, and prebuilt spawn2
+    binaries leave garbage there — SYS_SPAWN2 must never read edi.
+    Userspace reaches it via __syscall5/spawn3 (libc). edi-as-arg5 is an
+    established pattern — the GUI syscalls already used it via winebox's
+    own local __syscall5 (now unified into glibc_min.h).
   - CloseHandle frees mutex/event/semaphore slots (0x7100/0x7200/0x7300
     ranges) — previously they leaked their 16-entry tables.
   - system()/_wsystem: writes the command to /APPDATA/WBSYSTEM.TMP and

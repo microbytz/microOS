@@ -1391,9 +1391,13 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             }
             break;
         }
-        case SYS_SPAWN2: {
+        case SYS_SPAWN2:
+        case SYS_SPAWN3: {
             // SYS_SPAWN + fd grafting: arg3/arg4 are parent's fd numbers to
             // plant as the child's stdin/stdout (0xFFFFFFFF = keep console).
+            // SYS_SPAWN3 additionally reads regs->edi as the child's stderr
+            // fd (slot 2) — a separate number because prebuilt spawn2
+            // binaries leave garbage in edi, so SPAWN2 must never read it.
             // This is what makes shell pipelines/redirects work.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
@@ -1406,10 +1410,13 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 if (san < 0 || san >= (int)sizeof(sargs) - 1) { ret = (uint32_t)-14; break; }
             }
             uint32_t in_fd = arg3, out_fd = arg4;
+            uint32_t err_fd = (num == SYS_SPAWN3) ? regs->edi : 0xFFFFFFFF;
             if (in_fd != 0xFFFFFFFF &&
                 (in_fd >= PROC_MAX_FDS || !cur->fd_table[in_fd].in_use)) { ret = (uint32_t)-9; break; }
             if (out_fd != 0xFFFFFFFF &&
                 (out_fd >= PROC_MAX_FDS || !cur->fd_table[out_fd].in_use)) { ret = (uint32_t)-9; break; }
+            if (err_fd != 0xFFFFFFFF &&
+                (err_fd >= PROC_MAX_FDS || !cur->fd_table[err_fd].in_use)) { ret = (uint32_t)-9; break; }
             fs_node_t* f = resolve_user_path(cur, spath);
             int pid = -1;
             if (f) {
@@ -1421,8 +1428,8 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (!child) { ret = (uint32_t)pid; break; }
             child->parent_pid = cur->pid;
             child->console_win = cur->console_win;
-            const uint32_t graft[2] = {in_fd, out_fd};
-            for (int slot = 0; slot < 2; slot++) {
+            const uint32_t graft[3] = {in_fd, out_fd, err_fd};
+            for (int slot = 0; slot < 3; slot++) {
                 uint32_t src = graft[slot];
                 if (src == 0xFFFFFFFF) continue;
                 proc_fd_t* sfd = &cur->fd_table[src];

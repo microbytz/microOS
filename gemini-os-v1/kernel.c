@@ -602,8 +602,12 @@ static void gaptest_tick(void) {
     fs_node_t* root = fs_get_root();
     fs_node_t* apps = root ? fs_find_child(root, "APPS") : 0;
     fs_node_t* wb = apps ? fs_find_child(apps, "WINEBOX.ELF") : 0;
-    if (wb && gemini_exe_is_valid(wb))
+    if (wb && gemini_exe_is_valid(wb)) {
         gemini_exe_load_args(wb, "/APPS/REGTEST2.EXE");
+        // comdlg32 picker harness — the modal window waits for QMP-driven
+        // input; prints DLGTEST: ret=/file= when the dialog closes.
+        gemini_exe_load_args(wb, "/APPS/DLGTEST.EXE");
+    }
     gaptest_stage = 1;
 }
 
@@ -963,6 +967,11 @@ void kernel_main() {
                 // pipe inheritance: child stdout grafted onto a CreatePipe
                 // write end through STARTF_USESTDHANDLES.
                 gemini_exe_load_args(wb, "/APPS/PIETEST.EXE");
+                // stderr grafting: two pipes, streams must stay separated.
+                gemini_exe_load_args(wb, "/APPS/ERRTEST.EXE");
+                // system(): busybox-sh script execution (pipe semantics
+                // are impossible through the first-token fallback).
+                gemini_exe_load_args(wb, "/APPS/SYSTEST.EXE");
             }
             // gsh: pipelines, redirects, builtin threads, external spawn.
             fs_node_t* gs = fs_find_child(apps, "GSH.ELF");

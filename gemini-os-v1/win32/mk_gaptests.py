@@ -26,3 +26,35 @@ build_pe.IMPORTS = [
     ]),
 ]
 build_pe.build('win32/pietest.bin', 'posix/PIETEST.EXE', 3)
+
+# SYSTEST — system() through busybox sh (pipe proves real shell semantics)
+build_pe.IMPORTS = [
+    ("msvcrt.dll", ["printf", "system"]),
+    ("kernel32.dll", ["ExitProcess"]),
+]
+build_pe.build('win32/systest.bin', 'posix/SYSTEST.EXE', 3)
+
+# ERRECHO — stderr/stdout marker child for ERRTEST
+build_pe.IMPORTS = [
+    ("kernel32.dll", ["GetStdHandle", "WriteFile", "ExitProcess"]),
+]
+build_pe.build('win32/errecho.bin', 'posix/ERRECHO.EXE', 3)
+
+# ERRTEST — stderr grafting: child writes distinct markers to stdout and
+# stderr, parent captures them through two separate pipes (3-fd graft).
+build_pe.IMPORTS = [
+    ("msvcrt.dll", ["printf"]),
+    ("kernel32.dll", [
+        "CreatePipe", "CreateProcessA", "WaitForSingleObject",
+        "CloseHandle", "ReadFile", "ExitProcess",
+    ]),
+]
+build_pe.build('win32/errtest3.bin', 'posix/ERRTEST.EXE', 3)
+
+# DLGTEST — comdlg32 GetOpenFileNameA picker, driven via QMP input injection
+build_pe.IMPORTS = [
+    ("msvcrt.dll", ["printf"]),
+    ("comdlg32.dll", ["GetOpenFileNameA"]),
+    ("kernel32.dll", ["ExitProcess"]),
+]
+build_pe.build('win32/dlgtest.bin', 'posix/DLGTEST.EXE', 3)
