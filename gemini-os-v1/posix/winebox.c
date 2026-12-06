@@ -2469,6 +2469,7 @@ static unsigned STDCALL u_RegisterClassA(const void* wc){
 static unsigned STDCALL u_RegisterClassExA(const void* wc){
 	const unsigned* p = (const unsigned*)wc;
 	const char* nm = (const char*)p[10];
+	printf("SOLTRACE: RegisterClassExA %s proc=%x\n", nm ? nm : "?", p[2]);
 	for(int i = 0; i < WB_MAXCLS; i++)
 		if(!wb_cls[i].name[0]){
 			strncpy(wb_cls[i].name, nm ? nm : "?", 31);
@@ -2513,7 +2514,10 @@ static unsigned STDCALL u_CreateWindowExA(unsigned ex, unsigned cls,
 		unsigned parent, unsigned menu, unsigned inst, void* param){
 	int ci = wb_class_idx(cls);
 	int is_child = (style & 0x40000000) || (parent && wb_find(parent));
-	
+	if(!is_child)
+		printf("SOLTRACE: CreateWindowEx cls=%x ci=%d title=%s xywh=%d,%d,%d,%d style=%x\n",
+		       cls, ci, title ? title : "?", x, y, w, h, style);
+
 	if(is_child){
 		if(x == (int)0x80000000) x = 0;
 		if(y == (int)0x80000000) y = 0;
@@ -4277,6 +4281,9 @@ static int STDCALL u_TranslateAcceleratorA(unsigned hwnd, unsigned acc, unsigned
 		a += 8;
 	}
 	return 0;
+}
+static int STDCALL u_TranslateAcceleratorW(unsigned hwnd, unsigned acc, unsigned* m){
+	return u_TranslateAcceleratorA(hwnd, acc, m);
 }
 // string table: RT_STRING=6, block=(id>>4)+1, idx=id&15, {WORD len,WCHAR[]}
 static int STDCALL u_LoadStringA(unsigned h, unsigned id, char* buf, unsigned n){
@@ -6784,7 +6791,8 @@ static unsigned STDCALL u_LoadBitmapA(unsigned hinst, const char* name){
 	unsigned id = (unsigned)name & 0xFFFF;
 	unsigned sz = 0;
 	unsigned char* data = wb_modres_find(base, 2 /*RT_BITMAP*/, id, &sz);
-	if(!data) return 0;
+	if(!data){ printf("SOLTRACE: LoadBitmap id=%u MISS\n", id); return 0; }
+	printf("SOLTRACE: LoadBitmap id=%u ok sz=%u\n", id, sz);
 	int w = *(int*)(data + 4), h = *(int*)(data + 8);
 	int topdown = h < 0; if(h < 0) h = -h;
 	unsigned b = g_bmp_create(w, h);
@@ -6839,29 +6847,13 @@ static unsigned STDCALL u_CallWindowProcW(unsigned p, unsigned h,
 	return p ? ((WB_WNDPROC)p)(h, m, wp, lp) : 0;
 }
 static int STDCALL u_WinHelpW(unsigned h, const void* f, unsigned c, unsigned d){ return 0; }
-// Accelerator tables: handed out as opaque handles; translation is a no-op
-// for now (menu mnemonics still work by mouse — card play is mouse-driven).
-// Full keyboard translation needs the resource ACCEL table walk -> WM_COMMAND
-// synthesis in TranslateAcceleratorW.
-static unsigned STDCALL u_LoadAcceleratorsW(unsigned hinst, const void* name){
-	(void)hinst; (void)name;
-	return 0xA000;              // nonzero opaque handle
-}
-static unsigned STDCALL u_LoadAcceleratorsA(unsigned hinst, const void* name){
-	return u_LoadAcceleratorsW(hinst, name);
-}
-static int STDCALL u_TranslateAcceleratorW(unsigned h, unsigned ac, void* m){
-	(void)h; (void)ac; (void)m;
-	return 0;   // not an accelerator keystroke
-}
-static int STDCALL u_TranslateAcceleratorA(unsigned h, unsigned ac, void* m){
-	return u_TranslateAcceleratorW(h, ac, m);
-}
 static int STDCALL u_PostMessageW(unsigned h, unsigned m, unsigned wp, unsigned lp){
 	wb_post(h, m, wp, lp);
 	return 1;
 }
 static int STDCALL u_GetMessageW(unsigned* m, unsigned h, unsigned lo, unsigned hi){
+	static int first = 0;
+	if(!first){ first = 1; printf("SOLTRACE: GetMessageW entered\n"); }
 	return wb_getmsg(m, 1, 1);
 }
 static int STDCALL u_DispatchMessageW(const unsigned* m){

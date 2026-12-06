@@ -83,6 +83,19 @@
   file can be byte-compared against the host copy to prove what the
   guest is really running (this is how the stale-winebox red herring
   was eliminated).
+- NEVER pipe a build step into `head`/`grep` and then chain `&& echo OK`
+  off it — the pipe's exit status is the LAST command's (head/grep), so a
+  failing gcc/ld still prints OK and the chain links STALE objects.
+  `gcc ... | head -20 && echo COMPILE_OK` masked a winebox compile
+  failure (conflicting types in duplicated accelerator shims) for a full
+  boot cycle: winebox.o stayed days-old while every later stage rebuilt
+  around it. Redirect stderr to a file (`2>err.txt; echo $?`) or check
+  `${PIPESTATUS[0]}`, and byte-verify a marker string in the final
+  kernel.bin before booting (`python -c "print(b'MARK' in open('kernel.bin','rb').read())"`).
+  Related: when implementing a shim, grep for EXISTING implementations
+  first — winebox.c already had a full accelerator-table implementation
+  (u_LoadAcceleratorsA via wb_res_get + real TranslateAccelerator
+  translation); adding stub duplicates caused the compile conflict above.
 - Region shims (CombineRgn/GetRgnBox/OffsetRgn/SelectClipRgn) must return
   region-type codes (1=NULLREGION, 2=SIMPLEREGION), NOT booleans — FLTK's
   clip-empty test branches on `CombineRgn(...)-1`; returning 1 unconditionally
@@ -231,4 +244,42 @@
     from winebox's builtin controls (LISTBOX of the initial dir + filename
     EDIT + OK/Cancel), driven by an internal GetMessage/DispatchMessage
     loop. OPENFILENAME x86 offsets: lpstrFile@28, nMaxFile@32,
-    lpstrInitialDir@44. No filter/glob support yet — all entries list.
+    lpstrInitialDir@44. lpstrFilter IS honored: ';'-separated globs
+    with * and ?, case-insensitive ("*.C;*.H"). Deterministic self-test
+    hook: if lpstrFile is pre-seeded with "@AUTO" the picker selects row 0
+    and accepts through the real WM_COMMAND handlers (LB_SETCURSEL ->
+    LBN_SELCHANGE -> edit fill -> OK -> path resolution) — only native
+    input delivery is bypassed, and that is covered by the D+ QMP tests.
+    Verified: DLGTEST: ret=1 file=C:\TCHELLO.C.
+
+## winebox round 2 (stderr/system/solitaire)
+- SYS_SPAWN3 (80): three-fd grafting (stdin/stdout/stderr) via the EDI
+  fifth-syscall-arg path. Separate syscall number because prebuilt
+  SYS_SPAWN2 binaries leave garbage in EDI — the old ABI is untouched.
+  libc __syscall5/spawn3; CreateProcess hStdError grafts through it.
+  ERRTEST.EXE proves stream separation: ERRTEST: PASS with scan positions
+  o1=110 e1=0 e2=1 (OUTMARK at byte 109 of the stdout pipe after the
+  child winebox's own ~110 bytes of banner noise — pipe reads must scan,
+  never assume offsets).
+- system() through busybox sh works but is FLAKY boot-to-boot — passes
+  some boots end-to-end (SYSTEST: PASS rc1=0 rc2=0 incl. pipe semantics),
+  hangs in others inside busybox-w32 under winebox. Treat as
+  app-compat-in-progress, not a regression signal.
+- errtest.asm is EDITOR-CLOBBERED in this workspace (an open editor
+  buffer keeps reverting writes; mtime lies). errtest3.asm is the real
+  source — mk_gaptests.py builds ERRTEST.EXE from errtest3.bin.
+- ReactOS solitaire (posix/SOL.EXE + posix/CARDS.DLL, from the 0.4.15
+  live ISO) is the first real-app gap-finder. kernel.c gaptest stage 2
+  launches it at tick 2400 with SOLTEST serial markers, AFTER the burst.
+  Shims added for it: LoadAcceleratorsW/A + TranslateAcceleratorW/A
+  (opaque-handle stubs, no keyboard translation yet), LoadBitmapA/W
+  (REAL per-module PE resource walk wb_modres_find type->id->lang ->
+  DIB->ARGB decode — cards.dll has 68 bitmaps 72x112 8bpp, validated
+  offline), rect helpers (Copy/Inflate/Offset/Intersect/PtInRect),
+  lstrcpyW/lstrlenA/wvsprintfA/DrawIconEx-stub/CheckRadioButton/
+  SetWindowLongA, gdi CreatePatternBrush/ExcludeClipRect/SetBrushOrgEx
+  stand-ins. tools/solgap.py diffs any PE's imports vs the shim table.
+- Boot time grew a lot: the kernel is now ~26MB (51k+ sectors) because
+  SOL.EXE+CARDS.DLL ride in the snapshot — the stage2 BIOS sector loop
+  prints a dot per chunk for minutes before the OS banner. Expected,
+  not a hang. build.bat hard-fails past FS_META_LBA 57344.

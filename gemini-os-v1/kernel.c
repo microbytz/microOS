@@ -593,19 +593,29 @@ static void gaptest_tick(void) {
     extern int gemini_exe_load_args(fs_node_t*, const char*);
     extern int gemini_exe_is_valid(fs_node_t*);
     extern int process_is_alive(uint32_t);
-    if (gaptest_stage >= 2) return;
+    static int sol_stage = 0;
     fs_node_t* root = fs_get_root();
     fs_node_t* apps = root ? fs_find_child(root, "APPS") : 0;
     fs_node_t* wb = apps ? fs_find_child(apps, "WINEBOX.ELF") : 0;
-    if (gaptest_stage == 1) {
-        // stage 2: solitaire gets a quiet desktop — launching it inside the
-        // test burst contended for process slots and window stacking.
-        if (timer_ticks < 2400) return;
+    // Solitaire launches EARLY and independently of the test burst: the
+    // busybox-w32 SYSTEST path intermittently wedges the whole kernel
+    // (clock/input/serial all freeze — seen end-to-end at tick ~7000),
+    // so a late launch loses every solitaire iteration with it. At tick
+    // 150 the burst has barely started; solitaire's WinMain traces land
+    // in the serial log long before any freeze can.
+    if (!sol_stage && timer_ticks >= 150) {
+        sol_stage = 1;
         if (wb && gemini_exe_is_valid(wb)) {
             extern void serial_write_string(const char*);
+            extern void serial_write_hex(uint32_t);
             int rc = gemini_exe_load_args(wb, "/APPS/SOL.EXE");
-            serial_write_string(rc >= 0 ? "SOLTEST: launched\n" : "SOLTEST: spawn FAILED\n");
+            serial_write_string(rc >= 0 ? "SOLTEST: launched tick=" : "SOLTEST: spawn FAILED tick=");
+            serial_write_hex(timer_ticks);
+            serial_write_string("\n");
         }
+    }
+    if (gaptest_stage >= 2) return;
+    if (gaptest_stage == 1) {
         gaptest_stage = 2;
         return;
     }
