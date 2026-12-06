@@ -593,15 +593,27 @@ static void gaptest_tick(void) {
     extern int gemini_exe_load_args(fs_node_t*, const char*);
     extern int gemini_exe_is_valid(fs_node_t*);
     extern int process_is_alive(uint32_t);
-    if (gaptest_stage) return;
+    if (gaptest_stage >= 2) return;
+    fs_node_t* root = fs_get_root();
+    fs_node_t* apps = root ? fs_find_child(root, "APPS") : 0;
+    fs_node_t* wb = apps ? fs_find_child(apps, "WINEBOX.ELF") : 0;
+    if (gaptest_stage == 1) {
+        // stage 2: solitaire gets a quiet desktop — launching it inside the
+        // test burst contended for process slots and window stacking.
+        if (timer_ticks < 2400) return;
+        if (wb && gemini_exe_is_valid(wb)) {
+            extern void serial_write_string(const char*);
+            int rc = gemini_exe_load_args(wb, "/APPS/SOL.EXE");
+            serial_write_string(rc >= 0 ? "SOLTEST: launched\n" : "SOLTEST: spawn FAILED\n");
+        }
+        gaptest_stage = 2;
+        return;
+    }
     // Launch REGTEST2 only after REGTEST1's winebox process has exited —
     // the hive flush happens at process exit, so a fixed tick count is a
     // race under TCG. Fallback tick for the no-winebox path.
     int reg1_gone = gaptest_reg1_pid && !process_is_alive(gaptest_reg1_pid);
     if (!reg1_gone && timer_ticks < 1200) return;
-    fs_node_t* root = fs_get_root();
-    fs_node_t* apps = root ? fs_find_child(root, "APPS") : 0;
-    fs_node_t* wb = apps ? fs_find_child(apps, "WINEBOX.ELF") : 0;
     if (wb && gemini_exe_is_valid(wb)) {
         gemini_exe_load_args(wb, "/APPS/REGTEST2.EXE");
         // comdlg32 picker harness — the modal window waits for QMP-driven

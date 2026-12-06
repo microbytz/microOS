@@ -6666,6 +6666,148 @@ static int STDCALL u_SetRect(void* rc, int l, int t, int r, int b){
 	u[0] = l; u[1] = t; u[2] = r; u[3] = b;
 	return 1;
 }
+// ---- rect helpers (ReactOS solitaire surface) ------------------------------
+static int STDCALL u_SetWindowLongW(unsigned h, int idx, unsigned v);
+extern int vsnprintf(char*, unsigned, const char*, void*);
+static int STDCALL u_CopyRect(void* d, const void* s){
+	unsigned* u = (unsigned*)d; const unsigned* v = (const unsigned*)s;
+	u[0] = v[0]; u[1] = v[1]; u[2] = v[2]; u[3] = v[3];
+	return 1;
+}
+static int STDCALL u_InflateRect(void* rc, int dx, int dy){
+	int* u = (int*)rc;
+	u[0] -= dx; u[1] -= dy; u[2] += dx; u[3] += dy;
+	return 1;
+}
+static int STDCALL u_OffsetRect(void* rc, int dx, int dy){
+	int* u = (int*)rc;
+	u[0] += dx; u[1] += dy; u[2] += dx; u[3] += dy;
+	return 1;
+}
+static int STDCALL u_IntersectRect(void* d, const void* a, const void* b){
+	int* u = (int*)d; const int* x = (const int*)a, *y = (const int*)b;
+	int l = x[0] > y[0] ? x[0] : y[0], t = x[1] > y[1] ? x[1] : y[1];
+	int r = x[2] < y[2] ? x[2] : y[2], bt = x[3] < y[3] ? x[3] : y[3];
+	if(r < l || bt < t){ l = t = r = bt = 0; }
+	u[0] = l; u[1] = t; u[2] = r; u[3] = bt;
+	return r > l || bt > t;
+}
+// PtInRect: POINT is passed BY VALUE — two dword stack args (x then y).
+static int STDCALL u_PtInRect(const void* rc, int px, int py){
+	const int* u = (const int*)rc;
+	return px >= u[0] && px < u[2] && py >= u[1] && py < u[3];
+}
+static int STDCALL u_CheckRadioButton(unsigned dlg, int first, int last, int check){
+	(void)dlg; (void)first; (void)last; (void)check;
+	return 1;   // radio group state is cosmetic for solitaire's dialogs
+}
+static int STDCALL u_SetWindowLongA(unsigned h, int idx, unsigned v){
+	return u_SetWindowLongW(h, idx, v);
+}
+// wvsprintfA — cdecl varargs-in-a-buffer formatting (wsprintf's worker).
+static int CDECL u_wvsprintfA(char* out, const char* fmt, void* args){
+	extern int vsnprintf(char*, unsigned, const char*, void*);
+	int n = vsnprintf(out, 1024, fmt, args);
+	return n < 0 ? 0 : n;
+}
+static int STDCALL k_lstrlenA(const char* s){ return s ? (int)strlen(s) : 0; }
+static unsigned short* STDCALL k_lstrcpyW(unsigned short* d, const unsigned short* s){
+	unsigned short* r = d;
+	while((*d++ = *s++)) {}
+	return r;
+}
+// gdi32 small additions: brushes/clip/org — cosmetic for card rendering.
+static unsigned STDCALL g_CreatePatternBrush(unsigned bmp){
+	return g_CreateSolidBrush(0x808080);   // pattern ignored; solid stand-in
+}
+static int STDCALL g_ExcludeClipRect(unsigned dc, int x, int y, int w, int h){
+	(void)dc; (void)x; (void)y; (void)w; (void)h;
+	return 2;   // SIMPLEREGION — clipping is best-effort in the flat DC model
+}
+static int STDCALL g_SetBrushOrgEx(unsigned dc, int x, int y, void* old){
+	(void)dc; (void)x; (void)y;
+	if(old){ unsigned* o = (unsigned*)old; o[0] = 0; o[1] = 0; }
+	return 1;
+}
+static int STDCALL u_DrawIconEx(unsigned dc, int x, int y, unsigned icon,
+		int w, int h, unsigned step, unsigned br, unsigned flags){
+	(void)dc; (void)x; (void)y; (void)icon; (void)w; (void)h;
+	(void)step; (void)br; (void)flags;
+	return 1;   // icons are decorative; solitaire's cards come from cards.dll
+}
+// ---- PE resources: walk the in-memory image's .rsrc tree --------------------
+// Sections are mapped at their RVAs, so a resource RVA is a plain base+rva
+// pointer. Layout: root dir (types) -> id dir (names) -> language dir ->
+// data entry {rva,size}. This covers bitmaps today and is the base for
+// icons/cursors/dialogs/menus later.
+static unsigned char* wb_modres_entry(unsigned char* dir, unsigned id){
+	unsigned nn = *(unsigned short*)(dir + 12);
+	unsigned ni = *(unsigned short*)(dir + 14);
+	unsigned char* e = dir + 16;
+	for(unsigned i = 0; i < nn + ni; i++, e += 8){
+		unsigned name = *(unsigned*)e;
+		if(!(name & 0x80000000) && (name & 0xFFFF) == id) return e;
+	}
+	return 0;
+}
+static unsigned char* wb_modres_find(unsigned char* base, unsigned type,
+		unsigned id, unsigned* outsz){
+	if(!base) return 0;
+	unsigned peoff = *(unsigned*)(base + 0x3C);
+	if(peoff > 0x1000) return 0;
+	unsigned char* pe = base + peoff;
+	if(pe[0] != 'P' || pe[1] != 'E') return 0;
+	unsigned rrva = *(unsigned*)(pe + 24 + 96 + 2 * 8);
+	if(!rrva) return 0;
+	unsigned char* root = base + rrva;
+	unsigned char* e1 = wb_modres_entry(root, type);
+	if(!e1) return 0;
+	unsigned off = *(unsigned*)(e1 + 4);
+	if(!(off & 0x80000000)) return 0;
+	unsigned char* e2 = wb_modres_entry(root + (off & 0x7FFFFFFF), id);
+	if(!e2) return 0;
+	off = *(unsigned*)(e2 + 4);
+	if(!(off & 0x80000000)) return 0;
+	unsigned char* d3 = root + (off & 0x7FFFFFFF);
+	off = *(unsigned*)(d3 + 16 + 4);            // first language entry
+	if(off & 0x80000000) return 0;
+	unsigned char* de = root + off;
+	if(outsz) *outsz = *(unsigned*)(de + 4);
+	return base + *(unsigned*)de;
+}
+// LoadBitmapA — the workhorse for cards.dll: RT_BITMAP data is a packed
+// BITMAPINFO (header + palette + pixels, no file header). Convert through
+// the DIB->ARGB decoder into the 32bpp bitmap object model.
+static unsigned STDCALL u_LoadBitmapA(unsigned hinst, const char* name){
+	unsigned char* base = hinst ? (unsigned char*)hinst : (unsigned char*)img_base;
+	if((unsigned)name & 0xFFFF0000) return 0;   // string ids unsupported (rare)
+	unsigned id = (unsigned)name & 0xFFFF;
+	unsigned sz = 0;
+	unsigned char* data = wb_modres_find(base, 2 /*RT_BITMAP*/, id, &sz);
+	if(!data) return 0;
+	int w = *(int*)(data + 4), h = *(int*)(data + 8);
+	int topdown = h < 0; if(h < 0) h = -h;
+	unsigned b = g_bmp_create(w, h);
+	if(!b) return 0;
+	unsigned hdrsz = *(unsigned*)data;
+	unsigned bpp = *(unsigned short*)(data + 14);
+	unsigned clrused = *(unsigned*)(data + 32);
+	unsigned ncol = clrused ? clrused : (bpp <= 8 ? (1u << bpp) : 0);
+	const void* bits = data + hdrsz + ncol * 4;
+	int iw = 0, ih = 0;
+	unsigned* img = wb_dib_argb(data, bits, &iw, &ih, 0, 0xFFFFu);
+	if(img){
+		unsigned cw = (unsigned)w < (unsigned)iw ? (unsigned)w : (unsigned)iw;
+		unsigned ch = (unsigned)h < (unsigned)ih ? (unsigned)h : (unsigned)ih;
+		for(unsigned y = 0; y < ch; y++){
+			unsigned sy = topdown ? y : y;      // decoder emits top-down rows
+			memcpy((unsigned*)b + 3 + y * (unsigned)w,
+			       img + sy * (unsigned)iw, cw * 4);
+		}
+		free(img);
+	}
+	return b;
+}
 static int STDCALL u_SetWindowLongW(unsigned h, int idx, unsigned v){
 	wb_win_t* w = wb_find(h);
 	if(!w) return 0;
@@ -6697,6 +6839,24 @@ static unsigned STDCALL u_CallWindowProcW(unsigned p, unsigned h,
 	return p ? ((WB_WNDPROC)p)(h, m, wp, lp) : 0;
 }
 static int STDCALL u_WinHelpW(unsigned h, const void* f, unsigned c, unsigned d){ return 0; }
+// Accelerator tables: handed out as opaque handles; translation is a no-op
+// for now (menu mnemonics still work by mouse — card play is mouse-driven).
+// Full keyboard translation needs the resource ACCEL table walk -> WM_COMMAND
+// synthesis in TranslateAcceleratorW.
+static unsigned STDCALL u_LoadAcceleratorsW(unsigned hinst, const void* name){
+	(void)hinst; (void)name;
+	return 0xA000;              // nonzero opaque handle
+}
+static unsigned STDCALL u_LoadAcceleratorsA(unsigned hinst, const void* name){
+	return u_LoadAcceleratorsW(hinst, name);
+}
+static int STDCALL u_TranslateAcceleratorW(unsigned h, unsigned ac, void* m){
+	(void)h; (void)ac; (void)m;
+	return 0;   // not an accelerator keystroke
+}
+static int STDCALL u_TranslateAcceleratorA(unsigned h, unsigned ac, void* m){
+	return u_TranslateAcceleratorW(h, ac, m);
+}
 static int STDCALL u_PostMessageW(unsigned h, unsigned m, unsigned wp, unsigned lp){
 	wb_post(h, m, wp, lp);
 	return 1;
@@ -9371,6 +9531,10 @@ static const imp_t imports[] = {
 	{"MessageBoxA", u_MessageBoxA}, {"MessageBoxW", u_MessageBoxW},
 	{"PeekMessageA", u_PeekMessageA}, {"PeekMessageW", u_PeekMessageA},
 	{"TranslateMessage", u_TranslateMessage},
+	{"LoadAcceleratorsW", u_LoadAcceleratorsW},
+	{"LoadAcceleratorsA", u_LoadAcceleratorsA},
+	{"TranslateAcceleratorW", u_TranslateAcceleratorW},
+	{"TranslateAcceleratorA", u_TranslateAcceleratorA},
 	{"DispatchMessageA", u_DispatchMessageA}, {"DispatchMessageW", u_DispatchMessageW},
 	{"GetMessageA", u_GetMessageA}, {"GetMessageW", u_GetMessageW},
 	{"SendMessageA", u_SendMessageA}, {"PostMessageA", u_PostMessageA},
@@ -9746,7 +9910,8 @@ static const imp_t imports[] = {
 	{"ungetwc", m_ungetwc}, {"fwide", m_fwide},
 	{"difftime", m_difftime}, {"perror", m_perror},
 	// kernel32 W + misc
-	{"lstrlenW", k_lstrlenW},
+	{"lstrlenW", k_lstrlenW}, {"lstrlenA", k_lstrlenA},
+	{"lstrcpyW", k_lstrcpyW},
 	{"MultiByteToWideChar", k_MultiByteToWideChar},
 	{"WideCharToMultiByte", k_WideCharToMultiByte},
 	{"MulDiv", k_MulDiv}, {"GetStartupInfoW", k_GetStartupInfoW},
@@ -9815,6 +9980,15 @@ static const imp_t imports[] = {
 	{"MonitorFromRect", u_MonitorFromRect},
 	{"GetMonitorInfoW", u_GetMonitorInfoW},
 	{"GetWindowRect", u_GetWindowRect}, {"SetRect", u_SetRect},
+	{"CopyRect", u_CopyRect}, {"InflateRect", u_InflateRect},
+	{"OffsetRect", u_OffsetRect}, {"IntersectRect", u_IntersectRect},
+	{"PtInRect", u_PtInRect}, {"CheckRadioButton", u_CheckRadioButton},
+	{"SetWindowLongA", u_SetWindowLongA}, {"wvsprintfA", u_wvsprintfA},
+	{"DrawIconEx", u_DrawIconEx},
+	{"CreatePatternBrush", g_CreatePatternBrush},
+	{"ExcludeClipRect", g_ExcludeClipRect},
+	{"SetBrushOrgEx", g_SetBrushOrgEx},
+	{"LoadBitmapA", u_LoadBitmapA}, {"LoadBitmapW", u_LoadBitmapA},
 	{"SetWindowLongW", u_SetWindowLongW},
 	{"SetProcessDefaultLayout", u_SetProcessDefaultLayout},
 	{"RegisterWindowMessageW", u_RegisterWindowMessageW},
