@@ -2509,6 +2509,7 @@ static void wb_builtin_classes(void){
 	strcpy(wb_cls[8].name, "SysListView32");      wb_cls[8].builtin = 1;
 }
 static void wb_native_state(unsigned hnd, unsigned op, unsigned a, unsigned b);
+static int STDCALL u_MoveWindow(unsigned hwnd, int x, int y, int w, int h, int rp);
 static unsigned STDCALL u_CreateWindowExA(unsigned ex, unsigned cls,
 		const char* title, unsigned style, int x, int y, int w, int h,
 		unsigned parent, unsigned menu, unsigned inst, void* param){
@@ -2517,6 +2518,11 @@ static unsigned STDCALL u_CreateWindowExA(unsigned ex, unsigned cls,
 	if(!is_child)
 		printf("SOLTRACE: CreateWindowEx cls=%x ci=%d title=%s xywh=%d,%d,%d,%d style=%x\n",
 		       cls, ci, title ? title : "?", x, y, w, h, style);
+	// Overlapped captioned windows created at 0x0 get materialized through
+	// the WM_GETMINMAXINFO clamp after WM_CREATE (below) — flag it before
+	// the fallback sizing rewrites w/h so the clamp knows to fire.
+	int want_minmax = !is_child && w <= 0 && h <= 0 &&
+	                  (style & 0xC00000) == 0xC00000;
 
 	if(is_child){
 		if(x == (int)0x80000000) x = 0;
@@ -2534,7 +2540,10 @@ static unsigned STDCALL u_CreateWindowExA(unsigned ex, unsigned cls,
 		// to a usable default instead of handing out a dead hwnd. Only
 		// when visible, though: helper windows (FLTimer, message-only
 		// popups) deliberately pass 0x0 + no WS_VISIBLE and must stay 0.
-		if(style & 0x10000000){
+		// Captioned overlapped windows are the exception: their real size
+		// comes from the WM_GETMINMAXINFO clamp after WM_CREATE, but the
+		// native window still needs a nonzero birth size.
+		if((style & 0x10000000) || want_minmax){
 			if(w <= 0) w = 420;
 			if(h <= 0) h = 280;
 		}
@@ -2578,6 +2587,23 @@ static unsigned STDCALL u_CreateWindowExA(unsigned ex, unsigned cls,
 				        ((unsigned)cw & 0xFFFF) | ((unsigned)ch << 16));
 			}
 			wb_call_wndproc(ww, 0x01 /*WM_CREATE*/, 0, (unsigned)param);
+			// Real Windows clamps a window's initial placement up to the
+			// ptMinTrackSize its wndproc reports through WM_GETMINMAXINFO.
+			// Apps rely on this to materialize their size: ReactOS solitaire
+			// deliberately CreateWindows at 0x0 "The real size will be
+			// computed in WndProc through WM_GETMINMAXINFO" — without the
+			// clamp the window stays 0x0 forever = invisible even though
+			// ShowWindow later "shows" it. Only overlapped captioned windows:
+			// WS_POPUP helpers (FLTimer, message-only) genuinely want 0x0.
+			if(want_minmax){
+				unsigned mm[10];
+				memset(mm, 0, sizeof(mm));
+				wb_call_wndproc(ww, 0x24 /*WM_GETMINMAXINFO*/, 0, (unsigned)mm);
+				int nw = (int)mm[6] > 0 ? (int)mm[6] : ww->w;
+				int nh = (int)mm[7] > 0 ? (int)mm[7] : ww->h;
+				printf("SOLTRACE: mintrack %dx%d for cls=%x\n", nw, nh, cls);
+				u_MoveWindow(wb_hwnd(ww), ww->x, ww->y, nw, nh, 0);
+			}
 			return wb_hwnd(ww);
 		}
 	return 0;

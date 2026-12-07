@@ -269,17 +269,61 @@
   buffer keeps reverting writes; mtime lies). errtest3.asm is the real
   source — mk_gaptests.py builds ERRTEST.EXE from errtest3.bin.
 - ReactOS solitaire (posix/SOL.EXE + posix/CARDS.DLL, from the 0.4.15
-  live ISO) is the first real-app gap-finder. kernel.c gaptest stage 2
-  launches it at tick 2400 with SOLTEST serial markers, AFTER the burst.
-  Shims added for it: LoadAcceleratorsW/A + TranslateAcceleratorW/A
-  (opaque-handle stubs, no keyboard translation yet), LoadBitmapA/W
-  (REAL per-module PE resource walk wb_modres_find type->id->lang ->
-  DIB->ARGB decode — cards.dll has 68 bitmaps 72x112 8bpp, validated
-  offline), rect helpers (Copy/Inflate/Offset/Intersect/PtInRect),
+  live ISO) is the first real-app gap-finder. kernel.c gaptest_tick
+  launches it at tick 150 INDEPENDENTLY of the test-burst stages (the
+  busybox SYSTEST wedge can freeze the whole kernel mid-burst — a late
+  launch loses every iteration with it). SOLTEST: launched tick= hex.
+  sol.exe does NOT statically import cards.dll — it LoadLibrarys it at
+  runtime inside the main window's WM_CREATE (winebox WM_CREATE dispatch
+  is synchronous inside CreateWindowEx, so cards.dll load evidence in
+  serial proves the custom wndproc chain works end-to-end).
+  Shims added for it: LoadBitmapA/W (REAL per-module PE resource walk
+  wb_modres_find type->id->lang -> DIB->ARGB decode — cards.dll has 68
+  bitmaps 72x112 8bpp sz=9128, all 68 verified loading in-guest via
+  SOLTRACE), rect helpers (Copy/Inflate/Offset/Intersect/PtInRect),
   lstrcpyW/lstrlenA/wvsprintfA/DrawIconEx-stub/CheckRadioButton/
   SetWindowLongA, gdi CreatePatternBrush/ExcludeClipRect/SetBrushOrgEx
-  stand-ins. tools/solgap.py diffs any PE's imports vs the shim table.
+  stand-ins. Accelerators needed NOTHING new — winebox already had a
+  full implementation (wb_res_get LoadAcceleratorsA + real
+  TranslateAccelerator translation); only TranslateAcceleratorW was
+  missing. tools/solgap.py diffs any PE's imports vs the shim table.
+  Solitaire windowing facts (round 3): WinMain CreateWindows its main
+  window at 0x0 with style WS_OVERLAPPEDWINDOW (no WS_VISIBLE) and
+  relies on real Windows clamping initial placement up to ptMinTrackSize
+  from its WM_GETMINMAXINFO handler — winebox now implements that clamp
+  (want_minmax in u_CreateWindowExA: captioned overlapped 0x0 windows
+  get a nonzero native birth size, then a post-WM_CREATE WM_GETMINMAXINFO
+  query + MoveWindow to the exact min track size). RegisterClassW plain
+  uses WNDCLASSW indexing (no cbSize: proc=p[1] menu=p[8] name=p[9])
+  vs Ex (proc=p[2] menu=p[9] name=p[10]) — the layouts differ by the
+  cbSize field.
+- SOLTRACE instrumentation (winebox.c, keep until solitaire is fully
+  interactive): prints CreateWindowEx top-level cls/title/xywh/style,
+  RegisterClassExA name/proc, LoadBitmap id hit/miss, first GetMessageW,
+  mintrack sizes. grep serial.log for SOLTRACE.
+- Boot time grew a lot: the kernel is now ~26MB (51k+ sectors) because
+  SOL.EXE+CARDS.DLL ride in the snapshot — the stage2 BIOS sector loop
+  prints a dot per 16 sectors (~3235 dots, ~6-7 min under QEMU) before
+  the OS banner. Expected, not a hang. build.bat hard-fails past
+  FS_META_LBA 57344.
+- TCG starvation, not stalls: with the full test burst running, a
+  winebox GUI process can take MINUTES of wall time to make progress —
+  sol.exe sat silent for ~10 min then suddenly walked its entire
+  bitmap-load sequence. Never conclude a hang from silence alone;
+  check qemu CPU% and serial growth first.
 - Boot time grew a lot: the kernel is now ~26MB (51k+ sectors) because
   SOL.EXE+CARDS.DLL ride in the snapshot — the stage2 BIOS sector loop
   prints a dot per chunk for minutes before the OS banner. Expected,
   not a hang. build.bat hard-fails past FS_META_LBA 57344.
+- `-display none` kills QMP input injection entirely: mouse_move commands
+  are accepted but the cursor never moves and screendumps are
+  pixel-identical. `-display sdl` (even unfocused/minimized) makes
+  injection work. Always boot with SDL for interactive verification.
+- PMM quadratic wedge (fixed): pmm_alloc_pages originally restarted its
+  bitmap scan at page 1 on EVERY call. sysimp_sbrk allocates one page at
+  a time, so after N pages were in use each sbrk cost an N-page scan —
+  O(n^2) degeneration that froze the whole OS mid-test-burst under TCG
+  (clock stopped, screendumps pixel-identical, IF=0 spin inside the scan
+  loop, caught live via QMP info registers at EIP in pmm_alloc_pages).
+  Fixed with a roving cursor (resume scan at last allocation point).
+  The "busybox flake" freeze was never busybox — it was this.

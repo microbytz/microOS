@@ -50,7 +50,18 @@ void* pmm_alloc_pages(uint32_t count) {
     if (count == 0 || count > MAX_PAGES) return NULL;
     // Never hand out page 0 — a 0 return is indistinguishable from
     // allocation failure to callers checking for NULL.
-    for (uint32_t i = 1; i <= MAX_PAGES - count; i++) {
+    //
+    // ROVING CURSOR: the original scan restarted at page 1 on every call,
+    // which degenerates quadratically as memory fills — with ~20k pages
+    // in use every single-page sbrk cost a ~10k-entry bitmap scan, and
+    // under TCG the whole kernel appeared to wedge mid-boot for tens of
+    // minutes (caught live: EIP spinning inside this loop at scan index
+    // 0x7fff, called from sysimp_sbrk). Restarting from the last
+    // allocation point makes the common case O(gap) instead of O(N).
+    static uint32_t cursor = 1;
+    for (uint32_t tries = 0; tries < MAX_PAGES; tries++) {
+        uint32_t i = cursor;
+        if (i + count > MAX_PAGES) { cursor = 1; continue; }   // wrap once
         int found = 1;
         for (uint32_t j = 0; j < count; j++) {
             if (pmm_bitmap[(i + j) / 8] & (1 << ((i + j) % 8))) {
@@ -63,8 +74,10 @@ void* pmm_alloc_pages(uint32_t count) {
             for (uint32_t j = 0; j < count; j++) {
                 pmm_bitmap[(i + j) / 8] |= (1 << ((i + j) % 8));
             }
+            cursor = i + count;
             return (void*)(i * PAGE_SIZE);
         }
+        cursor = i + 1;
     }
     return NULL;
 }
