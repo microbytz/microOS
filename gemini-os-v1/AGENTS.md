@@ -360,3 +360,18 @@
   all with explicit rc checks). NEVER boot qemu while rebuilding â€” it
   locks os-image.img. The full snapshot regenerates any time with
   `python tools/build_apps.py`.
+
+## winebox solitaire round 6 — interaction validated (click + drag)
+- Click-to-deal WORKS end-to-end: clicking the stock pile turns a waste card
+  (QMP mouse injection -> PS/2 -> winebox capture/hittest -> cardlib logic).
+- Drag WORKS: press on waste card picks it up (revealing the card beneath —
+  correct Klondike logic), drag card renders at cursor position, invalid drop
+  snaps back. Verified via before/after screendump diffs.
+- KNOWN POLISH: drag-erase leaves fragment artifacts — successive positions
+  of the drag image don't erase cleanly. cardlib's drag redraw depends on
+  ExcludeClipRect (currently a no-op stub returning SIMPLEREGION) plus
+  invalidate/validate ordering; artifacts are cosmetic, game logic is correct.
+- Input injection ONLY works with `-display sdl`/default — `-display none`
+  silently drops all mouse events (cursor never moves, dumps pixel-identical).
+- Reference cardlib/cardwindow sources (ReactOS 0.4.x era, J Brown cardlib)
+  live in refs/cardlib/ for debugging — untracked, re-downloadable.
