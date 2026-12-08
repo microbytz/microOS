@@ -2019,6 +2019,17 @@ static unsigned STDCALL u_LoadMenuA(unsigned h, unsigned name);
 static unsigned STDCALL u_GetFocus(void);
 static int wb_call_wndproc(wb_win_t* w, unsigned msg, unsigned wp, unsigned lp){
 	if(!w) return 0;
+	if(!(w->cls >= 0 && wb_cls[w->cls].builtin)){
+		static unsigned seen[64]; static int nseen;
+		unsigned key = (wb_hwnd(w) & 0xFFFF) | (msg << 16);
+		int dup = 0;
+		for(int i = 0; i < nseen; i++) if(seen[i] == key){ dup = 1; break; }
+		if(!dup && nseen < 64){
+			seen[nseen++] = key;
+			printf("SOLTRACE: msg=%x hwnd=%x ci=%d wp=%x lp=%x\n",
+			       msg, wb_hwnd(w), w->cls, wp, lp);
+		}
+	}
 	if(w->cls >= 0 && wb_cls[w->cls].builtin)
 		return wb_builtin_proc(w, msg, wp, lp);
 	if(!w->wndproc) return 0;
@@ -2515,9 +2526,8 @@ static unsigned STDCALL u_CreateWindowExA(unsigned ex, unsigned cls,
 		unsigned parent, unsigned menu, unsigned inst, void* param){
 	int ci = wb_class_idx(cls);
 	int is_child = (style & 0x40000000) || (parent && wb_find(parent));
-	if(!is_child)
 		printf("SOLTRACE: CreateWindowEx cls=%x ci=%d title=%s xywh=%d,%d,%d,%d style=%x\n",
-		       cls, ci, title ? title : "?", x, y, w, h, style);
+		       cls, ci, title ? title : "?", x, y, w, h, style, parent);
 	// Overlapped captioned windows created at 0x0 get materialized through
 	// the WM_GETMINMAXINFO clamp after WM_CREATE (below) â€” flag it before
 	// the fallback sizing rewrites w/h so the clamp knows to fire.
@@ -2586,7 +2596,18 @@ static unsigned STDCALL u_CreateWindowExA(unsigned ex, unsigned cls,
 				wb_post(wb_hwnd(ww), 0x05 /*WM_SIZE*/, 0,
 				        ((unsigned)cw & 0xFFFF) | ((unsigned)ch << 16));
 			}
-			wb_call_wndproc(ww, 0x01 /*WM_CREATE*/, 0, (unsigned)param);
+			// Real Windows sends WM_NCCREATE then WM_CREATE, both with a
+			// CREATESTRUCT* — not the raw lpCreateParams. Object-oriented
+			// toolkits (cardlib solitaire!) stash their `this` in WM_NCCREATE
+			// via SetWindowLong(hwnd,0) — without it every message reaches a
+			// dead wndproc and the window never paints.
+			unsigned cs[12];
+			cs[0] = (unsigned)param; cs[1] = inst; cs[2] = menu; cs[3] = parent;
+			cs[4] = (unsigned)h; cs[5] = (unsigned)w;
+			cs[6] = (unsigned)y; cs[7] = (unsigned)x;
+			cs[8] = style; cs[9] = (unsigned)title; cs[10] = cls; cs[11] = ex;
+			wb_call_wndproc(ww, 0x81 /*WM_NCCREATE*/, 0, (unsigned)cs);
+			wb_call_wndproc(ww, 0x01 /*WM_CREATE*/, 0, (unsigned)cs);
 			// Real Windows clamps a window's initial placement up to the
 			// ptMinTrackSize its wndproc reports through WM_GETMINMAXINFO.
 			// Apps rely on this to materialize their size: ReactOS solitaire
@@ -3094,6 +3115,8 @@ static unsigned STDCALL g_SelectObject(unsigned dc, unsigned o){
 	if(k == 'b'){ unsigned old = s->brush; s->brush = o; return old; }
 	if(k == 'p'){ unsigned old = s->pen;   s->pen   = o; return old; }
 	if(k == 'f'){ unsigned old = s->font;  s->font  = o; return old; }
+	if(k == 'm' && !o)
+		printf("SOLTRACE: selobj NULL bmp dc=%x\n", dc);
 	if(k == 'm' && s->pix != (unsigned*)-1){
 		unsigned* b = (unsigned*)o;
 		s->pix = b + 3; s->pw = (int)b[1]; s->ph = (int)b[2];
@@ -3141,7 +3164,9 @@ static unsigned STDCALL g_CreateFontIndirectA(const void* lf){
 }
 static unsigned g_bmp_create(int w, int h){
 	if(w <= 0) w = 1; if(h <= 0) h = 1;
-	if(w > 4096 || h > 4096) return 0;
+	if(w > 200 || h > 200)
+		printf("SOLTRACE: bmpcreate %dx%d\n", w, h);
+	if(w > 16384 || h > 16384){ printf("SOLTRACE: bmpcreate REJECT %dx%d\n", w, h); return 0; }
 	unsigned* b = malloc(12 + (unsigned)w * (unsigned)h * 4);
 	if(!b) return 0;
 	b[0] = 0xB004; b[1] = (unsigned)w; b[2] = (unsigned)h;
@@ -3296,7 +3321,9 @@ static int g_bitblt(unsigned ddc, int dx, int dy, int w, int h,
                     unsigned sdc, int sx, int sy, unsigned rop,
                     int sw, int sh){
 	wb_dc_t* src = wb_dc_state(sdc);
-	if(!src || !src->pix) return 0;
+	if(!src || !src->pix){ static int nb;
+		if(nb++ < 6) printf("SOLTRACE: bitblt DEAD src=%x pix=%p\n", sdc, src ? (void*)src->pix : 0);
+		return 0; }
 	if(sw <= 0) sw = w; if(sh <= 0) sh = h;
 	if(sw == w && sh == h){
 		// unscaled: bulk-blit each row (one syscall/row for window dcs)
@@ -6850,6 +6877,7 @@ static int STDCALL u_SetWindowLongW(unsigned h, int idx, unsigned v){
 	case -4:  old = w->wndproc; w->wndproc = v; return old;   // WNDPROC
 	case -16: old = w->style;   w->style = v;   return old;   // STYLE
 	case -12: old = w->menu;    w->menu = v;    return old;   // ID
+	case -21: case 0: old = w->udata; w->udata = v; return old; // USERDATA/extra[0]
 	default:  return 0;
 	}
 }
@@ -6979,7 +7007,7 @@ static unsigned STDCALL u_GetWindowLongA(unsigned h, int idx){
 	case -16: return w->style;
 	case -20: return w->exstyle;
 	case -12: return w->menu;
-	case -21: return w->udata;
+	case -21: case 0: return w->udata;
 	default:  return 0;
 	}
 }

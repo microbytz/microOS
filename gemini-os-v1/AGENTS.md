@@ -327,3 +327,36 @@
   loop, caught live via QMP info registers at EIP in pmm_alloc_pages).
   Fixed with a roving cursor (resume scan at last allocation point).
   The "busybox flake" freeze was never busybox — it was this.
+## winebox round 5 (solitaire RENDERS) + host/boot infrastructure
+- WM_NCCREATE + CREATESTRUCT (the black-client root cause): winebox sent
+  only WM_CREATE with the RAW lpCreateParams as lParam. Real Windows sends
+  WM_NCCREATE(0x81) then WM_CREATE, both lParam = CREATESTRUCT* whose first
+  field is lpCreateParams. Object-oriented toolkits (J Brown cardlib in
+  ReactOS solitaire) stash their `this` in WM_NCCREATE via
+  SetWindowLong(hwnd, 0, ...) — without it every message hit a dead
+  wndproc: window visible, menu/status bar fine, but the card window
+  painted nothing. ALSO: Get/SetWindowLong must map idx 0 (cbWndExtra
+  slot) AND -21 (GWL_USERDATA) to the per-window udata field.
+- g_bmp_create size cap: cardlib draws cards from a single-row atlas
+  bitmap — 68 cards x 72px = 4896px wide. The cap was 4096 so atlas
+  creation silently failed, SelectObject never set pix, and every card
+  BitBlt no-oped while small bitmaps (placeholder sinks) worked. Symptom:
+  green table + empty foundation slots render, zero cards. Cap now 16384.
+- WHPX is BROKEN for this OS — do not use: interrupts get dropped
+  ("whpx: injection failed, MSI ... lost (c0350005)") and qemu then dies
+  with "WHPX: Unexpected VP exit code 4" at a deterministic guest point
+  (first heavy ring-3 execution, mid-taskwarrior). TCG only.
+- qemu process management on this Windows host: (1) the shell runner kills
+  child processes via job object — launch qemu DETACHED
+  (creationflags 0x8|0x200) or it dies with the shell; (2) `cmd /c start`
+  launches die instantly for unclear reasons — use python Popen detached;
+  (3) host memory pressure (8GB total, IDE uses >1GB) thrashes qemu to
+  ~5% cpu — SetPriorityClass(HIGH_PRIORITY_CLASS=0x80) on the qemu pid
+  fixes it dramatically; (4) -m 128M is enough (MAX_MEM_MB=128).
+- Lean validation boot: tools/build_lean_snapshot.py generates an
+  apps_snapshot.c with ONLY WINEBOX.ELF+SOL.EXE+CARDS.DLL -> kernel.bin
+  26MB->4.4MB, boot-to-solitaire ~90s instead of 15-20min. Full chain:
+  `bash tools/rebuild_lean.sh` (winebox->ELF->snapshot->kernel->image,
+  all with explicit rc checks). NEVER boot qemu while rebuilding — it
+  locks os-image.img. The full snapshot regenerates any time with
+  `python tools/build_apps.py`.
