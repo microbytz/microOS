@@ -27,3 +27,6 @@
 # ---- misc temp
 /*.tmp.exe
 /win32/*.tmp.exe
+qemu_err.txt
+serial.log
+*.ppm

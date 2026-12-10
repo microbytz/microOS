@@ -2023,8 +2023,9 @@ static int wb_call_wndproc(wb_win_t* w, unsigned msg, unsigned wp, unsigned lp){
 		static unsigned seen[64]; static int nseen;
 		unsigned key = (wb_hwnd(w) & 0xFFFF) | (msg << 16);
 		int dup = 0;
+		static int wb_trace_msg = 0;  // set 1 to trace non-builtin wndproc messages
 		for(int i = 0; i < nseen; i++) if(seen[i] == key){ dup = 1; break; }
-		if(!dup && nseen < 64){
+		if(!dup && nseen < 64 && wb_trace_msg){
 			seen[nseen++] = key;
 			printf("SOLTRACE: msg=%x hwnd=%x ci=%d wp=%x lp=%x\n",
 			       msg, wb_hwnd(w), w->cls, wp, lp);
@@ -3317,6 +3318,38 @@ static int STDCALL g_Ellipse(unsigned dc, int l, int t, int r, int b){
 	return 1;
 }
 // blits — mdc→mdc and mdc→window (the double-buffer direction)
+// apply a raster op to one pixel: classic ternary rops over ARGB words
+static unsigned wb_rop(unsigned rop, unsigned s, unsigned d){
+	switch(rop){
+	case 0xCC0020: return s;              // SRCCOPY
+	case 0xEE0086: return s | d;          // SRCPAINT
+	case 0x8800C6: return s & d;          // SRCAND
+	case 0x660046: return s ^ d;          // SRCINVERT
+	case 0x440328: return (~s) & d;       // SRCERASE
+	case 0x330008: return ~s;             // NOTSRCCOPY
+	case 0x550009: return ~d;             // DSTINVERT
+	case 0xBB0226: return (~s) | d;       // MERGEPAINT
+	default:         return s;
+	}
+}
+// rop-aware blit into a memory dc pixel buffer; returns 0 if dest has no pix
+static int wb_bitblt_mem(unsigned ddc, int dx, int dy, int w, int h,
+                         wb_dc_t* src, int sx, int sy, unsigned rop){
+	wb_dc_t* dst = wb_dc_state(ddc);
+	if(!dst || !dst->pix) return 0;
+	dx += dst->vox - dst->wox; dy += dst->voy - dst->woy;
+	for(int y = 0; y < h; y++){
+		int ssy = sy + y, ddy = dy + y;
+		if(ssy < 0 || ssy >= src->ph || ddy < 0 || ddy >= dst->ph) continue;
+		for(int x = 0; x < w; x++){
+			int ssx = sx + x, ddx = dx + x;
+			if(ssx < 0 || ssx >= src->pw || ddx < 0 || ddx >= dst->pw) continue;
+			unsigned* dp = &dst->pix[ddy * dst->pw + ddx];
+			*dp = wb_rop(rop, src->pix[ssy * src->pw + ssx], *dp);
+		}
+	}
+	return 1;
+}
 static int g_bitblt(unsigned ddc, int dx, int dy, int w, int h,
                     unsigned sdc, int sx, int sy, unsigned rop,
                     int sw, int sh){
@@ -3325,6 +3358,11 @@ static int g_bitblt(unsigned ddc, int dx, int dy, int w, int h,
 		if(nb++ < 6) printf("SOLTRACE: bitblt DEAD src=%x pix=%p\n", sdc, src ? (void*)src->pix : 0);
 		return 0; }
 	if(sw <= 0) sw = w; if(sh <= 0) sh = h;
+	// non-SRCCOPY rops need read-modify-write on the dest � only memory
+	// dcs are readable; cards composite mdc->mdc so this covers them.
+	if(rop != 0xCC0020 && rop != 0x42 && rop != 0xFF0062){
+		if(wb_bitblt_mem(ddc, dx, dy, w, h, src, sx, sy, rop)) return 1;
+	}
 	if(sw == w && sh == h){
 		// unscaled: bulk-blit each row (one syscall/row for window dcs)
 		for(int y = 0; y < h; y++){

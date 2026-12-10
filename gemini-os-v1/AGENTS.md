@@ -375,3 +375,22 @@
   silently drops all mouse events (cursor never moves, dumps pixel-identical).
 - Reference cardlib/cardwindow sources (ReactOS 0.4.x era, J Brown cardlib)
   live in refs/cardlib/ for debugging — untracked, re-downloadable.
+
+## winebox solitaire round 7 — BitBlt raster ops + menu validation
+- g_bitblt now implements the classic ternary ROPs (SRCPAINT/SRCAND/
+  SRCINVERT/SRCERASE/NOTSRCCOPY/DSTINVERT/MERGEPAINT) via wb_rop() for
+  memory-DC destinations (read-modify-write on dst->pix). Previously EVERY
+  blit silently degraded to SRCCOPY — card compositing uses mask+image
+  SRCAND/SRCPAINT pairs, so this was a first-order correctness gap.
+  Window-DC destinations still fall back to copy semantics (framebuffer is
+  write-only through the syscall; cardlib composites mdc->mdc so the real
+  paths are covered).
+- VALIDATED via QMP: menu bar fully works — clicking 'Spiel' opens the
+  dropdown (Karten geben/Undo/Deckblatt/Optionen/Beenden render correctly),
+  clicking 'Karten geben' triggers a complete re-deal. A fresh deal repaints
+  pixel-perfect with zero artifacts.
+- REMAINING: drag-erase still leaves fragment trails (ROP support alone
+  didn't cure it — the drag erase path needs further diagnosis, possibly
+  window-dc ROPs or invalidate-region handling). Double-click-to-foundation
+  untested (QMP click timing too slow for WM_LBUTTONDBLCLK).
+- Per-message SOLTRACE now gated behind wb_trace_msg=0 (off by default).
