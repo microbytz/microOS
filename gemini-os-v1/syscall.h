@@ -86,6 +86,7 @@
 #define SYS_GUI_SET_TITLE       77   // gui_set_title(win_handle, title) -> 0/-1
 #define SYS_GUI_WIN_STATE       78   // window state: arg2 op 0=min 1=max
 #define SYS_GUI_BLIT            79   // blit(win, x, y, w<<16|h, argb_buf*) bulk pixels
+#define SYS_GUI_READ            82   // read(win, x, y, w<<16|h, argb_buf*) bulk pixel readback
                                     // 2=restore 3=geometry(arg3=x|y<<16,
                                     // arg4=w|h<<16) -> 0/-1
 #define SYS_SPAWN3              80   // spawn3(path,args,in,out,err) — SPAWN2 + stderr

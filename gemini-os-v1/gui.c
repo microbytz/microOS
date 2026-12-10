@@ -924,6 +924,24 @@ void win_blit_pixels(window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h
     gui_mark_window_changed(win);
 }
 
+// Bulk read of a window framebuffer rect into dst (ARGB u32 per pixel,
+// inverse of win_blit_pixels). Out-of-range pixels are left as 0xFF000000.
+void win_read_pixels(window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                     uint32_t* dst) {
+    if (!win || !win->framebuffer || !dst) return;
+    for (uint32_t j = 0; j < h; j++) {
+        int32_t py = y + (int32_t)j;
+        for (uint32_t i = 0; i < w; i++) {
+            int32_t px = x + (int32_t)i;
+            uint32_t v = 0xFF000000;
+            if (py >= 0 && py < (int32_t)win->allocated_height &&
+                px >= 0 && px < (int32_t)win->allocated_width)
+                v = vbe_unpack_pixel((const uint8_t*)&win->framebuffer[py * win->stride + px], 4);
+            dst[j * w + i] = v;
+        }
+    }
+}
+
 void win_draw_rect(window_t* win, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
     for (uint32_t i = 0; i < w; i++) {
         win_set_pixel(win, x + i, y, color);

@@ -646,6 +646,21 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             ret = 0;
             break;
         }
+        case SYS_GUI_READ: {
+            // Bulk readback: (win, x, y, w<<16|h, dst_argb*) — inverse of BLIT.
+            window_t* w = gui_validate_window((void*)arg1);
+            if (!w || !syscall_window_owned(regs, w)) { ret = (uint32_t)-1; break; }
+            uint32_t bw = (uint16_t)(arg4 >> 16), bh = (uint16_t)(arg4 & 0xFFFF);
+            uint64_t need = (uint64_t)bw * bh * 4;
+            if (!bw || !bh || need > 0x400000 ||
+                !user_mem_check((const void*)regs->edi, (uint32_t)need)) {
+                ret = (uint32_t)-14; break;
+            }
+            win_read_pixels(w, (int32_t)arg2, (int32_t)arg3, bw, bh,
+                            (uint32_t*)regs->edi);
+            ret = 0;
+            break;
+        }
         case SYS_GUI_WIN_CREATE: {
             uint32_t x = arg1; uint32_t y = arg2;
             uint32_t w = (uint16_t)(arg3 >> 16); uint32_t h = (uint16_t)(arg3 & 0xFFFF);

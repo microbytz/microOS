@@ -219,6 +219,8 @@ void win_set_pixel(window_t* win, uint32_t x, uint32_t y, uint32_t color);
 void win_fill_rect(window_t* win, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
 void win_blit_pixels(window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h,
                      const uint32_t* src);
+void win_read_pixels(window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                     uint32_t* dst);
 void win_draw_rect(window_t* win, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
 void win_draw_string(window_t* win, uint32_t x, uint32_t y, const char* str, uint32_t color);
 
