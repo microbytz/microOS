@@ -1892,6 +1892,7 @@ static int STDCALL a_SaferComputeTokenFromLevel(unsigned a, unsigned b, unsigned
 #define W32_SC_YIELD       10
 #define W32_SC_SETTITLE    77
 #define W32_SC_BLIT        79
+#define W32_SC_READ        82
 #else
 #define W32_SC_WINCREATE   0
 #define W32_SC_FILLRECT    0
@@ -1901,6 +1902,7 @@ static int STDCALL a_SaferComputeTokenFromLevel(unsigned a, unsigned b, unsigned
 #define W32_SC_SLEEP       0
 #define W32_SC_YIELD       0
 #define W32_SC_BLIT        0
+#define W32_SC_READ        0
 #endif
 
 #define WB_MAXWIN 128
@@ -2082,6 +2084,12 @@ static void wb_native_text(unsigned w, int x, int y, const char* s, unsigned c){
 static void wb_native_px(unsigned w, int x, int y, unsigned c){
 #ifndef WINBOX_HOST
 	__syscall5(W32_SC_SETPIXEL, w, (unsigned)x, (unsigned)y, 0, c);
+#endif
+}
+static void wb_native_read(unsigned w, int x, int y, int ww, int hh, unsigned* dst){
+#ifndef WINBOX_HOST
+	__syscall5(W32_SC_READ, w, (unsigned)x, (unsigned)y,
+	           ((unsigned)ww << 16) | (unsigned)hh, (unsigned)dst);
 #endif
 }
 
@@ -2963,7 +2971,9 @@ typedef struct {
 	unsigned pen, brush, font;       // selected objects
 	unsigned tcolor, bkcolor;
 	int bkmode;                      // 1=OPAQUE 2=TRANSPARENT
-	int clip_on; int cl[4];          // clip rect in dc coords
+	int clip_on, hole_n;               // active clip = bounds minus holes
+	int cl[4];                        // clip bounds in dc coords
+	int holes[32][4];                 // subtracted rects (card shapes)
 	unsigned* pix; int pw, ph;       // memdc backing store (bitmap pixels)
 	int wox, woy, vox, voy;          // SetWindowOrgEx / SetViewportOrgEx
 	int wex, wey, vex, vey;          // SetWindowExtEx / SetViewportExtEx
@@ -3008,16 +3018,74 @@ static unsigned wb_dc_native(unsigned dc, int* ox, int* oy){
 	wb_win_t* t = wb_top(w, ox, oy);
 	return t ? t->handle : 0;
 }
-// clip a rect to the dc clip region (returns 0 if fully clipped)
-static int wb_dc_clip(wb_dc_t* s, int* x, int* y, int* w, int* h){
+// clip a point/span against a rect-with-holes clip region. cardlib uses
+// ExcludeClipRect to cut card-shaped holes before restoring/saving backing
+// pixels; representing those holes exactly is what prevents drag trails.
+#define WB_CLIP_INF 30000
+#define WB_CLIP_SPANS 33
+static int wb_clip_point(wb_dc_t* s, int x, int y){
 	if(!s || !s->clip_on) return 1;
-	int x2 = *x + *w, y2 = *y + *h;
-	if(*x < s->cl[0]) *x = s->cl[0];
-	if(*y < s->cl[1]) *y = s->cl[1];
-	if(x2 > s->cl[2]) x2 = s->cl[2];
-	if(y2 > s->cl[3]) y2 = s->cl[3];
-	*w = x2 - *x; *h = y2 - *y;
-	return *w > 0 && *h > 0;
+	if(x < s->cl[0] || y < s->cl[1] || x >= s->cl[2] || y >= s->cl[3]) return 0;
+	for(int i=0;i<s->hole_n;i++)
+		if(x>=s->holes[i][0] && y>=s->holes[i][1] &&
+		   x<s->holes[i][2] && y<s->holes[i][3]) return 0;
+	return 1;
+}
+static int wb_clip_any(wb_dc_t* s, int x, int y, int w, int h){
+	if(!s || !s->clip_on) return w>0 && h>0;
+	return x<s->cl[2] && x+w>s->cl[0] && y<s->cl[3] && y+h>s->cl[1];
+}
+static void wb_clip_set(wb_dc_t* s, int l, int t, int r, int b){
+	s->clip_on=1; s->hole_n=0;
+	s->cl[0]=l; s->cl[1]=t; s->cl[2]=r; s->cl[3]=b;
+}
+static void wb_clip_exclude(wb_dc_t* s, int l, int t, int r, int b){
+	if(!s || r<=l || b<=t) return;
+	if(!s->clip_on) wb_clip_set(s,-WB_CLIP_INF,-WB_CLIP_INF,WB_CLIP_INF,WB_CLIP_INF);
+	if(s->hole_n < 32){
+		s->holes[s->hole_n][0]=l; s->holes[s->hole_n][1]=t;
+		s->holes[s->hole_n][2]=r; s->holes[s->hole_n][3]=b;
+		s->hole_n++;
+	}
+}
+static void wb_clip_intersect(wb_dc_t* s, int l, int t, int r, int b){
+	if(!s) return;
+	if(!s->clip_on){ wb_clip_set(s,l,t,r,b); return; }
+	if(s->cl[0]<l) s->cl[0]=l; if(s->cl[1]<t) s->cl[1]=t;
+	if(s->cl[2]>r) s->cl[2]=r; if(s->cl[3]>b) s->cl[3]=b;
+}
+// Return the horizontal drawable spans for one scanline. Holes may overlap;
+// subtracting them interval-by-interval handles that without double drawing.
+static int wb_clip_row_spans(wb_dc_t* s, int y, int x, int w, int out[][2]){
+	if(w<=0) return 0;
+	if(!s || !s->clip_on){ out[0][0]=x; out[0][1]=x+w; return 1; }
+	if(y<s->cl[1] || y>=s->cl[3]) return 0;
+	int x2=x+w;
+	if(x<s->cl[0]) x=s->cl[0];
+	if(x2>s->cl[2]) x2=s->cl[2];
+	if(x2<=x) return 0;
+	int iv[WB_CLIP_SPANS][2], n=1;
+	iv[0][0]=x; iv[0][1]=x2;
+	for(int hi=0;hi<s->hole_n;hi++){
+		int* h=s->holes[hi];
+		if(y<h[1] || y>=h[3]) continue;
+		int ni=0, next[WB_CLIP_SPANS][2];
+		for(int i=0;i<n;i++){
+			int a=iv[i][0], z=iv[i][1];
+			if(h[2]<=a || h[0]>=z){ next[ni][0]=a; next[ni][1]=z; ni++; continue; }
+			if(a<h[0] && ni<WB_CLIP_SPANS){ next[ni][0]=a; next[ni][1]=h[0]; ni++; }
+			if(h[2]<z && ni<WB_CLIP_SPANS){ next[ni][0]=h[2]; next[ni][1]=z; ni++; }
+		}
+		for(int i=0;i<ni;i++){ iv[i][0]=next[i][0]; iv[i][1]=next[i][1]; }
+		n=ni;
+	}
+	for(int i=0;i<n;i++){ out[i][0]=iv[i][0]; out[i][1]=iv[i][1]; }
+	return n;
+}
+static int wb_clip_type(wb_dc_t* s){
+	if(!s || !s->clip_on) return 2;
+	if(s->cl[2]<=s->cl[0] || s->cl[3]<=s->cl[1]) return 1;
+	return s->hole_n ? 3 : 2;
 }
 // per-DC op counters for page-band diagnostics (slots = memdc index, 8=win, 9=other)
 // target-aware draw ops: window dcs go native, memdcs write their buffer
@@ -3025,8 +3093,7 @@ static int wb_dc_clip(wb_dc_t* s, int* x, int* y, int* w, int* h){
 static void wb_dc_px(unsigned dc, int x, int y, unsigned c){
 	wb_dc_t* s = wb_dc_state(dc);
 	if(s){ x += s->vox - s->wox; y += s->voy - s->woy; }
-	int w = 1, h = 1;
-	if(s && s->clip_on && !wb_dc_clip(s, &x, &y, &w, &h)) return;
+	if(s && s->clip_on && !wb_clip_point(s,x,y)) return;
 	if(s && s->pix){
 		if(x >= 0 && y >= 0 && x < s->pw && y < s->ph)
 			s->pix[y * s->pw + x] = c;
@@ -3038,22 +3105,41 @@ static void wb_dc_px(unsigned dc, int x, int y, unsigned c){
 static void wb_dc_fill(unsigned dc, int x, int y, int w, int h, unsigned c){
 	wb_dc_t* s = wb_dc_state(dc);
 	if(s){ x += s->vox - s->wox; y += s->voy - s->woy; }
-	if(!wb_dc_clip(s, &x, &y, &w, &h)) return;
+	if(s && s->clip_on){
+		for(int yy=y; yy<y+h; yy++){
+			int spans[WB_CLIP_SPANS][2];
+			int n=wb_clip_row_spans(s,yy,x,w,spans);
+			for(int si=0;si<n;si++){
+				int sx=spans[si][0], sw=spans[si][1]-spans[si][0];
+				if(s->pix){
+					if(yy>=0 && yy<s->ph)
+						for(int xx=sx; xx<sx+sw; xx++)
+							if(xx>=0 && xx<s->pw) s->pix[yy*s->pw+xx]=c;
+				} else {
+					int ox, oy; unsigned hnd=wb_dc_native(dc,&ox,&oy);
+					if(hnd) wb_native_fill(hnd,ox+sx,oy+yy,sw,1,c);
+				}
+			}
+		}
+		return;
+	}
 	if(s && s->pix){
-		for(int yy = y; yy < y + h; yy++)
-			for(int xx = x; xx < x + w; xx++)
-				s->pix[yy * s->pw + xx] = c;
+		for(int yy=y; yy<y+h; yy++){
+			if(yy<0 || yy>=s->ph) continue;
+			for(int xx=x; xx<x+w; xx++)
+				if(xx>=0 && xx<s->pw) s->pix[yy*s->pw+xx]=c;
+		}
 		return;
 	}
 	int ox, oy; unsigned hnd = wb_dc_native(dc, &ox, &oy);
-	if(hnd) wb_native_fill(hnd, ox + x, oy + y, w, h, c);
+	if(hnd) wb_native_fill(hnd, ox+x, oy+y, w, h, c);
 }
 static void wb_dc_text(unsigned dc, int x, int y, const char* s, unsigned c){
 	wb_dc_t* st = wb_dc_state(dc);
 	if(st && st->pix){
 		x += st->vox - st->wox; y += st->voy - st->woy;
 		int bx = x, by = y, bw = (int)strlen(s) * 8, bh = 8;
-		if(!wb_dc_clip(st, &bx, &by, &bw, &bh)) return;
+		if(st->clip_on && !wb_clip_any(st,bx,by,bw,bh)) return;
 		for(int i = 0; s[i]; i++){
 			const unsigned char* g = wb_font[(unsigned char)s[i]];
 			for(int r = 0; r < 8; r++)
@@ -3079,34 +3165,43 @@ static void wb_dc_blit(unsigned dc, int x, int y, int w, int h,
 	if(w <= 0 || h <= 0) return;
 	wb_dc_t* s = wb_dc_state(dc);
 	if(s){ x += s->vox - s->wox; y += s->voy - s->woy; }
-	unsigned stride = (unsigned)w;
+	unsigned stride=(unsigned)w;
 	if(s && s->clip_on){
-		int nx = x < s->cl[0] ? s->cl[0] : x;
-		int ny = y < s->cl[1] ? s->cl[1] : y;
-		int x2 = x + w > s->cl[2] ? s->cl[2] : x + w;
-		int y2 = y + h > s->cl[3] ? s->cl[3] : y + h;
-		if(x2 <= nx || y2 <= ny) return;
-		src += (unsigned)(ny - y) * stride + (unsigned)(nx - x);
-		w = x2 - nx; h = y2 - ny; x = nx; y = ny;
-	}
-	if(s && s->pix){
-		for(int j = 0; j < h; j++){
-			int yy = y + j;
-			if(yy < 0 || yy >= s->ph) continue;
-			for(int i = 0; i < w; i++){
-				int xx = x + i;
-				if(xx >= 0 && xx < s->pw)
-					s->pix[yy * s->pw + xx] = src[j * stride + i];
+		for(int yy=y; yy<y+h; yy++){
+			int spans[WB_CLIP_SPANS][2];
+			int n=wb_clip_row_spans(s,yy,x,w,spans);
+			for(int si=0;si<n;si++){
+				int nx=spans[si][0], nw=spans[si][1]-nx;
+				const unsigned* sp=src+(unsigned)(yy-y)*stride+(unsigned)(nx-x);
+				if(s->pix){
+					if(yy<0 || yy>=s->ph) continue;
+					for(int i=0;i<nw;i++){
+						int xx=nx+i;
+						if(xx>=0 && xx<s->pw) s->pix[yy*s->pw+xx]=sp[i];
+					}
+				} else {
+					int ox,oy; unsigned hnd=wb_dc_native(dc,&ox,&oy);
+					if(hnd) __syscall5(W32_SC_BLIT,hnd,(unsigned)(ox+nx),
+						(unsigned)(oy+yy),((unsigned)nw<<16)|1,(unsigned)sp);
+				}
 			}
 		}
 		return;
 	}
-	int ox, oy; unsigned hnd = wb_dc_native(dc, &ox, &oy);
-	if(hnd){
-		__syscall5(W32_SC_BLIT, hnd, (unsigned)(ox + x),
-		           (unsigned)(oy + y),
-		           ((unsigned)w << 16) | (unsigned)h, (unsigned)src);
+	if(s && s->pix){
+		for(int j=0;j<h;j++){
+			int yy=y+j;
+			if(yy<0 || yy>=s->ph) continue;
+			for(int i=0;i<w;i++){
+				int xx=x+i;
+				if(xx>=0 && xx<s->pw) s->pix[yy*s->pw+xx]=src[j*stride+i];
+			}
+		}
+		return;
 	}
+	int ox,oy; unsigned hnd=wb_dc_native(dc,&ox,&oy);
+	if(hnd) __syscall5(W32_SC_BLIT,hnd,(unsigned)(ox+x),(unsigned)(oy+y),
+		((unsigned)w<<16)|(unsigned)h,(unsigned)src);
 }
 static unsigned STDCALL g_GetStockObject(int i){ return (unsigned)i; }
 static unsigned STDCALL g_SelectObject(unsigned dc, unsigned o){
@@ -3344,6 +3439,7 @@ static int wb_bitblt_mem(unsigned ddc, int dx, int dy, int w, int h,
 		for(int x = 0; x < w; x++){
 			int ssx = sx + x, ddx = dx + x;
 			if(ssx < 0 || ssx >= src->pw || ddx < 0 || ddx >= dst->pw) continue;
+			if(dst->clip_on && !wb_clip_point(dst,ddx,ddy)) continue;
 			unsigned* dp = &dst->pix[ddy * dst->pw + ddx];
 			*dp = wb_rop(rop, src->pix[ssy * src->pw + ssx], *dp);
 		}
@@ -3354,34 +3450,77 @@ static int g_bitblt(unsigned ddc, int dx, int dy, int w, int h,
                     unsigned sdc, int sx, int sy, unsigned rop,
                     int sw, int sh){
 	wb_dc_t* src = wb_dc_state(sdc);
+	unsigned* tmp = 0;
+	wb_dc_t tmpst;
+	if(sw <= 0) sw = w; if(sh <= 0) sh = h;
+
+	// Window DC readback: cardlib continually copies the screen under the
+	// drag image into hdcBackGnd. SYS_GUI_READ makes those blits real instead
+	// of dead-copying, which is essential for a clean erase on the next move.
+	if(src && !src->pix && sw > 0 && sh > 0 &&
+	   (unsigned)sw*(unsigned)sh <= 0x100000){
+		int ox, oy; unsigned hnd = wb_dc_native(sdc,&ox,&oy);
+		if(hnd){
+			tmp=malloc((unsigned)sw*(unsigned)sh*4);
+			if(tmp){
+				wb_native_read(hnd,ox+sx,oy+sy,sw,sh,tmp);
+				memset(&tmpst,0,sizeof tmpst);
+				tmpst.pix=tmp; tmpst.pw=sw; tmpst.ph=sh;
+				src=&tmpst; sx=sy=0;
+			}
+		}
+	}
+	// Same-bitmap overlapping copies must behave as if the source were a
+	// snapshot. cardlib shifts hdcBackGnd through exactly such a copy; doing it
+	// in-place smears rows/columns and reintroduces fragments as a false trail.
+	else if(src && src->pix && w > 0 && h > 0){
+		wb_dc_t* dst0 = wb_dc_state(ddc);
+		if(dst0 && dst0->pix == src->pix &&
+		   sx < dx+w && dx < sx+w && sy < dy+h && dy < sy+h &&
+		   (unsigned)w*(unsigned)h <= 0x100000){
+			tmp=malloc((unsigned)w*(unsigned)h*4);
+			if(tmp){
+				for(int yy=0; yy<h; yy++)
+					for(int xx=0; xx<w; xx++){
+						int qx=sx+xx, qy=sy+yy;
+						tmp[yy*w+xx]=(qx>=0 && qy>=0 && qx<src->pw && qy<src->ph)
+							? src->pix[qy*src->pw+qx] : 0;
+					}
+				memset(&tmpst,0,sizeof tmpst);
+				tmpst.pix=tmp; tmpst.pw=w; tmpst.ph=h;
+				src=&tmpst; sx=sy=0;
+			}
+		}
+	}
 	if(!src || !src->pix){ static int nb;
 		if(nb++ < 6) printf("SOLTRACE: bitblt DEAD src=%x pix=%p\n", sdc, src ? (void*)src->pix : 0);
 		return 0; }
-	if(sw <= 0) sw = w; if(sh <= 0) sh = h;
-	// non-SRCCOPY rops need read-modify-write on the dest � only memory
+	// non-SRCCOPY rops need read-modify-write on the dest -- only memory
 	// dcs are readable; cards composite mdc->mdc so this covers them.
 	if(rop != 0xCC0020 && rop != 0x42 && rop != 0xFF0062){
-		if(wb_bitblt_mem(ddc, dx, dy, w, h, src, sx, sy, rop)) return 1;
+		if(wb_bitblt_mem(ddc,dx,dy,w,h,src,sx,sy,rop)){ free(tmp); return 1; }
 	}
 	if(sw == w && sh == h){
 		// unscaled: bulk-blit each row (one syscall/row for window dcs)
-		for(int y = 0; y < h; y++){
-			int ssy = sy + y;
-			if(ssy < 0 || ssy >= src->ph) continue;
-			int x0 = sx < 0 ? 0 : sx;
-			int x1 = sx + w > src->pw ? src->pw : sx + w;
-			if(x1 <= x0) continue;
-			wb_dc_blit(ddc, dx + (x0 - sx), dy + y, x1 - x0, 1,
-			           &src->pix[ssy * src->pw + x0]);
+		for(int y=0;y<h;y++){
+			int ssy=sy+y;
+			if(ssy<0 || ssy>=src->ph) continue;
+			int x0=sx<0?0:sx;
+			int x1=sx+w>src->pw?src->pw:sx+w;
+			if(x1<=x0) continue;
+			wb_dc_blit(ddc,dx+(x0-sx),dy+y,x1-x0,1,
+			           &src->pix[ssy*src->pw+x0]);
 		}
+		free(tmp);
 		return 1;
 	}
-	for(int y = 0; y < h; y++)
-		for(int x = 0; x < w; x++){
-			int ssx = sx + x * sw / w, ssy = sy + y * sh / h;
-			if(ssx < 0 || ssy < 0 || ssx >= src->pw || ssy >= src->ph) continue;
-			wb_dc_px(ddc, dx + x, dy + y, src->pix[ssy * src->pw + ssx]);
+	for(int y=0;y<h;y++)
+		for(int x=0;x<w;x++){
+			int ssx=sx+x*sw/w, ssy=sy+y*sh/h;
+			if(ssx<0 || ssy<0 || ssx>=src->pw || ssy>=src->ph) continue;
+			wb_dc_px(ddc,dx+x,dy+y,src->pix[ssy*src->pw+ssx]);
 		}
+	free(tmp);
 	return 1;
 }
 static int STDCALL g_BitBlt(unsigned ddc, int dx, int dy, int w, int h,
@@ -3415,21 +3554,19 @@ static int STDCALL g_PatBlt(unsigned dc, int x, int y, int w, int h, unsigned ro
 static int STDCALL g_SelectClipRgn(unsigned dc, unsigned rgn){
 	wb_dc_t* s = wb_dc_state(dc);
 	if(!s) return 0;
-	if(!rgn){ s->clip_on = 0; return 2; }
-	unsigned* r = (unsigned*)rgn;
-	if(*r == 0xB005){ s->clip_on = 1; memcpy(s->cl, r + 1, 16);
-		return s->cl[2] > s->cl[0] && s->cl[3] > s->cl[1] ? 2 : 1; }
+	if(!rgn){ s->clip_on=0; s->hole_n=0; return 2; }
+	unsigned* r=(unsigned*)rgn;
+	if(*r==0xB005){
+		wb_clip_set(s,(int)r[1],(int)r[2],(int)r[3],(int)r[4]);
+		return wb_clip_type(s);
+	}
 	return 0;
 }
 static int STDCALL g_IntersectClipRect(unsigned dc, int l, int t, int r, int b){
 	wb_dc_t* s = wb_dc_state(dc);
 	if(!s) return 0;
-	if(!s->clip_on){ s->cl[0] = l; s->cl[1] = t; s->cl[2] = r; s->cl[3] = b; s->clip_on = 1; }
-	else {
-		if(s->cl[0] < l) s->cl[0] = l; if(s->cl[1] < t) s->cl[1] = t;
-		if(s->cl[2] > r) s->cl[2] = r; if(s->cl[3] > b) s->cl[3] = b;
-	}
-	return 1;
+	wb_clip_intersect(s,l,t,r,b);
+	return wb_clip_type(s);
 }
 static unsigned STDCALL g_CreateRectRgn(int l, int t, int r, int b){
 	unsigned* p = malloc(20); if(!p) return 0;
@@ -3437,10 +3574,10 @@ static unsigned STDCALL g_CreateRectRgn(int l, int t, int r, int b){
 	return (unsigned)p;
 }
 static int STDCALL g_GetClipBox(unsigned dc, void* rcp){
-	wb_dc_t* s = wb_dc_state(dc); int* r = (int*)rcp;
-	if(s && s->clip_on) memcpy(r, s->cl, 16);
-	else { r[0] = r[1] = 0; r[2] = 10000; r[3] = 10000; }
-	return 1;
+	wb_dc_t* s=wb_dc_state(dc); int* r=(int*)rcp;
+	if(s && s->clip_on){ memcpy(r,s->cl,16); return wb_clip_type(s); }
+	r[0]=r[1]=0; r[2]=10000; r[3]=10000;
+	return 2;
 }
 static int wb_font_h(unsigned dc){
 	wb_dc_t* s = wb_dc_state(dc);
@@ -3709,22 +3846,20 @@ static int STDCALL g_GetViewportOrgEx(unsigned dc, void* pp){
 	wb_dc_t* s = wb_dc_state(dc); int* p = (int*)pp;
 	p[0] = s ? s->vox : 0; p[1] = s ? s->voy : 0; return 1;
 }
-// ExtSelectClipRgn(dc, rgn, mode) — we keep a single-rect clip; treat
-// COPY/AND the same (intersect keeps the intersection), DIFF drops clip.
+// ExtSelectClipRgn(dc, rgn, mode) -- HRGNs remain single-rect boxes. COPY
+// replaces the clip, AND intersects the bounds, and DIFF subtracts a hole
+// (the operation cardlib depends on). OR/XOR keep the previous best-effort
+// replace semantics because the boxed-HRGN model cannot represent unions.
 static int STDCALL g_ExtSelectClipRgn(unsigned dc, unsigned rgn, int mode){
-	wb_dc_t* s = wb_dc_state(dc);
+	wb_dc_t* s=wb_dc_state(dc);
 	if(!s) return 0;
-	const unsigned* r = (const unsigned*)rgn;
-	if(mode == 5 || !rgn){                       // RGN_COPY / NULL → replace
-		return g_SelectClipRgn(dc, rgn);
-	}
-	if(!r || *r != 0xB005) return 0;
-	if(mode == 4){                               // RGN_DIFF → remove → empty clip
-		s->clip_on = 1;
-		s->cl[0] = s->cl[1] = s->cl[2] = s->cl[3] = 0;
-		return 1;
-	}                                            // AND/OR/XOR → best-effort
-	return g_SelectClipRgn(dc, rgn);
+	const unsigned* r=(const unsigned*)rgn;
+	if(mode==5 || !rgn) return g_SelectClipRgn(dc,rgn);
+	if(!r || *r!=0xB005) return 0;
+	if(mode==1) wb_clip_intersect(s,(int)r[1],(int)r[2],(int)r[3],(int)r[4]);
+	else if(mode==4) wb_clip_exclude(s,(int)r[1],(int)r[2],(int)r[3],(int)r[4]);
+	else return g_SelectClipRgn(dc,rgn);
+	return wb_clip_type(s);
 }
 static int STDCALL g_DPtoLP(unsigned dc, void* pp, int n){
 	wb_dc_t* s = wb_dc_state(dc); int* p = (int*)pp;
@@ -6818,9 +6953,11 @@ static unsigned short* STDCALL k_lstrcpyW(unsigned short* d, const unsigned shor
 static unsigned STDCALL g_CreatePatternBrush(unsigned bmp){
 	return g_CreateSolidBrush(0x808080);   // pattern ignored; solid stand-in
 }
-static int STDCALL g_ExcludeClipRect(unsigned dc, int x, int y, int w, int h){
-	(void)dc; (void)x; (void)y; (void)w; (void)h;
-	return 2;   // SIMPLEREGION — clipping is best-effort in the flat DC model
+static int STDCALL g_ExcludeClipRect(unsigned dc, int l, int t, int r, int b){
+	wb_dc_t* s=wb_dc_state(dc);
+	if(!s) return 0;
+	wb_clip_exclude(s,l,t,r,b);
+	return wb_clip_type(s);
 }
 static int STDCALL g_SetBrushOrgEx(unsigned dc, int x, int y, void* old){
 	(void)dc; (void)x; (void)y;

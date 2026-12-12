@@ -13,6 +13,7 @@
 #include "vesa.h"
 #include "tls.h"
 #include "signal.h"
+#include "speaker.h"
 #endif
 
 extern uint32_t timer_ticks;
@@ -647,7 +648,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_GUI_READ: {
-            // Bulk readback: (win, x, y, w<<16|h, dst_argb*) — inverse of BLIT.
+            // Bulk readback: (win, x, y, w<<16|h, dst_argb*) ï¿½ inverse of BLIT.
             window_t* w = gui_validate_window((void*)arg1);
             if (!w || !syscall_window_owned(regs, w)) { ret = (uint32_t)-1; break; }
             uint32_t bw = (uint16_t)(arg4 >> 16), bh = (uint16_t)(arg4 & 0xFFFF);
@@ -941,6 +942,14 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             fs_sync();
             break;
         }
+        case SYS_SPEAKER_BEEP:
+            // arg1 = frequency in Hz; 0 silences the speaker. Non-blocking:
+            // the caller composes duration with SYS_PROCESS_SLEEP. Any
+            // ring-3 process may drive the speaker; it is stopped when the
+            // owner process exits (process_release_resources).
+            if (arg1) speaker_beep(arg1); else speaker_stop();
+            ret = 0;
+            break;
         case SYS_INPUT_POLL: {
             // arg1 = window handle, arg2 = user app_event_t*
             window_t* w = gui_validate_window((void*)arg1);

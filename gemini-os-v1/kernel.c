@@ -846,6 +846,16 @@ void kernel_main() {
             fs_node_t* dn = fs_find_child(apps, "DNA.ELF");
             if (dn && gemini_exe_is_valid(dn))
                 gemini_exe_load_args(dn, "SOCKTEST.EXE");
+            // C# smoke test: compiled from posix/cs/csdemo.cs against corlib.
+            // Runs console output, string ops, exceptions and file reading.
+            fs_node_t* dn2 = fs_find_child(apps, "DNA.ELF");
+            if (dn2 && gemini_exe_is_valid(dn2))
+                gemini_exe_load_args(dn2, "CSDEMO.EXE");
+            // C# graphics smoke test: opens a real Gemini window through
+            // GeminiOS.dll internal calls (rects/pixels/text/beep/key-poll).
+            fs_node_t* dn3 = fs_find_child(apps, "DNA.ELF");
+            if (dn3 && gemini_exe_is_valid(dn3))
+                gemini_exe_load_args(dn3, "CSGFX.EXE");
             fs_node_t* rs = fs_find_child(apps, "RUSTTEST.ELF");
             if (rs && gemini_exe_is_valid(rs)) {
                 gemini_exe_load_args(rs, NULL);
@@ -867,6 +877,17 @@ void kernel_main() {
             fs_node_t* qk = fs_find_child(apps, "QJS.ELF");
             if (qk && gemini_exe_is_valid(qk))
                 gemini_exe_load_args(qk, "/APPS/KTTEST.JS");
+            // TypeScript graphics smoke test: compiled posix/ts/tsgfx.ts
+            // (full typecheck host-side) — window/rects/pixels/text/beep.
+            fs_node_t* qt = fs_find_child(apps, "QJS.ELF");
+            if (qt && gemini_exe_is_valid(qt))
+                gemini_exe_load_args(qt, "/APPS/TSGFX.JS");
+            // On-device TypeScript compilation: TSCOMP.JS evals TSSTRIP.JS
+            // (type-stripper), strips TSDEMO.TS, writes /APPDATA/TSDEMO.JS,
+            // runs it — full compile-and-execute inside the OS.
+            fs_node_t* qc = fs_find_child(apps, "QJS.ELF");
+            if (qc && gemini_exe_is_valid(qc))
+                gemini_exe_load_args(qc, "/APPS/TSCOMP.JS");
             // TinyGo/WASI: compiled Go module through wasm3.
             fs_node_t* wm2 = fs_find_child(apps, "WASM.ELF");
             if (wm2 && gemini_exe_is_valid(wm2))
@@ -938,6 +959,10 @@ void kernel_main() {
                 // Kotlin/JVM: KOTLIN.PAK (ktjvm.kt + kotlin-stub RT) on uJ.
                 if (fs_find_child(apps, "KOTLIN.PAK"))
                     gemini_exe_load_args(jv, "/APPS/KOTLIN.PAK");
+                // Java graphics smoke test: gemini.os.Gem native window,
+                // rects/pixels/text/beep/key-poll (compiled from java/JGfx.java).
+                if (fs_find_child(apps, "JGFX.PAK"))
+                    gemini_exe_load_args(jv, "/APPS/JGFX.PAK");
             }
             // dosbox: real-mode 8086 .COM/.EXE programs through the shim —
             // our test .COMs, then real third-party DOS binaries (FreeDOS

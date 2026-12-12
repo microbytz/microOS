@@ -1,1 +1,2 @@
-// qstrdefsport.h — no port-specific qstrs.
+// qstrdefsport.h - port-specific qstrs.
+Q(gemini)

@@ -134,6 +134,17 @@ void apps_restore_snapshot(void) {{
 {injects_src}
 }}
 '''
+    # Skip rewriting when the content is unchanged: apps_snapshot.c is
+    # enormous (100MB+ of arrays) and a needless mtime bump costs a full
+    # gcc reparse of it on every kernel iteration.
+    try:
+        with open(SNAPSHOT_C, 'r') as f:
+            if f.read() == src:
+                print(f'[app-build] {SNAPSHOT_C} unchanged '
+                      f'({len(gexe_files)} app(s))')
+                return
+    except OSError:
+        pass
     with open(SNAPSHOT_C, 'w') as f:
         f.write(src)
     print(f'[app-build] wrote {SNAPSHOT_C} ({len(gexe_files)} app(s))')
@@ -158,6 +169,7 @@ def main():
                path.upper().endswith(('.ELF', '.DLL', '.EXE', '.JS', '.WASM',
                                       '.PAK', '.COM', '.TXT', '.INI', '.VID',
                                       '.HLP', '.DAT', '.GLY', '.Z3', '.Z5',
+                                      '.PY', '.BAS', '.LUA', '.TS',
                                       '.H', '.O', '.A')):
                 gexes.append(path)
             elif os.path.isdir(path):

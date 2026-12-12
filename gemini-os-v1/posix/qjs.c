@@ -9,6 +9,9 @@
 #include <stdlib.h>
 
 #include "quickjs.h"
+#include "gemkit.h"
+
+static char* read_file(const char* path, size_t* out_len);
 
 static JSContext* g_ctx;
 static FILE* g_out;            // print/console/error destination (stdout or -o file)
@@ -38,6 +41,168 @@ static JSValue js_print(JSContext* ctx, JSValueConst this_val,
     }
     fputc('\n', g_out);
     return JS_UNDEFINED;
+}
+
+// ---- gemini native module: windows/drawing/input/speaker via gemkit ----
+// Same syscall surface as BASIC/MPY/C#/Java. Window handles are int32s.
+
+static int js_int(JSContext* ctx, JSValueConst v, int* out) {
+    return JS_ToInt32(ctx, out, v);
+}
+
+static JSValue gem_win_create(JSContext* ctx, JSValueConst this_val,
+                              int argc, JSValueConst* argv) {
+    (void)this_val;
+    if (argc < 5) return JS_UNDEFINED;
+    int x, y, w, h;
+    if (js_int(ctx, argv[0], &x) || js_int(ctx, argv[1], &y) ||
+        js_int(ctx, argv[2], &w) || js_int(ctx, argv[3], &h))
+        return JS_UNDEFINED;
+    const char* title = JS_ToCString(ctx, argv[4]);
+    gk_win_t win = gk_win_create(x, y, w, h, title ? title : "");
+    if (title) JS_FreeCString(ctx, title);
+    return JS_NewInt32(ctx, (int32_t)(intptr_t)win);
+}
+
+static JSValue gem_fill_rect(JSContext* ctx, JSValueConst this_val,
+                             int argc, JSValueConst* argv) {
+    (void)this_val;
+    int v[6];
+    if (argc < 6) return JS_UNDEFINED;
+    for (int i = 0; i < 6; i++)
+        if (js_int(ctx, argv[i], &v[i])) return JS_UNDEFINED;
+    gk_fill_rect((gk_win_t)(intptr_t)v[0], v[1], v[2], v[3], v[4], (uint32_t)v[5]);
+    return JS_UNDEFINED;
+}
+
+static JSValue gem_draw_string(JSContext* ctx, JSValueConst this_val,
+                               int argc, JSValueConst* argv) {
+    (void)this_val;
+    if (argc < 5) return JS_UNDEFINED;
+    int win, x, y, color;
+    if (js_int(ctx, argv[0], &win) || js_int(ctx, argv[1], &x) ||
+        js_int(ctx, argv[2], &y) || js_int(ctx, argv[4], &color))
+        return JS_UNDEFINED;
+    const char* str = JS_ToCString(ctx, argv[3]);
+    if (str) {
+        gk_draw_string((gk_win_t)(intptr_t)win, x, y, str, (uint32_t)color);
+        JS_FreeCString(ctx, str);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue gem_set_pixel(JSContext* ctx, JSValueConst this_val,
+                             int argc, JSValueConst* argv) {
+    (void)this_val;
+    int v[4];
+    if (argc < 4) return JS_UNDEFINED;
+    for (int i = 0; i < 4; i++)
+        if (js_int(ctx, argv[i], &v[i])) return JS_UNDEFINED;
+    gk_set_pixel((gk_win_t)(intptr_t)v[0], v[1], v[2], (uint32_t)v[3]);
+    return JS_UNDEFINED;
+}
+
+static JSValue gem_poll_key(JSContext* ctx, JSValueConst this_val,
+                            int argc, JSValueConst* argv) {
+    (void)this_val;
+    int win = 0;
+    if (argc >= 1) js_int(ctx, argv[0], &win);
+    gk_event_t ev;
+    int32_t key = 0;
+    while (gk_poll_event((gk_win_t)(intptr_t)win, &ev) == 1) {
+        if (ev.type == GK_EVT_KEY && key == 0) key = (int32_t)ev.d0;
+    }
+    return JS_NewInt32(ctx, key);
+}
+
+static JSValue gem_beep(JSContext* ctx, JSValueConst this_val,
+                        int argc, JSValueConst* argv) {
+    (void)this_val;
+    int freq = 0;
+    if (argc >= 1) js_int(ctx, argv[0], &freq);
+    gk_beep((uint32_t)freq);
+    return JS_UNDEFINED;
+}
+
+static JSValue gem_sleep_ms(JSContext* ctx, JSValueConst this_val,
+                            int argc, JSValueConst* argv) {
+    (void)this_val;
+    int ms = 0;
+    if (argc >= 1) js_int(ctx, argv[0], &ms);
+    gk_sleep_ms((uint32_t)ms);
+    // Sleeping is cooperative yielding, not runaway computation; reset the
+    // interrupt budget so interactive loops (key-poll with sleep) can run
+    // indefinitely while true infinite loops still hit the guard.
+    g_interrupt_count = 0;
+    return JS_UNDEFINED;
+}
+
+static JSValue gem_ticks(JSContext* ctx, JSValueConst this_val,
+                         int argc, JSValueConst* argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewInt32(ctx, (int32_t)gk_ticks());
+}
+
+// File access for scripts (readFile returns string or null; writeFile true/false).
+// Sandboxed by the kernel like every posix app: writes only under /APPDATA.
+static JSValue gem_read_file(JSContext* ctx, JSValueConst this_val,
+                             int argc, JSValueConst* argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NULL;
+    const char* path = JS_ToCString(ctx, argv[0]);
+    if (!path) return JS_NULL;
+    size_t len = 0;
+    char* data = read_file(path, &len);
+    JS_FreeCString(ctx, path);
+    if (!data) return JS_NULL;
+    JSValue r = JS_NewStringLen(ctx, data, len);
+    free(data);
+    return r;
+}
+
+static JSValue gem_write_file(JSContext* ctx, JSValueConst this_val,
+                              int argc, JSValueConst* argv) {
+    (void)this_val;
+    if (argc < 2) return JS_FALSE;
+    const char* path = JS_ToCString(ctx, argv[0]);
+    const char* data = JS_ToCString(ctx, argv[1]);
+    int ok = 0;
+    if (path && data) {
+        FILE* f = fopen(path, "wb");
+        if (f) {
+            ok = fwrite(data, 1, strlen(data), f) == strlen(data);
+            fclose(f);
+        }
+    }
+    if (path) JS_FreeCString(ctx, path);
+    if (data) JS_FreeCString(ctx, data);
+    return JS_NewBool(ctx, ok);
+}
+
+static void install_gemini(JSContext* ctx) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue g = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, g, "winCreate",  JS_NewCFunction(ctx, gem_win_create, "winCreate", 5));
+    JS_SetPropertyStr(ctx, g, "fillRect",   JS_NewCFunction(ctx, gem_fill_rect, "fillRect", 6));
+    JS_SetPropertyStr(ctx, g, "drawString", JS_NewCFunction(ctx, gem_draw_string, "drawString", 5));
+    JS_SetPropertyStr(ctx, g, "setPixel",   JS_NewCFunction(ctx, gem_set_pixel, "setPixel", 4));
+    JS_SetPropertyStr(ctx, g, "pollKey",    JS_NewCFunction(ctx, gem_poll_key, "pollKey", 1));
+    JS_SetPropertyStr(ctx, g, "beep",       JS_NewCFunction(ctx, gem_beep, "beep", 1));
+    JS_SetPropertyStr(ctx, g, "sleepMs",    JS_NewCFunction(ctx, gem_sleep_ms, "sleepMs", 1));
+    JS_SetPropertyStr(ctx, g, "ticks",      JS_NewCFunction(ctx, gem_ticks, "ticks", 0));
+    JS_SetPropertyStr(ctx, g, "readFile",   JS_NewCFunction(ctx, gem_read_file, "readFile", 1));
+    JS_SetPropertyStr(ctx, g, "writeFile",  JS_NewCFunction(ctx, gem_write_file, "writeFile", 2));
+    JS_SetPropertyStr(ctx, g, "BLACK",   JS_NewInt32(ctx, 0x000000));
+    JS_SetPropertyStr(ctx, g, "WHITE",   JS_NewInt32(ctx, 0xFFFFFF));
+    JS_SetPropertyStr(ctx, g, "RED",     JS_NewInt32(ctx, 0xFF0000));
+    JS_SetPropertyStr(ctx, g, "GREEN",   JS_NewInt32(ctx, 0x00FF00));
+    JS_SetPropertyStr(ctx, g, "BLUE",    JS_NewInt32(ctx, 0x0000FF));
+    JS_SetPropertyStr(ctx, g, "YELLOW",  JS_NewInt32(ctx, 0xFFFF00));
+    JS_SetPropertyStr(ctx, g, "CYAN",    JS_NewInt32(ctx, 0x00FFFF));
+    JS_SetPropertyStr(ctx, g, "MAGENTA", JS_NewInt32(ctx, 0xFF00FF));
+    JS_SetPropertyStr(ctx, g, "GRAY",    JS_NewInt32(ctx, 0x808080));
+    JS_SetPropertyStr(ctx, global, "gemini", g);
+    JS_FreeValue(ctx, global);
 }
 
 // console.log / console.error share the print path.
@@ -144,6 +309,7 @@ int main(int argc, char** argv) {
     if (!ctx) { printf("qjs: cannot create context\n"); JS_FreeRuntime(rt); return 1; }
     g_ctx = ctx;
     install_globals(ctx);
+    install_gemini(ctx);
 
     int rc = 0;
     if (argc > argi && !strcmp(argv[argi], "-e")) {
@@ -154,6 +320,13 @@ int main(int argc, char** argv) {
         }
         rc = eval_code(ctx, code, "<cmdline>", 0);
     } else if (argc > argi) {
+        // expose args after the script path as the scriptArgs array
+        JSValue global = JS_GetGlobalObject(ctx);
+        JSValue arr = JS_NewArray(ctx);
+        for (int a = argi + 1; a < argc; a++)
+            JS_SetPropertyUint32(ctx, arr, (uint32_t)(a - argi - 1), JS_NewString(ctx, argv[a]));
+        JS_SetPropertyStr(ctx, global, "scriptArgs", arr);
+        JS_FreeValue(ctx, global);
         size_t len = 0;
         char* src = read_file(argv[argi], &len);
         if (!src) {

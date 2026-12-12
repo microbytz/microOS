@@ -9,6 +9,47 @@ taskkill /IM qemu-system-x86_64.exe /F >nul 2>&1
 set PATH=%PATH%;C:\mingw64\bin
 set CFLAGS=-m32 -ffreestanding -mgeneral-regs-only -mno-80387 -DNETWORK_ENABLED
 
+REM Build POSIX/runtime apps (.ELF) — vendored runtimes (lua/qjs/wasm3/dna/
+REM uJ/sqlite/micropython) plus the posix/*.c apps. Must run before
+REM build_apps.py, which injects the resulting posix/*.ELF files into /APPS.
+if exist tools\build_posix.py (
+    python tools\build_posix.py
+    if !errorlevel! neq 0 (
+        echo Error building posix apps
+        exit /b !errorlevel!
+    )
+)
+
+REM Compile C# programs (posix/cs/*.cs) against DNA corlib - outputs land in
+REM posix/*.EXE and are injected into /APPS alongside the other prebuilts.
+if exist tools\build_cs.py (
+    python tools\build_cs.py
+    if !errorlevel! neq 0 (
+        echo Error building C# programs
+        exit /b !errorlevel!
+    )
+)
+
+REM Compile Java programs (java/) into uJ packs - JAVA.PAK/JGFX.PAK land in
+REM posix/ and are injected into /APPS alongside the other prebuilts.
+if exist toolsuild_java.py (
+    python toolsuild_java.py
+    if !errorlevel! neq 0 (
+        echo Error building Java programs
+        exit /b !errorlevel!
+    )
+)
+
+REM Compile TypeScript programs (posix/ts/*.ts) - typed against gemini.d.ts,
+REM outputs land in posix/*.JS and run under QJS.ELF.
+if exist toolsuild_ts.py (
+    python toolsuild_ts.py
+    if !errorlevel! neq 0 (
+        echo Error building TypeScript programs
+        exit /b !errorlevel!
+    )
+)
+
 REM Build third-party apps (.GEXE) and generate fs_snapshot.c for /APPS
 if exist tools\build_apps.py (
     python tools\build_apps.py
@@ -80,12 +121,12 @@ gcc %CFLAGS% -c gemini_exe.c -o gemini_exe.o || goto :compile_error
 gcc %CFLAGS% -c elf.c -o elf.o || goto :compile_error
 gcc %CFLAGS% -c appget.c -o appget.o || goto :compile_error
 if exist fs_snapshot.c (
-    gcc %CFLAGS% -c fs_snapshot.c -o fs_snapshot.o
+    python tools\compile_if_stale.py fs_snapshot.o fs_snapshot.c
 ) else (
     gcc %CFLAGS% -c fs_snapshot_stub.c -o fs_snapshot.o
 )
 if exist apps_snapshot.c (
-    gcc %CFLAGS% -c apps_snapshot.c -o apps_snapshot.o
+    python tools\compile_if_stale.py apps_snapshot.o apps_snapshot.c
 ) else (
     gcc %CFLAGS% -c apps_snapshot_stub.c -o apps_snapshot.o
 )

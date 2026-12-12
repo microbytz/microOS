@@ -131,6 +131,12 @@ static void process_release_resources(process_t* proc) {
     }
 
     // Close any windows the process owned before its memory goes away.
+    if (proc->pid && proc->is_user) {
+        // Never leak a playing tone past process death.
+        extern void speaker_stop(void);
+        speaker_stop();
+    }
+
     if (proc->pid) {
         extern void gui_close_process_windows(uint32_t pid);
         extern void gui_process_exited(void* win);

@@ -38,3 +38,4 @@ typedef long      mp_off_t;
 #define MICROPY_HW_MCU_NAME   "i386-gemini"
 
 #define MP_STATE_PORT MP_STATE_VM
+

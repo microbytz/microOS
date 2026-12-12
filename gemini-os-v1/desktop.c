@@ -3399,8 +3399,77 @@ static void node_full_path(fs_node_t* node, char* out, int outsz) {
     out[o] = 0;
 }
 
+static void launch_script_runtime(fs_node_t* file, const char* runtime_name) {
+    fs_node_t* apps = fs_find_child(fs_get_root(), "APPS");
+    fs_node_t* runtime = apps ? fs_find_child(apps, runtime_name) : 0;
+    if (!runtime || !gemini_exe_is_valid(runtime)) {
+        launch_text_editor(file);
+        return;
+    }
+
+    char path[160];
+    node_full_path(file, path, sizeof(path));
+    int r = gemini_exe_load_args(runtime, path);
+    if (r < 0) {
+        launch_confirm_dialog("Failed to launch script runtime");
+        return;
+    }
+
+    extern process_t* process_find_by_pid(uint32_t);
+    process_t* proc = process_find_by_pid((uint32_t)r);
+    if (proc) {
+        window_t* cw = launch_console_window(file->name);
+        if (cw) {
+            proc->console_win = cw;
+            console_window_write(cw, "Running ", 8);
+            console_window_write(cw, file->name, util_strlen(file->name));
+            console_window_write(cw, "\n\n", 2);
+        }
+    }
+}
+
+// A PE32 file is a .NET assembly when data directory entry 14 (COM
+// descriptor) in the optional header has a non-zero RVA — native PEs
+// (winebox/dosbox payloads) always have it zeroed.
+static int pe_is_dotnet(fs_node_t* file) {
+    if (!file || !file->data || file->size < 0x40) return 0;
+    const uint8_t* d = (const uint8_t*)file->data;
+    if (d[0] != 'M' || d[1] != 'Z') return 0;
+    uint32_t pe = d[0x3C] | (d[0x3D] << 8) | ((uint32_t)d[0x3E] << 16) | ((uint32_t)d[0x3F] << 24);
+    if (pe + 0x18 + 0xE0 > file->size) return 0;
+    if (d[pe] != 'P' || d[pe+1] != 'E' || d[pe+2] != 0 || d[pe+3] != 0) return 0;
+    // COFF header is 20 bytes; optional header follows. Data directories
+    // start at +96 within a PE32 optional header; entry 14 at +96+14*8.
+    uint32_t dd14 = pe + 4 + 20 + 96 + 14 * 8;
+    if (dd14 + 4 > file->size) return 0;
+    uint32_t rva = d[dd14] | (d[dd14+1] << 8) | ((uint32_t)d[dd14+2] << 16) | ((uint32_t)d[dd14+3] << 24);
+    return rva != 0;
+}
+
 static void launch_associated_app(fs_node_t* file) {
     if (!file) return;
+    if (str_ends_with(file->name, ".PY")) {
+        launch_script_runtime(file, "MPY.ELF");
+        return;
+    }
+    if (str_ends_with(file->name, ".LUA")) {
+        launch_script_runtime(file, "LUA.ELF");
+        return;
+    }
+    if (str_ends_with(file->name, ".JS")) {
+        launch_script_runtime(file, "QJS.ELF");
+        return;
+    }
+    if (str_ends_with(file->name, ".BAS")) {
+        launch_script_runtime(file, "BASIC.ELF");
+        return;
+    }
+    // Managed .NET assemblies are PE files too — detect them before the
+    // generic executable path and run them under the DNA CIL interpreter.
+    if (pe_is_dotnet(file)) {
+        launch_script_runtime(file, "DNA.ELF");
+        return;
+    }
     int file_type = fs_get_file_type(file);
     if (file_type == FILE_TYPE_BMP) {
         launch_bmp_viewer(file);

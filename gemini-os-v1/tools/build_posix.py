@@ -9,7 +9,7 @@ Pipeline per app:
 
 The kernel's elf.c loader maps the PT_LOAD segment(s) and runs them ring-3.
 """
-import glob, os, struct, subprocess, sys
+import glob, io, os, re, struct, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 POSIX_DIR = os.path.join(ROOT, 'posix')
@@ -39,38 +39,97 @@ def run(cmd, env=None):
         sys.exit('command failed')
 
 
+SCRIPT_MT = os.path.getmtime(os.path.abspath(__file__))
+
+
+def stale(out, inputs):
+    """True if out is missing or older than any input (or this script — flag
+    and recipe changes must rebuild everything downstream)."""
+    try:
+        ot = os.path.getmtime(out)
+    except OSError:
+        return True
+    if ot < SCRIPT_MT:
+        return True
+    for i in inputs:
+        try:
+            if os.path.getmtime(i) > ot:
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def archive(out, objs):
+    """ar rcs only when some member object is newer than the archive �
+    an unconditional re-archive would cascade a relink of every app that
+    links it (the archive mtime is a build_app input)."""
+    if not objs or stale(out, objs):
+        run(['ar', 'rcs', out] + objs)
+
+
+
 def build_app(src, extra_cflags=None, extra_objs=None):
     name = os.path.splitext(os.path.basename(src))[0]
     objs = []
     crt0_o = os.path.join(BUILD, 'crt0.o')
-    run(['nasm', '-f', 'win32', os.path.join(LIBC, 'crt0.asm'), '-o', crt0_o])
+    if stale(crt0_o, [os.path.join(LIBC, 'crt0.asm')]):
+        run(['nasm', '-f', 'win32', os.path.join(LIBC, 'crt0.asm'), '-o', crt0_o])
     setjmp_o = os.path.join(BUILD, 'setjmp.o')
-    run(['nasm', '-f', 'win32', os.path.join(LIBC, 'setjmp.asm'), '-o', setjmp_o])
+    if stale(setjmp_o, [os.path.join(LIBC, 'setjmp.asm')]):
+        run(['nasm', '-f', 'win32', os.path.join(LIBC, 'setjmp.asm'), '-o', setjmp_o])
     libc_o = os.path.join(BUILD, 'libc.o')
-    run(['gcc'] + CFLAGS + ['-c', os.path.join(LIBC, 'libc.c'), '-o', libc_o])
+    if stale(libc_o, [os.path.join(LIBC, 'libc.c')]):
+        run(['gcc'] + CFLAGS + ['-c', os.path.join(LIBC, 'libc.c'), '-o', libc_o])
     objs = [crt0_o, libc_o, setjmp_o]
     app_o = os.path.join(BUILD, name + '.o')
     is_cpp = src.endswith('.cpp')
     cc = 'g++' if is_cpp else 'gcc'
     flags = (CXXFLAGS if is_cpp else CFLAGS) + (extra_cflags or [])
+    # Skip straight to the existing ELF when nothing it depends on changed.
+    # This script itself is an input so flag/layout edits rebuild everything.
+    elf = os.path.join(POSIX_DIR, name.upper() + '.ELF')
+    inputs = [src, LDSCRIPT, os.path.join(LIBC, 'libc.c'),
+              os.path.join(LIBC, 'crt0.asm'), os.path.join(LIBC, 'setjmp.asm')
+              ] + list(extra_objs or [])
+    # Local #include "x.h" headers resolve relative to the source file's
+    # directory; treat the ones that exist as inputs so header edits (e.g.
+    # posix/gemkit.h) rebuild dependent apps.
+    try:
+        src_text = io.open(src, encoding='utf-8', errors='replace').read()
+        for m in re.finditer(r'#include "([^"]+)"', src_text):
+            hdr = os.path.join(os.path.dirname(os.path.abspath(src)), m.group(1))
+            if os.path.isfile(hdr):
+                inputs.append(hdr)
+    except OSError:
+        pass
+    if is_cpp:
+        inputs += [CPP_SUPPORT, EH_CPP, EH_ASM, EH_BEGIN, EH_END]
+    if not stale(elf, inputs):
+        return elf
     run([cc] + flags + ['-c', src, '-o', app_o])
     objs.append(app_o)
     if is_cpp:
         # ehbegin brackets .eh_frame from the front, ehend from the back
         ehb_o = os.path.join(BUILD, 'ehbegin.o')
-        run(['nasm', '-f', 'win32', EH_BEGIN, '-o', ehb_o])
+        if stale(ehb_o, [EH_BEGIN]):
+            run(['nasm', '-f', 'win32', EH_BEGIN, '-o', ehb_o])
         objs.insert(0, ehb_o)
         cpp_o = os.path.join(BUILD, 'cpp_support.o')
-        run(['g++'] + CXXFLAGS + ['-c', CPP_SUPPORT, '-o', cpp_o])
+        if stale(cpp_o, [CPP_SUPPORT]):
+            run(['g++'] + CXXFLAGS + ['-c', CPP_SUPPORT, '-o', cpp_o])
         objs.append(cpp_o)
         eh_o = os.path.join(BUILD, 'eh.o')
-        run(['g++'] + CXXFLAGS + ['-c', EH_CPP, '-o', eh_o])
+        if stale(eh_o, [EH_CPP]):
+            run(['g++'] + CXXFLAGS + ['-c', EH_CPP, '-o', eh_o])
         objs.append(eh_o)
         ehs_o = os.path.join(BUILD, 'eh_support.o')
-        run(['nasm', '-f', 'win32', EH_ASM, '-o', ehs_o])
+        if stale(ehs_o, [EH_ASM]):
+            run(['nasm', '-f', 'win32', EH_ASM, '-o', ehs_o])
         objs.append(ehs_o)
         ehe_o = os.path.join(BUILD, 'ehend.o')
-        run(['nasm', '-f', 'win32', EH_END, '-o', ehe_o])
+        if stale(ehe_o, [EH_END]):
+            run(['nasm', '-f', 'win32', EH_END, '-o', ehe_o])
     objs += (extra_objs or [])
     # ehend.o must be last: its .eh_frame input marks eh_frame_end, and
     # archives' FDEs land wherever their inputs do in link order.
@@ -230,6 +289,19 @@ def build_go_app(src):
     return elf
 
 
+def build_mpy():
+    """Build the Gemini MicroPython port from vendored sources.
+
+    Unlike the rest of posix/, MPY is a multi-object runtime with generated
+    qstr/module headers, so its port owns a Makefile under vendor/micropython.
+    The link step reuses posix_build/crt0.o, libc.o, and setjmp.o, which the
+    normal app loop above has already produced.
+    """
+    port = os.path.join(ROOT, 'vendor', 'micropython-1.24.1', 'ports', 'gemini')
+    if os.path.isdir(port):
+        run(['make', '-C', port, '-j2'])
+
+
 def main():
     os.makedirs(BUILD, exist_ok=True)
     # Vendored Taskwarrior libshared — all 25 .cpp -> static archive, so any
@@ -247,7 +319,7 @@ def main():
                os.path.getmtime(src) > os.path.getmtime(lo):
                 run(['g++'] + ls_flags + ['-c', src, '-o', lo])
             ls_objs.append(lo)
-        run(['ar', 'rcs', os.path.join(BUILD, 'libshared.a')] + ls_objs)
+        archive(os.path.join(BUILD, 'libshared.a'), ls_objs)
 
     # Taskwarrior v2.6.2 — all of src/ + commands/ + columns/ into an archive.
     # include order matters: taskwarrior dirs must precede libshared so its
@@ -276,7 +348,7 @@ def main():
                    os.path.getmtime(src) > os.path.getmtime(lo):
                     run(['g++'] + task_flags + ['-c', src, '-o', lo])
                 t_objs.append(lo)
-        run(['ar', 'rcs', os.path.join(BUILD, 'task.a')] + t_objs)
+        archive(os.path.join(BUILD, 'task.a'), t_objs)
 
     # Vendored Lua 5.4.8 — all of src/ except the standalone interpreter
     # (lua.c) and compiler (luac.c) into a static archive; posix/lua.c is
@@ -295,7 +367,7 @@ def main():
                os.path.getmtime(src) > os.path.getmtime(lo):
                 run(['gcc'] + lua_flags + ['-c', src, '-o', lo])
             lua_objs.append(lo)
-        run(['ar', 'rcs', os.path.join(BUILD, 'lua.a')] + lua_objs)
+        archive(os.path.join(BUILD, 'lua.a'), lua_objs)
 
     # Vendored QuickJS 2024-01-13 — the five core sources into qjs.a;
     # posix/qjs.c is our own driver. -DEMSCRIPTEN selects the no-threads,
@@ -314,7 +386,7 @@ def main():
                os.path.getmtime(src) > os.path.getmtime(lo):
                 run(['gcc'] + qjs_flags + ['-c', src, '-o', lo])
             qjs_objs.append(lo)
-        run(['ar', 'rcs', os.path.join(BUILD, 'qjs.a')] + qjs_objs)
+        archive(os.path.join(BUILD, 'qjs.a'), qjs_objs)
 
     # Vendored SQLite 3.49.2 amalgamation — one big TU into sqlite3.o; the
     # posix/sql.c driver links it directly. SQLITE_OS_OTHER selects our own
@@ -350,7 +422,7 @@ def main():
                os.path.getmtime(src) > os.path.getmtime(lo):
                 run(['gcc'] + wasm3_flags + ['-c', src, '-o', lo])
             wasm3_objs.append(lo)
-        run(['ar', 'rcs', os.path.join(BUILD, 'wasm3.a')] + wasm3_objs)
+        archive(os.path.join(BUILD, 'wasm3.a'), wasm3_objs)
 
     # Vendored DotNetAnywhere — .NET CIL interpreter into dna.a.
     # -DGEMINI_OS selects the freestanding branch in Compat.h (no
@@ -361,7 +433,7 @@ def main():
     dna_objs = []
     if os.path.isdir(dna_src):
         dna_flags = CFLAGS + ['-U_WIN32', '-UWIN32', '-U__WIN32', '-U__WIN32__',
-                              '-DGEMINI_OS', '-I', dna_src]
+                              '-DGEMINI_OS', '-I', dna_src, '-I', POSIX_DIR]
         for src in sorted(glob.glob(os.path.join(dna_src, '*.c'))) + [
                 os.path.join(POSIX_DIR, 'dna', 'dna_compat.c')]:
             if os.path.basename(src) == 'dna.c':
@@ -372,7 +444,7 @@ def main():
                os.path.getmtime(src) > os.path.getmtime(lo):
                 run(['gcc'] + dna_flags + ['-c', src, '-o', lo])
             dna_objs.append(lo)
-        run(['ar', 'rcs', os.path.join(BUILD, 'dna.a')] + dna_objs)
+        archive(os.path.join(BUILD, 'dna.a'), dna_objs)
 
     # Vendored uJ — Dmitry Grinberg's embedded JVM (full Java bytecode:
     # exceptions, inheritance, interfaces, monitors, GC, green threads).
@@ -402,7 +474,7 @@ def main():
                os.path.getmtime(src) > os.path.getmtime(lo):
                 run(['gcc'] + uj_flags + ['-c', src, '-o', lo])
             uj_objs.append(lo)
-        run(['ar', 'rcs', os.path.join(BUILD, 'uj.a')] + uj_objs)
+        archive(os.path.join(BUILD, 'uj.a'), uj_objs)
 
     # Vendored 8086tiny — real-mode 8086 CPU core for dosbox (GEMINI_DOS
     # selects library mode: dos86_setup/dos86_exec + our int hooks).
@@ -522,6 +594,10 @@ def main():
     if os.path.isdir(go_dir):
         for src in sorted(glob.glob(os.path.join(go_dir, '*.go'))):
             build_go_app(src)
+
+    # MicroPython is also a vendored multi-object runtime; build it after the
+    # regular apps so its Makefile can link against the support objects above.
+    build_mpy()
 
 
 if __name__ == '__main__':

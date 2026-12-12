@@ -11,6 +11,7 @@
 #include <stdarg.h>
 #include "common.h"
 #include "uj.h"
+#include "gemkit.h"
 
 // ---------------- platform hooks ----------------
 
@@ -66,6 +67,117 @@ static const UjNativeClass nativeCls_UC = {
 		{ "clkGet",    "()I", natUc_clkGet,    JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
 		{ "clkSpeed",  "()I", natUc_clkSpeed,  JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
 		{ "instrsGet", "()I", natUc_instrsGet, JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
+	}
+};
+
+// ---------------- gemini.os.GemNative native class ----------------
+// Primitives backing the pure-Java gemini.os.Gem wrapper (windows, drawing,
+// input, speaker) — the same gemkit.h syscall surface as BASIC/MPY/C#.
+// Args pop off the uJ stack in reverse order (last arg first).
+
+static UInt8 natGem_winCreateB(struct UjThread* t, _UNUSED_ struct UjClass* cls){
+	UInt32 arr = ujThreadPop(t);
+	UInt32 h   = ujThreadPop(t);
+	UInt32 w   = ujThreadPop(t);
+	UInt32 y   = ujThreadPop(t);
+	UInt32 x   = ujThreadPop(t);
+	char title[64];
+	UInt32 len = ujArrayLen(arr);
+	UInt8* raw = (UInt8*)ujArrayRawAccessStart(arr);
+	UInt32 i;
+	if(len >= sizeof(title)) len = sizeof(title) - 1;
+	for(i = 0; i < len; i++){
+		char c = raw ? (char)raw[i] : 0;
+		title[i] = c ? c : '?';
+	}
+	title[i] = 0;
+	if(raw) ujArrayRawAccessFinish(arr);
+	return ujThreadPush(t, (UInt32)(uintptr_t)gk_win_create((int)x, (int)y, (int)w, (int)h, title), false)
+		? UJ_ERR_NONE : UJ_ERR_STACK_SPACE;
+}
+
+static UInt8 natGem_fillRect(struct UjThread* t, _UNUSED_ struct UjClass* cls){
+	UInt32 color = ujThreadPop(t);
+	UInt32 h   = ujThreadPop(t);
+	UInt32 w   = ujThreadPop(t);
+	UInt32 y   = ujThreadPop(t);
+	UInt32 x   = ujThreadPop(t);
+	UInt32 win = ujThreadPop(t);
+	gk_fill_rect((gk_win_t)(uintptr_t)win, (int)x, (int)y, (int)w, (int)h, color);
+	return UJ_ERR_NONE;
+}
+
+static UInt8 natGem_drawStringB(struct UjThread* t, _UNUSED_ struct UjClass* cls){
+	UInt32 color = ujThreadPop(t);
+	UInt32 arr   = ujThreadPop(t);
+	UInt32 y     = ujThreadPop(t);
+	UInt32 x     = ujThreadPop(t);
+	UInt32 win   = ujThreadPop(t);
+	char text[256];
+	UInt32 len = ujArrayLen(arr);
+	UInt8* raw = (UInt8*)ujArrayRawAccessStart(arr);
+	UInt32 i;
+	if(len >= sizeof(text)) len = sizeof(text) - 1;
+	for(i = 0; i < len; i++){
+		char c = raw ? (char)raw[i] : 0;
+		text[i] = c ? c : '?';
+	}
+	text[i] = 0;
+	if(raw) ujArrayRawAccessFinish(arr);
+	gk_draw_string((gk_win_t)(uintptr_t)win, (int)x, (int)y, text, color);
+	return UJ_ERR_NONE;
+}
+
+static UInt8 natGem_setPixel(struct UjThread* t, _UNUSED_ struct UjClass* cls){
+	UInt32 color = ujThreadPop(t);
+	UInt32 y     = ujThreadPop(t);
+	UInt32 x     = ujThreadPop(t);
+	UInt32 win   = ujThreadPop(t);
+	gk_set_pixel((gk_win_t)(uintptr_t)win, (int)x, (int)y, color);
+	return UJ_ERR_NONE;
+}
+
+// First pending key char (draining non-key events), 0 when none. Non-blocking.
+static UInt8 natGem_pollKey(struct UjThread* t, _UNUSED_ struct UjClass* cls){
+	UInt32 win = ujThreadPop(t);
+	gk_event_t ev;
+	UInt32 key = 0;
+	while(gk_poll_event((gk_win_t)(uintptr_t)win, &ev) == 1){
+		if(ev.type == GK_EVT_KEY && key == 0) key = ev.d0;
+	}
+	return ujThreadPush(t, key, false) ? UJ_ERR_NONE : UJ_ERR_STACK_SPACE;
+}
+
+static UInt8 natGem_beep(struct UjThread* t, _UNUSED_ struct UjClass* cls){
+	gk_beep(ujThreadPop(t));
+	return UJ_ERR_NONE;
+}
+
+static UInt8 natGem_sleepMs(struct UjThread* t, _UNUSED_ struct UjClass* cls){
+	gk_sleep_ms(ujThreadPop(t));
+	return UJ_ERR_NONE;
+}
+
+static UInt8 natGem_ticks(struct UjThread* t, _UNUSED_ struct UjClass* cls){
+	return ujThreadPush(t, gk_ticks(), false) ? UJ_ERR_NONE : UJ_ERR_STACK_SPACE;
+}
+
+static const UjNativeClass nativeCls_GemNative = {
+	"gemini/os/GemNative",
+	0,
+	0,
+	NULL,
+	NULL,
+	8,
+	{
+		{ "winCreateB",  "(IIII[B)I", natGem_winCreateB,  JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
+		{ "fillRect",    "(IIIIII)V", natGem_fillRect,    JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
+		{ "drawStringB", "(III[BI)V", natGem_drawStringB, JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
+		{ "setPixel",    "(IIII)V",   natGem_setPixel,    JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
+		{ "pollKey",     "(I)I",      natGem_pollKey,     JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
+		{ "beep",        "(I)V",      natGem_beep,        JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
+		{ "sleepMs",     "(I)V",      natGem_sleepMs,     JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
+		{ "ticks",       "()I",       natGem_ticks,       JAVA_ACC_PUBLIC | JAVA_ACC_NATIVE | JAVA_ACC_STATIC },
 	}
 };
 
@@ -131,6 +243,9 @@ int main(int argc, char** argv){
 
 	ret = ujRegisterNativeClass(&nativeCls_UC, NULL, NULL);
 	if(ret != UJ_ERR_NONE){ printf("JAVA: UC register fail %d\n", ret); return 1; }
+
+	ret = ujRegisterNativeClass(&nativeCls_GemNative, NULL, NULL);
+	if(ret != UJ_ERR_NONE){ printf("JAVA: GemNative register fail %d\n", ret); return 1; }
 
 	struct UjClass* mainCls = NULL;
 	if(load_pak(pak, &mainCls) || !mainCls){ printf("JAVA: load fail\n"); return 1; }

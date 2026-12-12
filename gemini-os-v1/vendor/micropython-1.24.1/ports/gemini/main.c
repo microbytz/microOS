@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -18,7 +19,9 @@
 #include "shared/runtime/pyexec.h"
 
 static char *stack_top;
-static char heap[MICROPY_HEAP_SIZE];
+// Heap is malloc'ed at runtime: a static array this size would be
+// loaded as part of the ELF image for no benefit.
+static char *heap;
 
 // Execute a string of Python source, printing any uncaught exception.
 static void do_str(const char *src) {
@@ -39,10 +42,16 @@ int main(int argc, char **argv) {
     int stack_dummy;
     stack_top = (char *)&stack_dummy;
 
-    gc_init(heap, heap + sizeof(heap));
+    heap = malloc(MICROPY_HEAP_SIZE);
+    if (!heap) {
+        mp_hal_stdout_tx_strn("MPY: no heap\n", 13);
+        return 1;
+    }
+    gc_init(heap, heap + MICROPY_HEAP_SIZE);
     mp_init();
 
     int rc = 0;
+    int exit_code = 0;
     if (argc >= 3 && !strcmp(argv[1], "-e")) {
         // mpy -e "code..." — remaining args joined by spaces.
         static char code[2048];
@@ -55,15 +64,18 @@ int main(int argc, char **argv) {
         code[pos] = 0;
         do_str(code);
     } else if (argc >= 2) {
-        // mpy file.py — execute a script.
+        // mpy file.py — execute a script. pyexec_file returns 1 on success,
+        // 0 after an uncaught exception, or PYEXEC_FORCED_EXIT for SystemExit.
         rc = pyexec_file_if_exists(argv[1]);
+        exit_code = (rc == 1 || rc == PYEXEC_FORCED_EXIT) ? 0 : 1;
     } else {
-        mp_hal_stdout_tx_strn("MicroPython on Gemini OS — Ctrl-D or exit() to quit\n", 51);
-        rc = pyexec_friendly_repl();
+        static const char banner[] = "MicroPython on Gemini OS — Ctrl-D or exit() to quit\n";
+        mp_hal_stdout_tx_strn(banner, strlen(banner));
+        pyexec_friendly_repl();
     }
 
     mp_deinit();
-    return rc == 0 ? 0 : 1;
+    return exit_code;
 }
 
 void gc_collect(void) {
@@ -76,15 +88,23 @@ void gc_collect(void) {
 // Import: resolve modules/files through the real filesystem.
 mp_lexer_t *mp_lexer_new_from_file(qstr filename) {
     const char *fn = qstr_str(filename);
+    struct stat st;
+    if (stat(fn, &st) != 0) {
+        mp_raise_OSError(MP_ENOENT);
+    }
     FILE *f = fopen(fn, "r");
     if (!f) {
         mp_raise_OSError(MP_ENOENT);
     }
-    static char buf[16384];
-    unsigned n = fread(buf, 1, sizeof(buf) - 1, f);
+    // Keep each file's backing store separate and let mp_reader_mem close
+    // free it. A static buffer is both a 16 KiB script limit and incorrect
+    // for nested imports, where an inner module would overwrite the outer one.
+    size_t size = (size_t)st.st_size;
+    char *buf = m_new(char, size + 1);
+    size_t n = fread(buf, 1, size, f);
     fclose(f);
     buf[n] = 0;
-    return mp_lexer_new_from_str_len(filename, buf, n, 0);
+    return mp_lexer_new_from_str_len(filename, buf, n, size + 1);
 }
 
 // ---- file object (fd-backed, stream protocol) ----
