@@ -30,3 +30,7 @@
 qemu_err.txt
 serial.log
 *.ppm
+/gemini-os.iso
+/apps_snapshot.asm
+/apps_snapshot_blob.o
+/python_build/

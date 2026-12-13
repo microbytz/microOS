@@ -892,7 +892,12 @@ void kernel_main() {
             // script covering core types, exceptions, classes, math.
             fs_node_t* cpy = fs_find_child(apps, "PYTHON.ELF");
             if (cpy && gemini_exe_is_valid(cpy))
-                gemini_exe_load_args(cpy, "");
+                gemini_exe_load_args(cpy, "-t");
+            // cpython script-mode + frozen stdlib test: PYSCRIPT.PY exercises
+            // json/re/collections/enum and the /APPDATA write path.
+            fs_node_t* cpy2 = fs_find_child(apps, "PYTHON.ELF");
+            if (cpy2 && gemini_exe_is_valid(cpy2))
+                gemini_exe_load_args(cpy2, "/APPS/PYSCRIPT.PY");
             // TinyGo/WASI: compiled Go module through wasm3.
             fs_node_t* wm2 = fs_find_child(apps, "WASM.ELF");
             if (wm2 && gemini_exe_is_valid(wm2))

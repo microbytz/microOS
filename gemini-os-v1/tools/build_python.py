@@ -7,6 +7,11 @@ Errors are reported in bulk so the porting grind iterates fast.
 import os, sys, glob, subprocess, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# regenerate frozen module blobs from the vendored Lib with the host python
+_frz = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'freeze_stdlib.py')
+subprocess.run([sys.executable, _frz], check=True)
+
 CPY = os.path.join(ROOT, 'vendor', 'cpython-3.11.9')
 BUILD = os.path.join(ROOT, 'python_build')
 PORT = os.path.join(ROOT, 'python_port')

@@ -29,7 +29,7 @@ int main(int argc, char** argv) {
     if (PyStatus_Exception(status)) goto fail;
     PyConfig_Clear(&config);
 
-    if (argc > 1) {
+    if (argc > 1 && strcmp(argv[1], "-t") != 0) {
         /* run script file */
         FILE* f = fopen(argv[1], "rb");
         if (!f) {
@@ -43,10 +43,29 @@ int main(int argc, char** argv) {
         return Py_FinalizeEx() < 0 ? 120 : (rc != 0);
     }
 
-    /* no args: boot self-test — granular steps so a failure isolates exactly */
+    if (argc <= 1) {
+        /* interactive REPL on the console */
+        printf("Python 3.11.9 (gemini os native port)\n");
+        fflush(stdout);
+        int rc = PyRun_InteractiveLoop(stdin, "<stdin>");
+        Py_FinalizeEx();
+        return rc;
+    }
+
+    /* -t: boot self-test — granular steps so a failure isolates exactly */
 #define PYT(code, tag) do { \
         int r_ = PyRun_SimpleString(code); \
         printf("PYTHON: step %s rc=%d\n", tag, r_); fflush(stdout); \
+        if (r_ != 0) { \
+            PyObject* exc = PyErr_GetRaisedException(); \
+            if (exc) { \
+                PyObject* es = PyObject_Str(exc); \
+                printf("PYTHON: %s exc: %.120s\n", tag, \
+                    es ? PyUnicode_AsUTF8(es) : "?"); \
+                fflush(stdout); \
+                Py_DECREF(exc); \
+            } \
+        } \
     } while (0)
 
     printf("PYTHON: cpython boot test\n");
@@ -67,9 +86,17 @@ int main(int argc, char** argv) {
     }
     PYT("print('PYTHON: print ok', flush=True)", "print");
     PYT("import _io\n"
-        "f = _io.FileIO(1, 'w')\n"
-        "f.write(b'PYTHON: raw fd1 write ok\\n')\n"
-        "f.close()", "rawfd");
+        "f = _io.FileIO(1, 'w', closefd=False)\n"
+        "f.write(b'PYTHON: raw fd1 write ok\\n')", "rawfd");
+    PYT("import gemini\n"
+        "print('PYTHON: gemini module ok', gemini.ticks() >= 0, flush=True)", "gemmod");
+    PYT("w = gemini.win_create(300, 220, 260, 130, 'cpython')\n"
+        "print('PYTHON: win handle', w, flush=True)\n"
+        "gemini.fill_rect(w, 0, 0, 260, 130, gemini.BLUE)\n"
+        "gemini.draw_string(w, 20, 30, 'cpython window!', gemini.WHITE)\n"
+        "gemini.set_pixel(w, 10, 10, gemini.RED)\n"
+        "gemini.beep(880)\n"
+        "print('PYTHON: gemini gfx ok', flush=True)", "gemgfx");
     PYT("x = sum(i*i for i in range(10))\nprint('PYTHON: genexp ok', x, flush=True)", "genexp");
     PYT("try:\n"
         "    raise ValueError('boom')\n"
