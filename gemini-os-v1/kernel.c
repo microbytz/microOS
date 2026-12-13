@@ -888,6 +888,11 @@ void kernel_main() {
             fs_node_t* qc = fs_find_child(apps, "QJS.ELF");
             if (qc && gemini_exe_is_valid(qc))
                 gemini_exe_load_args(qc, "/APPS/TSCOMP.JS");
+            // Real CPython 3.11 boot test: native port, runs self-test
+            // script covering core types, exceptions, classes, math.
+            fs_node_t* cpy = fs_find_child(apps, "PYTHON.ELF");
+            if (cpy && gemini_exe_is_valid(cpy))
+                gemini_exe_load_args(cpy, "");
             // TinyGo/WASI: compiled Go module through wasm3.
             fs_node_t* wm2 = fs_find_child(apps, "WASM.ELF");
             if (wm2 && gemini_exe_is_valid(wm2))

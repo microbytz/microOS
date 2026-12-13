@@ -12,4 +12,9 @@ typedef int gid_t;
 typedef uint32_t blkcnt_t;
 typedef uint32_t blksize_t;
 typedef long suseconds_t;
+typedef int clockid_t;
+#ifndef CLOCK_REALTIME
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+#endif
 #endif

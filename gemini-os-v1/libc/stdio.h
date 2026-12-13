@@ -49,7 +49,10 @@ FILE* tmpfile(void);
 #define L_tmpnam 32
 char* tmpnam(char* s);
 int   fprintf(FILE* f, const char* fmt, ...);
+void  setbuf(FILE* f, char* buf);
+int   vfprintf(FILE* f, const char* fmt, void* ap);
 int   fflush(FILE* f);
+#define rewind(f) ((void)fseek(f, 0, SEEK_SET))
 int   ftell(FILE* f);
 int   fileno(FILE* f);
 int   fsync(int fd);

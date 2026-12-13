@@ -273,10 +273,16 @@ struct dirent* readdir(DIR* d) {
 #include "sys/stat.h"
 #include "glob.h"
 #include "pwd.h"
+static void stat_zero_ext(struct stat* st) {
+    st->st_dev = 0; st->st_nlink = 1; st->st_uid = 0; st->st_gid = 0;
+    st->st_atime = 0; st->st_rdev = 0; st->st_blksize = 0; st->st_blocks = 0;
+}
 int stat(const char* path, struct stat* st) {
+    stat_zero_ext(st);
     return chk((int)__syscall3(SYS_STAT, (uint32_t)path, (uint32_t)st, 0));
 }
 int fstat(int fd, struct stat* st) {
+    stat_zero_ext(st);
     return chk((int)__syscall3(SYS_FSTAT, (uint32_t)fd, (uint32_t)st, 0));
 }
 int unlink(const char* path) { return chk((int)__syscall1(SYS_UNLINK, (uint32_t)path)); }

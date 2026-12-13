@@ -21,7 +21,15 @@ struct tm {
 extern "C" {
 #endif
 
-struct timeval { long tv_sec; long tv_usec; };
+struct timeval { time_t tv_sec; long tv_usec; };
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+#define CLOCK_PROCESS_CPUTIME_ID 2
+#define CLOCK_THREAD_CPUTIME_ID 3
+struct timespec { time_t tv_sec; long tv_nsec; };
+int clock_gettime(int clk, struct timespec* ts);
+int clock_getres(int clk, struct timespec* res);
+int nanosleep(const struct timespec* req, struct timespec* rem);
 struct tms { unsigned tms_utime, tms_stime, tms_cutime, tms_cstime; };
 
 #define CLOCKS_PER_SEC 50   /* kernel timer runs at 50 Hz */

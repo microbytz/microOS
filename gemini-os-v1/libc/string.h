@@ -10,6 +10,7 @@ void* memset(void* d, int c, unsigned n);
 void* memmove(void* d, const void* s, unsigned n);
 int   memcmp(const void* a, const void* b, unsigned n);
 void* memchr(const void* s, int c, unsigned n);
+void* memrchr(const void* s, int c, unsigned n);
 int   strcmp(const char* a, const char* b);
 int   strcoll(const char* a, const char* b);
 int   strncmp(const char* a, const char* b, unsigned n);

@@ -48,6 +48,16 @@ if exist toolsuild_ts.py (
         echo Error building TypeScript programs
         exit /b !errorlevel!
     )
+
+REM Compile CPython 3.11 native port - PYTHON.ELF lands in posix/ and is
+REM injected into /APPS alongside the other prebuilts.
+if exist toolsuild_python.py (
+    python toolsuild_python.py
+    if !errorlevel! neq 0 (
+        echo Error building Python
+        exit /b !errorlevel!
+    )
+)
 )
 
 REM Build third-party apps (.GEXE) and generate fs_snapshot.c for /APPS
@@ -127,6 +137,9 @@ if exist fs_snapshot.c (
 )
 if exist apps_snapshot.c (
     python tools\compile_if_stale.py apps_snapshot.o apps_snapshot.c
+    if exist apps_snapshot.asm (
+        nasm -f win32 apps_snapshot.asm -o apps_snapshot_blob.o
+    )
 ) else (
     gcc %CFLAGS% -c apps_snapshot_stub.c -o apps_snapshot.o
 )
@@ -143,7 +156,7 @@ if %errorlevel% neq 0 (
 
 copy /y interrupt.o interrupt_alias.o >nul 2>&1
 
-ld -m i386pe -T linker.ld kernel.o util.o idt.o pmm.o paging.o interrupt.o pic.o isr.o keyboard.o vesa.o gui.o desktop.o mouse.o fs.o ata.o syscall.o process.o tss.o speaker.o user_profile.o network.o pci.o rtl8139.o ethernet.o arp.o ip.o icmp.o udp.o tcp.o dns.o http.o browser.o signal.o linux.o tls.o trust_anchors.generated.o gemini_exe.o elf.o appget.o fs_snapshot.o apps_snapshot.o bearssl_obj\bearssl.lib -o kernel.tmp --image-base=0
+ld -m i386pe -T linker.ld kernel.o util.o idt.o pmm.o paging.o interrupt.o pic.o isr.o keyboard.o vesa.o gui.o desktop.o mouse.o fs.o ata.o syscall.o process.o tss.o speaker.o user_profile.o network.o pci.o rtl8139.o ethernet.o arp.o ip.o icmp.o udp.o tcp.o dns.o http.o browser.o signal.o linux.o tls.o trust_anchors.generated.o gemini_exe.o elf.o appget.o fs_snapshot.o apps_snapshot.o apps_snapshot_blob.o bearssl_obj\bearssl.lib -o kernel.tmp --image-base=0
 if %errorlevel% neq 0 (
     echo Error linking kernel
     exit /b %errorlevel%

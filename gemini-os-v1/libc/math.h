@@ -55,6 +55,7 @@ double asinh(double x);
 double acosh(double x);
 double atanh(double x);
 double hypot(double x, double y);
+double nextafter(double x, double y);
 #define HUGE_VAL (__builtin_huge_val())
 #define NAN      (__builtin_nanf(""))
 #define INFINITY (__builtin_inff())

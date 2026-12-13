@@ -1,7 +1,13 @@
 #ifndef FCNTL_H
 #define FCNTL_H
+#define FD_CLOEXEC 1
 #ifdef __cplusplus
 extern "C" {
+#define F_GETFD 3
+#define F_SETFD 4
+#define F_GETFL 5
+#define F_SETFL 6
+int fcntl(int fd, int cmd, ...);
 #endif
 #define O_RDONLY 0x00
 #define O_WRONLY 0x01
