@@ -57,14 +57,13 @@ int main(int argc, char** argv) {
         int r_ = PyRun_SimpleString(code); \
         printf("PYTHON: step %s rc=%d\n", tag, r_); fflush(stdout); \
         if (r_ != 0) { \
-            PyObject* exc = PyErr_GetRaisedException(); \
-            if (exc) { \
-                PyObject* es = PyObject_Str(exc); \
-                printf("PYTHON: %s exc: %.120s\n", tag, \
-                    es ? PyUnicode_AsUTF8(es) : "?"); \
-                fflush(stdout); \
-                Py_DECREF(exc); \
-            } \
+            PyObject* et = NULL; PyObject* ev = NULL; PyObject* etb = NULL; \
+            PyErr_Fetch(&et, &ev, &etb); \
+            PyObject* es = ev ? PyObject_Str(ev) : NULL; \
+            printf("PYTHON: %s exc: %.120s\n", tag, \
+                es ? PyUnicode_AsUTF8(es) : "?"); \
+            fflush(stdout); \
+            Py_XDECREF(et); Py_XDECREF(ev); Py_XDECREF(etb); Py_XDECREF(es); \
         } \
     } while (0)
 
@@ -85,6 +84,19 @@ int main(int argc, char** argv) {
         fflush(stdout);
     }
     PYT("print('PYTHON: print ok', flush=True)", "print");
+    /* frozen-table forensics: which modules does the lookup even see? */
+    PYT("import _imp\n"
+        "import sys\n"
+        "print('PYTHON: metapath', [type(x).__name__ for x in sys.meta_path], flush=True)\n"
+        "print('PYTHON: syspath', sys.path, flush=True)\n"
+        "for m in ['io','os','json','re','enum','collections','random','string','encodings']:\n"
+        "    print('PYTHON: isfrozen', m, _imp.is_frozen(m), flush=True)", "frzprobe");
+    PYT("for m in ['json','re','enum','collections','random','string']:\n"
+        "    try:\n"
+        "        __import__(m)\n"
+        "        print('PYTHON: import', m, 'OK', flush=True)\n"
+        "    except Exception as e:\n"
+        "        print('PYTHON: import', m, 'FAIL', type(e).__name__, e, flush=True)", "impprobe");
     PYT("import _io\n"
         "f = _io.FileIO(1, 'w', closefd=False)\n"
         "f.write(b'PYTHON: raw fd1 write ok\\n')", "rawfd");

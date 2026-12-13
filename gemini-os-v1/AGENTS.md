@@ -152,3 +152,56 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   'tsdemo: enum 1 Right', 'tsdemo: done', 'tscomp: done'.
 - Stripper host testing: transpile + node vm.runInNewContext harness, 70
   cases all passing (session-transient test file — recreate as needed).
+
+## CPython 3.11 native port (PYTHON.ELF)
+- vendor/cpython-3.11.9 full source; tools/build_python.py compiles 156
+  files with gcc -m32 -ffreestanding -nostdinc (parallel, incremental ~3-10s
+  when cached) into python_build/*.o, links posix/PYTHON.ELF (~3.3MB) via ld
+  -m i386pe + objcopy. python_port/ has the hand-written pyconfig.h,
+  pyfirst.h forced-include prelude, pycompat.c libc-gap implementations,
+  config.c static inittab, frozen.c + frozen_data.h, pymain.c driver.
+- CRITICAL build keys: -U_WIN32 -U_WIN64 -U__MINGW32__ (mingw gcc defines
+  _WIN32 even freestanding, which poisons CPython platform detection);
+  HAVE_PTHREAD_STUBS threadless model (gemlibc has real kernel pthreads for
+  a future upgrade); wchar_t is the compiler builtin (2-byte mingw style) —
+  do NOT typedef it int.
+- Frozen modules are MARSHAL blobs (host python 3.11.x compile + marshal,
+  get_code NULL so import.c unmarshal-fallback handles them). Regenerated
+  in-pipeline by tools/freeze_stdlib.py at the top of build_python.py: 3
+  bootstrap (importlib trio) + 39 stdlib modules (io/os/encodings/
+  traceback/json/re/collections/enum/random/code etc), ~810KB.
+- THREADING THE INIT GAUNTLET (all hit, all fixed): getentropy for hash
+  randomization; _imp/_thread/_weakref/_warnings/marshal inittab entries
+  (_warnings and marshal init functions are RENAMED — extern
+  _PyWarnings_Init/_PyMarshal_Init); verbose=1 config BREAKS bootstrap
+  (tries printing before stderr exists); config.site_import=0 needed even
+  with isolated=1; encodings must be frozen or stdout never initializes.
+- THE BIG ONE: libc fileno() returned a raw FILE pointer cast instead of
+  the fd mapping — CPython is_valid_fd() then failed and sys.stdout
+  silently became None (print() with stdout=None is a SILENT NO-OP, rc=0,
+  no output anywhere — brutal to diagnose). Fixed in libc/libc.c to use
+  fileno_of. Any runtime relying on fileno(stdout) was affected.
+- pymain modes: no args -> interactive REPL (PyRun_InteractiveLoop);
+  -t -> boot self-test (kernel passes -t); otherwise script file path.
+  Boot test covers print/genexp/exception/dict/class/math/str/gemini module
+  + gfx, granular per-step rc markers 'PYTHON: step X rc=0'.
+- VERIFIED IN QEMU: all core language steps pass with correct results
+  (genexp 285, gcd 6, exception text, class dispatch, dict ordering).
+  gemini builtin module (python_port/geminimod.c): win_create/fill_rect/
+  draw_string/set_pixel/poll_key/poll_event/beep/sleep_ms/ticks + color
+  constants, same gemkit.h surface as the other five languages.
+- geminimod handles are ints via PyLong_FromVoidPtr; args parse with
+  PyArg_ParseTuple 'Oiiiik' patterns.
+- STALENESS TRAP (cost a full debugging cycle): build_python.py compile_one
+  compares only the .c mtime — no header deps — so frozen.o was NEVER
+  recompiled when the generated tables changed; the binary silently carried
+  the original 21-module frozen set while everything looked correct. Fixed:
+  frozen.c now depends on frozen_data.h/frozen_stdlib.inc. Lesson applies
+  generally: generated-header producers must be wired as build inputs.
+- Frozen stdlib expansion needs the transitive dependency closure — modules
+  fail with the DEPENDENCY name in the error ('No module named operator'),
+  which looks like a frozen-table bug but is not. Compute closure host-side
+  by importing targets and diffing sys.modules. Leaf deps added: operator,
+  contextlib, __future__, token, tokenize.
+- geminimod arg-count bug pattern: PyArg_ParseTuple format must match the
+  Python-visible arity exactly (set_pixel had 5 specifiers for 4 args).

@@ -1,4 +1,4 @@
-/* generated: stdlib frozen table entries (39 modules) */
+/* generated: stdlib frozen table entries (45 modules) */
     {"abc", _Py_M__abc, (int)sizeof(_Py_M__abc), 0, NULL},
     {"codecs", _Py_M__codecs, (int)sizeof(_Py_M__codecs), 0, NULL},
     {"io", _Py_M__io, (int)sizeof(_Py_M__io), 0, NULL},
@@ -38,3 +38,9 @@
     {"textwrap", _Py_M__textwrap, (int)sizeof(_Py_M__textwrap), 0, NULL},
     {"code", _Py_M__code, (int)sizeof(_Py_M__code), 0, NULL},
     {"codeop", _Py_M__codeop, (int)sizeof(_Py_M__codeop), 0, NULL},
+    {"operator", _Py_M__operator, (int)sizeof(_Py_M__operator), 0, NULL},
+    {"contextlib", _Py_M__contextlib, (int)sizeof(_Py_M__contextlib), 0, NULL},
+    {"__future__", _Py_M____future__, (int)sizeof(_Py_M____future__), 0, NULL},
+    {"token", _Py_M__token, (int)sizeof(_Py_M__token), 0, NULL},
+    {"tokenize", _Py_M__tokenize, (int)sizeof(_Py_M__tokenize), 0, NULL},
+    {"heapq", _Py_M__heapq, (int)sizeof(_Py_M__heapq), 0, NULL},

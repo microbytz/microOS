@@ -34,7 +34,7 @@ static PyObject* gem_draw_string(PyObject* self, PyObject* args) {
 
 static PyObject* gem_set_pixel(PyObject* self, PyObject* args) {
     PyObject* wobj; int x, y; unsigned long color;
-    if (!PyArg_ParseTuple(args, "Oiiik", &wobj, &x, &y, &color))
+    if (!PyArg_ParseTuple(args, "Oiik", &wobj, &x, &y, &color))
         return NULL;
     gk_set_pixel(PyLong_AsVoidPtr(wobj), x, y, (uint32_t)color);
     Py_RETURN_NONE;

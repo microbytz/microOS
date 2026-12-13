@@ -81,7 +81,19 @@ def compile_one(src):
     else:
         rel = os.path.relpath(src, CPY).replace(chr(92), '_').replace('/', '_')[:-2].lstrip('._')
     obj = os.path.join(BUILD, rel + '.o')
-    if os.path.exists(obj) and os.path.getmtime(obj) > os.path.getmtime(src):
+    deps = [src]
+    if base == 'frozen':
+        # generated frozen tables/blobs are inputs too — otherwise frozen.o
+        # stays stale forever and the stdlib frozen set never updates
+        deps += [os.path.join(PORT, 'frozen_data.h'),
+                 os.path.join(PORT, 'frozen_stdlib.inc')]
+    newest = 0
+    for d in deps:
+        try:
+            newest = max(newest, os.path.getmtime(d))
+        except OSError:
+            pass
+    if os.path.exists(obj) and os.path.getmtime(obj) > newest:
         return obj, None
     cmd = ['gcc'] + CFLAGS + ['-c', src, '-o', obj]
     r = subprocess.run(cmd, capture_output=True, text=True)

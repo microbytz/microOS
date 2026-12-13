@@ -51,6 +51,12 @@ MODS = [
     ('textwrap', 'textwrap.py', 0),
     ('code', 'code.py', 0),
     ('codeop', 'codeop.py', 0),
+    ('operator', 'operator.py', 0),
+    ('contextlib', 'contextlib.py', 0),
+    ('__future__', '__future__.py', 0),
+    ('token', 'token.py', 0),
+    ('tokenize', 'tokenize.py', 0),
+    ('heapq', 'heapq.py', 0),
 ]
 
 def sym(name):
