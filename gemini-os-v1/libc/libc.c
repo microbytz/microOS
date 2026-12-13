@@ -1039,7 +1039,7 @@ int truncate(const char* p, long l) { return (int)__syscall2(SYS_TRUNCATE, (uint
 int ftruncate(int fd, long l) { return (int)__syscall2(SYS_FTRUNCATE, (uint32_t)fd, (uint32_t)l); }
 int fsync(int fd) { (void)fd; return 0; }
 int fdatasync(int fd) { (void)fd; return 0; }
-int fileno(FILE* f) { return (int)(size_t)f; }
+int fileno(FILE* f) { return fileno_of(f); }   /* fixed: was raw pointer cast, breaking fileno(stdout)=1 etc */
 char* realpath(const char* path, char* resolved) {
     if (!resolved) resolved = (char*)malloc(128);
     if (!resolved) return 0;

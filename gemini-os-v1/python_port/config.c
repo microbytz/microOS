@@ -39,6 +39,7 @@ extern PyObject* PyInit_cmath(void);
 extern PyObject* PyInit_errno(void);
 extern PyObject* PyInit_faulthandler(void);
 extern PyObject* PyInit_gc(void);
+extern PyObject* PyInit_gemini(void);
 extern PyObject* PyInit_itertools(void);
 extern PyObject* PyInit_math(void);
 extern PyObject* PyInit_posix(void);
@@ -79,6 +80,7 @@ struct _inittab _PyImport_Inittab[] = {
     {"errno", PyInit_errno},
     {"faulthandler", PyInit_faulthandler},
     {"gc", PyInit_gc},
+    {"gemini", PyInit_gemini},
     {"itertools", PyInit_itertools},
     {"math", PyInit_math},
     {"posix", PyInit_posix},

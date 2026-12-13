@@ -32,8 +32,8 @@ if exist tools\build_cs.py (
 
 REM Compile Java programs (java/) into uJ packs - JAVA.PAK/JGFX.PAK land in
 REM posix/ and are injected into /APPS alongside the other prebuilts.
-if exist toolsuild_java.py (
-    python toolsuild_java.py
+if exist tools\build_java.py (
+    python tools\build_java.py
     if !errorlevel! neq 0 (
         echo Error building Java programs
         exit /b !errorlevel!
@@ -42,22 +42,22 @@ if exist toolsuild_java.py (
 
 REM Compile TypeScript programs (posix/ts/*.ts) - typed against gemini.d.ts,
 REM outputs land in posix/*.JS and run under QJS.ELF.
-if exist toolsuild_ts.py (
-    python toolsuild_ts.py
+if exist tools\build_ts.py (
+    python tools\build_ts.py
     if !errorlevel! neq 0 (
         echo Error building TypeScript programs
         exit /b !errorlevel!
     )
+)
 
 REM Compile CPython 3.11 native port - PYTHON.ELF lands in posix/ and is
 REM injected into /APPS alongside the other prebuilts.
-if exist toolsuild_python.py (
-    python toolsuild_python.py
+if exist tools\build_python.py (
+    python tools\build_python.py
     if !errorlevel! neq 0 (
         echo Error building Python
         exit /b !errorlevel!
     )
-)
 )
 
 REM Build third-party apps (.GEXE) and generate fs_snapshot.c for /APPS

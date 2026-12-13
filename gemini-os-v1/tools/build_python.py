@@ -88,6 +88,7 @@ def main():
     srcs = python_sources() + module_sources()
     srcs.append(os.path.join(PORT, 'frozen.c'))
     srcs.append(os.path.join(PORT, 'pycompat.c'))
+    srcs.append(os.path.join(PORT, 'geminimod.c'))
     srcs.append(os.path.join(PORT, 'config.c'))
     print(f'compiling {len(srcs)} files')
     objs = []

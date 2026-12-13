@@ -20,6 +20,7 @@ int main(int argc, char** argv) {
     config.pathconfig_warnings = 0;
     config.isolated = 1;
     config.site_import = 0;
+    config.buffered_stdio = 0;   /* unbuffered: boot markers survive crashes */
 
     status = PyConfig_SetBytesArgv(&config, argc, argv);
     if (PyStatus_Exception(status)) goto fail;
@@ -42,29 +43,47 @@ int main(int argc, char** argv) {
         return Py_FinalizeEx() < 0 ? 120 : (rc != 0);
     }
 
-    /* no args: boot self-test */
+    /* no args: boot self-test — granular steps so a failure isolates exactly */
+#define PYT(code, tag) do { \
+        int r_ = PyRun_SimpleString(code); \
+        printf("PYTHON: step %s rc=%d\n", tag, r_); fflush(stdout); \
+    } while (0)
+
     printf("PYTHON: cpython boot test\n");
-    if (PyRun_SimpleString(
-        "print('PYTHON: version ok')\n"
-        "x = sum(i*i for i in range(10))\n"
-        "print('PYTHON: genexp ok', x)\n"
-        "try:\n"
+    fflush(stdout);
+    /* diagnose the stdout situation before anything else */
+    {
+        PyObject* so = PySys_GetObject("stdout");
+        PyObject* se = PySys_GetObject("stderr");
+        printf("PYTHON: sysout=%s syserr=%s\n",
+            so ? (so == Py_None ? "NONE" : "obj") : "missing",
+            se ? (se == Py_None ? "NONE" : "obj") : "missing");
+        if (so && so != Py_None) {
+            PyObject* tn = PyObject_Type(so);
+            PyObject* ts = PyObject_Str((PyObject*)Py_TYPE(so));
+            printf("PYTHON: sysout type %s\n", ts ? PyUnicode_AsUTF8(ts) : "?");
+        }
+        fflush(stdout);
+    }
+    PYT("print('PYTHON: print ok', flush=True)", "print");
+    PYT("import _io\n"
+        "f = _io.FileIO(1, 'w')\n"
+        "f.write(b'PYTHON: raw fd1 write ok\\n')\n"
+        "f.close()", "rawfd");
+    PYT("x = sum(i*i for i in range(10))\nprint('PYTHON: genexp ok', x, flush=True)", "genexp");
+    PYT("try:\n"
         "    raise ValueError('boom')\n"
         "except ValueError as e:\n"
-        "    print('PYTHON: exception ok', e)\n"
-        "d = {'a': 1, 'b': 2}\n"
-        "print('PYTHON: dict ok', sorted(d.items()))\n"
-        "class Dog:\n"
+        "    print('PYTHON: exception ok', e, flush=True)\n", "exc");
+    PYT("d = {'a': 1, 'b': 2}\nprint('PYTHON: dict ok', sorted(d.items()), flush=True)", "dict");
+    PYT("class Dog:\n"
         "    def speak(self): return 'woof'\n"
-        "print('PYTHON: class ok', Dog().speak())\n"
-        "import math\n"
-        "print('PYTHON: math ok', math.gcd(12, 18))\n"
-        "s = 'hello gemini'\n"
-        "print('PYTHON: str ok', s.upper(), s.split())\n"
-        "print('PYTHON: done')\n"
-    ) != 0) {
-        printf("PYTHON: boot test FAILED\n");
-    }
+        "print('PYTHON: class ok', Dog().speak(), flush=True)\n", "class");
+    PYT("import math\nprint('PYTHON: math ok', math.gcd(12, 18), flush=True)", "math");
+    PYT("s = 'hello gemini'\nprint('PYTHON: str ok', s.upper(), s.split(), flush=True)", "str");
+    PYT("print('PYTHON: done', flush=True)", "final");
+    printf("PYTHON: all steps issued\n");
+    fflush(stdout);
     return Py_FinalizeEx() < 0 ? 120 : 0;
 
 fail:
