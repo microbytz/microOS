@@ -122,6 +122,13 @@ uint32_t* paging_create_address_space(void) {
     }
 
     for (uint32_t i = 4; i < 1024; i++) {
+        // Never share the user image region (0x08000000..0x08800000 = pgdir
+        // indices 32..34, see USER_BASE_ADDR/USER_STACK_ADDR in elf.c): with
+        // the identity map extended past 128MB the kernel now has real page
+        // tables there, and copying them aliases user vaddrs onto the
+        // kernel's physical-memory identity map — user segments never get
+        // mapped and the first jump to text faults (EIP=CR2=0x08040000).
+        if (i >= 32 && i <= 34) { directory[i] = 0; continue; }
         directory[i] = kernel_page_directory[i];
     }
     return directory;

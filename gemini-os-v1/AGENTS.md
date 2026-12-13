@@ -205,3 +205,46 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   contextlib, __future__, token, tokenize.
 - geminimod arg-count bug pattern: PyArg_ParseTuple format must match the
   Python-visible arity exactly (set_pixel had 5 specifiers for 4 args).
+
+## CPython 3.11.9 native port (PYTHON.ELF)
+- Real CPython 3.11.9 vendored in vendor/cpython-3.11.9, compiled with the
+  host gcc -m32 pipeline against gemlibc. python_port/ has the port layer:
+  pyconfig.h (hand-written, threadless: HAVE_PTHREAD_STUBS), pyfirst.h
+  forced-include prelude, pycompat.c (missing unix shims), pymain.c
+  (driver: -t self-test / script-file / REPL modes), geminimod.c (native
+  gemini module: win_create/fill_rect/draw_string/set_pixel/poll_key/
+  poll_event/beep/sleep_ms/ticks via gemkit.h), config.c (inittab —
+  builtins must include _imp, _thread, _warnings, marshal, gc, etc.
+  NOTE: some modules rename their init: _PyMarshal_Init, _PyWarnings_Init).
+- frozen stdlib: tools/freeze_stdlib.py regenerates frozen_data.h +
+  frozen_stdlib.inc (marshal-based, host python 3.11 must match target
+  version — bytecode format must be identical). frozen.c wires the 3.11
+  three-table layout (_PyImport_FrozenBootstrap/Stdlib/Test + aliases);
+  struct _frozen is 5 fields/20 bytes (name,code,size,is_package,get_code).
+  45 modules frozen incl json/re(enum/pkg form)/enum/collections/heapq/
+  operator/tokenize/bisect/textwrap/copyreg/code/codeop/random(stubborn:
+  needs hashlib, deferred).
+- BUILD STALENESS TRAP (fixed): tools/build_python.py compile_one compared
+  only .c mtimes — frozen.o never rebuilt when the generated inc changed,
+  so frozen additions silently never made the ELF. Now depends on
+  frozen_data.h/frozen_stdlib.inc. If imports ever miss modules that are
+  in the inc, suspect staleness first — the table itself is verified by
+  scanning PYTHON.ELF at stride 20.
+- libc bugs fixed for this: fileno() returned the FILE* pointer instead
+  of the fd (sys.stdout silently became None -> print() vanished);
+  struct timespec tag-namespace ordering in time.h; FD_CLOEXEC trapped
+  inside an __cplusplus block in fcntl.h; -D_WIN32 poisoning CPython
+  platform detection (mingw gcc defines it even freestanding).
+- MEMORY: two concurrent PYTHON.ELF instances (4MB+ runtime each) pushed
+  the 128MB PMM ceiling into CREATE_USER/PANIC OOM during the boot burst.
+  Boot test now runs ONE instance (PYSCRIPT.PY merged the -t core tests).
+  The 256MB expansion was REVERTED: identity map indices 32-34 alias the
+  user vaddr region (0x08000000-0x08800000); paging.c clone now carves
+  those out and pmm.c reserves the physical range as protection, but do
+  not raise MAX_MEM_MB without moving the user region first.
+- gemini module arg counts: win_create(x,y,w,h,title)=5, fill_rect=6,
+  draw_string(win,x,y,s,color)=5 (NO bg param), set_pixel=4.
+- Boot-verified (boot12): core types/genexp/exc/dict/class/math/str,
+  gemini module, frozen probes isfrozen=True for heapq/operator/tokenize/
+  bisect/textwrap/copyreg, all import OK, nlargest works, json/re/enum/
+  collections.most_common/file-io write path — PYSCRIPT: done, no panic.

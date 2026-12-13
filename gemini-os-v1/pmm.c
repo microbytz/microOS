@@ -12,6 +12,15 @@ void pmm_init(uint32_t start_addr) {
         pmm_bitmap[i / 8] |= (1 << (i % 8));
     }
 
+    // Reserve physical 0x08000000..0x08800000 (128-136MB): these addresses
+    // alias the user virtual region, which process page directories must
+    // leave unshared (see paging.c clone fix) — so the kernel can never
+    // identity-access pages in this range while running on a process CR3.
+    // Simplest correct policy: never hand them out at all.
+    for (uint32_t i = 0x08000000 / PAGE_SIZE; i < 0x08800000 / PAGE_SIZE; i++) {
+        pmm_bitmap[i / 8] |= (1 << (i % 8));
+    }
+
     // Also mark the kernel's occupied pages as used. Kernel is linked
     // at physical 0x200000 (KERNEL_BASE) up to start_addr. Reserve that
     // range so allocations won't overlap the kernel image.

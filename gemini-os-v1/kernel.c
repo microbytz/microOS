@@ -888,13 +888,9 @@ void kernel_main() {
             fs_node_t* qc = fs_find_child(apps, "QJS.ELF");
             if (qc && gemini_exe_is_valid(qc))
                 gemini_exe_load_args(qc, "/APPS/TSCOMP.JS");
-            // Real CPython 3.11 boot test: native port, runs self-test
-            // script covering core types, exceptions, classes, math.
-            fs_node_t* cpy = fs_find_child(apps, "PYTHON.ELF");
-            if (cpy && gemini_exe_is_valid(cpy))
-                gemini_exe_load_args(cpy, "-t");
-            // cpython script-mode + frozen stdlib test: PYSCRIPT.PY exercises
-            // json/re/collections/enum and the /APPDATA write path.
+            // Real CPython 3.11 boot test: native port. ONE instance only —
+            // PYSCRIPT.PY merged the -t core-type self-tests (two concurrent
+            // 4MB+ runtimes pushed the 128MB PMM ceiling into OOM panics).
             fs_node_t* cpy2 = fs_find_child(apps, "PYTHON.ELF");
             if (cpy2 && gemini_exe_is_valid(cpy2))
                 gemini_exe_load_args(cpy2, "/APPS/PYSCRIPT.PY");
