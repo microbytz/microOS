@@ -248,3 +248,50 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   gemini module, frozen probes isfrozen=True for heapq/operator/tokenize/
   bisect/textwrap/copyreg, all import OK, nlargest works, json/re/enum/
   collections.most_common/file-io write path — PYSCRIPT: done, no panic.
+
+## GNU bash 5.2 native port (BASH.ELF)
+- vendor/bash full source (206 files compiled); bash_port/ has hand-written
+  config.h (autoconf replacement — remember: files only include it under
+  -DHAVE_CONFIG_H, and real autoconf configs end with config-top.h/config-bot.h
+  includes where EVALNEST_MAX/DEFAULT_COMPAT_LEVEL etc live), bashfirst.h
+  forced-include shim, bashcompat.c (pselect/gethostname/sigaction translation
+  layer — gemlibc sigaction is nonstandard (takes handler directly), struct
+  sigaction + call sites are macro-rewritten to bash_posix_sigaction).
+- tools/build_bash.py: host-compiled mkbuiltins/mksyntax generate builtins
+  + syntax.c; signames.h is the handwritten CROSS_COMPILING variant (extern
+  decls — signal_names[] comes from support/signames.c). mkbuiltins emits
+  #line directives with absolute paths that break gcc's UCN parsing — paths
+  are forward-slashed. Parallel compile with port-header dep tracking.
+- LIBRARY DUPLICATE TRAP: bash's libs ship fallback impls of libc functions
+  (memset/strdup/strftime/strstr/mktime) AND readline ships standalone-mode
+  copies (xmalloc/xfree/tilde/shell/shquote) AND keymaps.c #includes
+  emacs_keymap.c/vi_keymap.c (compile-unit templates like glob's *_loop.c).
+  Solution: exclude the duplicates from compilation AND link lib/* objects
+  as an ARCHIVE (libbash.a) after libc.o so ld only pulls what gemlibc
+  lacks. -fcommon for the PC/BC/UP tentative-definition overlaps.
+- THE WAITPID ROOT CAUSE (cost a full cycle): bash aborting with
+  "wait_for(N): success" + SIGABRT after the first command substitution.
+  Diagnosis chain: xtrace (PS4='bashx+ '; set -x — stderr reaches serial)
+  showed parent dies after child exits; pipetest.c proved kernel
+  pipe/fork/EOF/waitpid correct in isolation; "success" = strerror(0)
+  meant waitpid(-1) failed with errno unset — gemlibc waitpid rejected
+  pid<=0 outright with no errno, and bash nojobs.c wait_for() loops on
+  WAITPID(-1). Fixed properly: kernel SYS_WAIT pid=-1 now wired to the
+  (pre-existing, unused) process_wait_status_any, writing the reaped pid
+  through arg2 user pointer; libc waitpid rewritten posix-correct —
+  any-pid, errno propagation, WNOHANG, and POSIX STATUS ENCODING
+  ((code&0xff)<<8 — was raw exit code before; pipetest updated to match).
+- gemlibc posix layer grown by bash: full termios bit set (ICRNL/VMIN/
+  winsize ioctls/CSIZE/PARENB/tcflow...), fcntl.h rewrite with F_DUPFD doing
+  real dup, pwd pw_shell/pw_gecos, vfprintf, timezone, sys/termios.h
+  unified (was a conflicting redefinition of struct termios), ECHILD/EINVAL
+  wired. pipetest.c boot probe (PIPE-T:*) guards the pipe/fork/EOF contract.
+- Boot test: kernel launches BASH.ELF /APPS/TEST.SH — markers bash-sh:*,
+  ALL PASSING: vars/arithmetic/for/while/cond/test-ops/case/functions/
+  positional params/string ops/true-false status/redirection write+read/
+  pipeline with subshell reader/COMMAND SUBSTITUTION/pipes inside subst/
+  glob expansion/subshell exit status. Zero panics, no regressions.
+- Deferred: interactive REPL/readline quality (termios is shim-level —
+  nojobs.c build means no job control: no Ctrl-Z/fg/bg correctness),
+  signal-encoded wait statuses (kernel records raw codes only), bash malloc
+  uses gemlibc malloc not the bundled one.

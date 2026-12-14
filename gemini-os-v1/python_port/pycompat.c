@@ -236,14 +236,8 @@ double nextafter(double x, double y) {
 }
 
 /* ---- stdio missing pieces ---- */
-int vfprintf(FILE* f, const char* fmt, void* ap) {
-    char buf[2048];
-    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
-    if (n <= 0) return n;
-    if (n > (int)sizeof(buf)) n = sizeof(buf);
-    write(fileno(f), buf, (unsigned)n);
-    return n;
-}
+/* vfprintf now provided by gemlibc */
+
 
 /* ---- string extras ---- */
 void* memrchr(const void* s, int c, size_t n) {

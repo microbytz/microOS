@@ -16,6 +16,7 @@
 
 char* strchr(const char* s, int c);   // defined below; used by strspn/strpbrk
 
+#include "errno.h"
 int errno;   // set to -ret when a syscall wrapper fails
 typedef struct blk { uint32_t size, free; struct blk* next; } blk_t;
 
@@ -1189,15 +1190,27 @@ int select(int nfds, void* rfds, void* wfds, void* efds, void* timeout) {
 }
 #define WNOHANG 1
 int waitpid(int pid, int* status, int options) {
-    if (pid <= 0) return -1;
+    // posix: pid -1 waits for any child. Kernel SYS_WAIT returns the raw
+    // exit code (>=0), -EAGAIN while a child runs, -ECHILD when none exist.
+    // Status is posix-encoded: normal exit -> (code & 0xff) << 8.
+    if (pid == 0 || pid < -1) { errno = EINVAL; return -1; }
     for (;;) {
-        int n = (int)__syscall1(SYS_WAIT, (unsigned)pid);
-        if (n != -11) {              // -EAGAIN: child still running
-            if (status) *status = (n < 0) ? 0 : n;
-            return (n < 0) ? -1 : pid;
+        uint32_t rp = 0;
+        int n;
+        if (pid == -1)
+            n = (int)__syscall2(SYS_WAIT, 0xFFFFFFFFu, (uint32_t)&rp);
+        else {
+            n = (int)__syscall2(SYS_WAIT, (uint32_t)pid, 0);
+            rp = (uint32_t)pid;
         }
-        if (options & WNOHANG) return 0;   // still running
-        __syscall1(SYS_PROCESS_SLEEP, 1);
+        if (n == -11) {
+            if (options & WNOHANG) return 0;
+            __syscall1(SYS_PROCESS_SLEEP, 1);
+            continue;
+        }
+        if (n < 0) { errno = -n; return -1; }
+        if (status) *status = (n & 0xff) << 8;
+        return (int)rp;
     }
 }
 // spawn(path, args) — non-POSIX convenience: launch an ELF/GEXE by path,

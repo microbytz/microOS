@@ -898,6 +898,10 @@ void kernel_main() {
             fs_node_t* shx = fs_find_child(apps, "BASH.ELF");
             if (shx && gemini_exe_is_valid(shx))
                 gemini_exe_load_args(shx, "/APPS/TEST.SH");
+            // pipe/fork/EOF isolation probe for the bash cmdsubst hang.
+            fs_node_t* ptx = fs_find_child(apps, "PIPETEST.ELF");
+            if (ptx && gemini_exe_is_valid(ptx))
+                gemini_exe_load_args(ptx, "");
             // TinyGo/WASI: compiled Go module through wasm3.
             fs_node_t* wm2 = fs_find_child(apps, "WASM.ELF");
             if (wm2 && gemini_exe_is_valid(wm2))

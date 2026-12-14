@@ -1478,6 +1478,23 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         case SYS_WAIT: {
             // arg1 = pid -> exit code (>= 0) when reaped, -EAGAIN while
             // the child still runs, -ESRCH if it never existed.
+            // pid == -1: reap ANY child (posix waitpid(-1)); arg2 is a user
+            // uint32_t* receiving the reaped pid. -ECHILD when childless.
+            if (arg1 == (uint32_t)-1) {
+                process_t* curw = process_get_current();
+                if (!curw) { ret = (uint32_t)-3; break; }
+                int32_t code = 0;
+                uint32_t rp = 0;
+                int r = process_wait_status_any(curw->pid, &code, &rp);
+                if (r == 0) {
+                    uint32_t rp2 = rp;
+                    if (arg2) copy_to_user((void*)arg2, &rp2, 4);
+                    ret = (uint32_t)code;
+                } else {
+                    ret = (r == -1) ? (uint32_t)-11 : (uint32_t)-10;
+                }
+                break;
+            }
             int32_t code = 0;
             int r = process_wait_status(arg1, &code);
             ret = (r == 0) ? (uint32_t)code : (r == -1) ? (uint32_t)-11 : (uint32_t)-3;

@@ -1,37 +1,45 @@
-// Pipes + dup2 redirect test.
-#include "stdio.h"
-#include "stdlib.h"
-#include "string.h"
-#include "glibc_min.h"
+// pipetest.c — isolate kernel pipe/fork/EOF semantics for the bash port.
+// Serial markers PIPE-T:* — parent reads until EOF after child writes+exits.
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
 
-int main(void) {
-    // 1) anonymous pipe loopback
+int main(int argc, char** argv) {
+    (void)argc; (void)argv;
+    printf("PIPE-T: start\n");
     int fds[2];
-    int r = pipe(fds);
-    printf("pipe -> %d (r=%d w=%d)\n", r, fds[0], fds[1]);
-    write(fds[1], "through the pipe\n", 17);
-    char buf[32];
-    int n = read(fds[0], buf, sizeof(buf) - 1);
-    buf[n < 0 ? 0 : n] = 0;
-    printf("pipe read %d: '%s'\n", n, buf);
-    close(fds[0]); close(fds[1]);
+    int pr = pipe(fds);
+    printf("PIPE-T: pipe rc=%d rfd=%d wfd=%d\n", pr, fds[0], fds[1]);
 
-    // 2) dup2 stdout redirect to a file
-    int saved = dup(1);                       // save real stdout
-    int f = open("OUT.TXT", O_WRONLY | O_CREAT | O_TRUNC);
-    printf("open OUT.TXT -> fd=%d saved=%d\n", f, saved);
-    dup2(f, 1);                               // fd 1 now points at the file
-    printf("this line lands in OUT.TXT\n");   // invisible on serial
-    dup2(saved, 1);                           // restore console stdout
-    close(saved); close(f);
-    printf("redirected stdout back\n");
-
-    // verify the file got it
-    f = open("OUT.TXT", O_RDONLY);
-    n = read(f, buf, sizeof(buf) - 1);
-    buf[n < 0 ? 0 : n] = 0;
-    printf("OUT.TXT says: '%s'\n", buf);
-    close(f);
-    printf("DONE\n");
+    int pid = fork();
+    printf("PIPE-T: fork rc=%d\n", pid);
+    if (pid == 0) {
+        close(fds[0]);
+        const char* msg = "child-data";
+        int w = write(fds[1], msg, 10);
+        printf("PIPE-T: child wrote %d\n", w);
+        close(fds[1]);
+        printf("PIPE-T: child exiting\n");
+        exit(42);
+    }
+    close(fds[1]);
+    printf("PIPE-T: parent closed write, reading\n");
+    char buf[64];
+    int total = 0, reads = 0;
+    for (;;) {
+        int n = read(fds[0], buf, sizeof(buf) - 1);
+        reads++;
+        if (reads > 1000) { printf("PIPE-T: LOOP-ESCAPE reads>1000\n"); break; }
+        if (n < 0) { printf("PIPE-T: read err %d\n", n); break; }
+        if (n == 0) { printf("PIPE-T: EOF after %d reads\n", reads); break; }
+        total += n;
+        buf[n] = 0;
+        printf("PIPE-T: read %d bytes [%s]\n", n, buf);
+    }
+    printf("PIPE-T: total %d\n", total);
+    int status = 0;
+    int w = waitpid(pid, &status, 0);
+    printf("PIPE-T: waitpid %d status %d\n", w, status);
+    printf("PIPE-T: done\n");
     return 0;
 }
