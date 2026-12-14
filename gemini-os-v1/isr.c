@@ -65,6 +65,10 @@ uint32_t isr_handler(registers_t* r) {
             signal_fault_err = r->err_code;
             if (signal_fault_deliver(r, sig)) return (uint32_t)r;
         }
+        // posix wait contract: encode the fatal signal for the reaping
+        // parent (bit 30 | signo) instead of leaving exit_code at -1,
+        // which waitpid misread as an error and killed shells with.
+        if (cp && cp->is_user) cp->exit_code = (int32_t)(0x40000000u | (uint32_t)(sig ? sig : SIGSEGV));
         serial_write_string("ISR: killing faulting user process pid=");
         serial_write_hex(cp ? cp->pid : 0xFFFFFFFF);
         serial_write_string(" name=");

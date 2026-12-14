@@ -1279,6 +1279,7 @@ uint32_t process_fork(registers_t* regs) {
     child->stdin_eof = parent->stdin_eof;
     child->priority = parent->priority;
     child->sig_mask = parent->sig_mask;
+    child->tty_lflag = parent->tty_lflag;               // inherit termios across fork
     memcpy(child->sig_handlers, parent->sig_handlers, sizeof(child->sig_handlers));
     memcpy(child->fd_table, parent->fd_table, sizeof(child->fd_table));
     for (int i = 0; i < PROC_MAX_FDS; i++)

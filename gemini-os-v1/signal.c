@@ -125,7 +125,7 @@ uint32_t signal_on_return(registers_t* fr) {
         serial_write_string(" sig=");
         serial_write_hex((uint32_t)sig);
         serial_write_string("\r\n");
-        p->exit_code = 128 + sig;
+        p->exit_code = (int32_t)(0x40000000u | (uint32_t)sig);
         process_kill_current();
         return process_switch(fr);
     }
@@ -191,7 +191,7 @@ void sig_tick(void) {
         // a user-mode return to take effect.
         if ((p->sig_pending & SIG_BIT(SIGKILL)) &&
             p->state != PROCESS_STATE_RUNNING) {
-            p->exit_code = 128 + SIGKILL;
+            p->exit_code = (int32_t)(0x40000000u | (uint32_t)SIGKILL);
             process_terminate(p->pid);
         }
     }

@@ -69,8 +69,24 @@ fs_node_t* resolve_user_path(process_t* cur, const char* path) {
             continue;
         }
         if (node->type != FS_DIRECTORY) return 0;
-        node = fs_find_child(node, comp);
-        if (!node) return 0;
+        fs_node_t* hit = fs_find_child(node, comp);
+        if (!hit) {
+            // DOS-style implicit executable extension at the leaf:
+            // extensionless "ls" retries as "LS.ELF" so stat/open/exec
+            // all resolve uniformly (bash stats PATH candidates first).
+            int hasdot = 0;
+            for (int k = 0; comp[k]; k++) if (comp[k] == '.') hasdot = 1;
+            while (*path == '/') path++;
+            if (!hasdot && !*path) {
+                char el[FS_MAX_NAME];
+                int cl = 0;
+                while (comp[cl] && cl < FS_MAX_NAME - 5) { el[cl] = comp[cl]; cl++; }
+                el[cl] = '.'; el[cl+1] = 'E'; el[cl+2] = 'L'; el[cl+3] = 'F'; el[cl+4] = 0;
+                hit = fs_find_child(node, el);
+            }
+            if (!hit) return 0;
+        }
+        node = hit;
     }
     return node;
 }
@@ -441,6 +457,11 @@ int32_t sysimp_write(process_t* cur, uint32_t arg1, uint32_t arg2, uint32_t arg3
         }
         return done;
     }
+    // /dev/null swallows writes successfully.
+    {
+        fs_node_t* wn = fs_node_from_handle(fd->node_handle);
+        if (wn && wn == fs_get_devnull()) return arg3;
+    }
     if (fd->accmode == 0) return -9;                          // O_RDONLY -EBADF
     fs_node_t* file = fs_node_from_handle(fd->node_handle);
     if (!file || file->type != FS_FILE) return -1;
@@ -511,7 +532,8 @@ int32_t sysimp_open(process_t* cur, const char* path, uint32_t arg2) {
         if (node->type != FS_DIRECTORY || want_write) return -21;   // -EISDIR
     } else if (want_write) {
         fs_node_t* appdata = fs_get_appdata();
-        if (!appdata || !fs_node_under(node, appdata)) return -1;
+        if (node != fs_get_devnull() &&
+            (!appdata || !fs_node_under(node, appdata))) return -1;
         if (!fs_check_permission(node, FS_PERM_WRITE)) return -1;
     } else {
         if (!fs_check_permission(node, FS_PERM_READ)) return -1;
@@ -571,6 +593,20 @@ int32_t sysimp_sbrk(process_t* cur, int32_t incr) {
 // Returns the stack pointer the interrupt epilogue should resume on: the
 // incoming frame for normal syscalls, or another process's saved frame after
 // a context switch (yield/sleep/exit).
+// Files executable in the exec sense (.ELF binaries) report permission
+// 0777; other files 0666. bash's command search tests execute bits.
+static uint32_t stat_mode_for(fs_node_t* n) {
+    uint32_t base = (n->type == FS_DIRECTORY) ? 0x4000 : 0x8000;
+    if (n->type != FS_DIRECTORY) {
+        const char* nm = n->name;
+        int l = 0;
+        while (nm[l]) l++;
+        if (l >= 4 && nm[l-4] == '.' && nm[l-3] == 'E' && nm[l-2] == 'L' && nm[l-1] == 'F')
+            return base | 0777;
+    }
+    return base | 0666;
+}
+
 uint32_t syscall_dispatcher(registers_t* regs) {
     // Linux guests share int 0x80 but use the Linux i386 syscall ABI.
     // linux_dispatch() either handles the call (returns nonzero esp) or
@@ -1151,7 +1187,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             } else {
                 fs_node_t* n = fs_node_from_handle(fd->node_handle);
                 if (!n) { ret = (uint32_t)-1; break; }
-                kstat[0] = (n->type == FS_DIRECTORY ? 0x4000 : 0x8000) | 0666;
+                kstat[0] = stat_mode_for(n);
                 kstat[1] = n->size;
                 kstat[2] = (uint32_t)fs_get_index(n);
             }
@@ -1169,7 +1205,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             fs_node_t* n = resolve_user_path(cur, path);
             if (!n) { ret = (uint32_t)-2; break; }      // -ENOENT
             uint32_t kstat[3] = {
-                (n->type == FS_DIRECTORY ? 0x4000 : 0x8000) | 0666,
+                stat_mode_for(n),
                 n->size,
                 (uint32_t)fs_get_index(n)
             };
@@ -1373,7 +1409,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (arg1 == cur->pid) {
                 // kill(self) must not return to a now-dead process — switch
                 // away exactly like SYS_PROCESS_EXIT.
-                cur->exit_code = -9;
+                cur->exit_code = (int32_t)(0x40000000u | 9u);      // SIGKILL-encoded
                 process_kill_current();
                 regs->eax = ret;
                 return process_switch(regs);
@@ -1506,9 +1542,39 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         case SYS_THREAD_CREATE:
             ret = process_thread_create(arg1, arg2, arg3);
             break;
-        case SYS_EXECVE:
-            ret = (uint32_t)-38;   // -ENOSYS
+        case SYS_EXECVE: {
+            // execve(path, argv, envp): copy path+argv out of the doomed
+            // user image, resolve (cwd-relative, .ELF-implicit), and rebuild
+            // the process image in place. envp is currently ignored — the
+            // fixed environment applies (documented elf_execve behavior).
+            process_t* xcur = process_get_current();
+            if (!xcur || !xcur->is_user) { ret = (uint32_t)-1; break; }
+            static char xpath[256];
+            if (copy_string_from_user(xpath, (const char*)arg1, sizeof(xpath)) < 0) {
+                ret = (uint32_t)-14; break;                 // -EFAULT
+            }
+            fs_node_t* xn = resolve_user_path(xcur, xpath);
+            if (!xn || xn->type != FS_FILE) { ret = (uint32_t)-2; break; }  // -ENOENT
+            static char xargs[24][128];
+            const char* xargv[25];
+            int xac = 0;
+            if (arg2) {
+                for (; xac < 24; xac++) {
+                    uint32_t xp;
+                    if (!copy_from_user(&xp, (const void*)(arg2 + xac * 4), 4)) break;
+                    if (!xp) break;
+                    if (copy_string_from_user(xargs[xac], (const char*)xp,
+                                              sizeof(xargs[0])) < 0) break;
+                    xargv[xac] = xargs[xac];
+                }
+            }
+            if (!xac) { xargs[0][0] = 0; xargv[0] = xargs[0]; xac = 1; }
+            xargv[xac] = 0;
+            extern int elf_execve(process_t*, fs_node_t*, const char* const*, registers_t*);
+            int xr = elf_execve(xcur, xn, xargv, regs);
+            ret = (uint32_t)xr;
             break;
+        }
         case SYS_MAP_LOW_PAGE: {
             // winebox: map one zeroed user-writable page at a fixed low VA
             // (below USER_BASE) for the fake TEB/PEB — flat-fs makes fs:[x]
@@ -2142,7 +2208,7 @@ uint32_t syscall_process_sleep(registers_t* regs) {
 
 uint32_t syscall_process_exit(registers_t* regs) {
     process_t* cur = process_get_current();
-    if (cur) cur->exit_code = (int32_t)regs->ebx;
+    if (cur) cur->exit_code = (int32_t)(regs->ebx & 0xFF);   // posix: exit codes are 8-bit
     if (cur && cur->console_win) {
         extern void console_window_write(window_t*, const char*, uint32_t);
         static const char msg[] = "\n[process exited]\n";

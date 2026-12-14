@@ -1048,7 +1048,8 @@ static int32_t lin_wait(process_t* cur, int32_t pid, uint32_t ustatus,
         if (r == -1)
             return (options & 1) ? 0 : LIN_BLOCK;     // WNOHANG or sleep
         if (ustatus) {
-            int32_t st = (code & 0xFF) << 8;          // WIFEXITED encoding
+            int32_t st = (code & 0x40000000) ? (code & 0x7F)
+                         : ((code & 0xFF) << 8);       // signal vs WIFEXITED
             if (!copy_to_user((void*)ustatus, &st, 4)) return lin_err(14);
         }
         return (int32_t)cpid;
@@ -1060,7 +1061,8 @@ static int32_t lin_wait(process_t* cur, int32_t pid, uint32_t ustatus,
     if (r == -1)
         return (options & 1) ? 0 : LIN_BLOCK;           // WNOHANG or sleep
     if (ustatus) {
-        int32_t st = (code & 0xFF) << 8;                // WIFEXITED
+        int32_t st = (code & 0x40000000) ? (code & 0x7F)
+                     : ((code & 0xFF) << 8);            // signal vs WIFEXITED
         if (!copy_to_user((void*)ustatus, &st, 4)) return lin_err(14);
     }
     return pid;
@@ -1166,7 +1168,7 @@ uint32_t linux_dispatch(registers_t* regs) {
     // -- process lifecycle --------------------------------------------------
     case L_exit:
     case L_exit_group:
-        cur->exit_code = (int32_t)a1;
+        cur->exit_code = (int32_t)(a1 & 0xFF);
         if (cur->console_win) {
             static const char msg[] = "\n[process exited]\n";
             console_window_write(cur->console_win, msg, sizeof(msg) - 1);

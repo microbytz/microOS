@@ -30,11 +30,10 @@ void c_start(uint32_t* sp) {
     char** argv = (char**)&sp[1];
     char** envp = argv + argc + 1;
     environ = envp;
-    // Run static/global constructors — the PE linker collects .ctors into
-    // the sentinel-terminated __CTOR_LIST__ (index 0 is a count sentinel).
-    extern void (*__CTOR_LIST__[])(void);
-    for (unsigned i = 1; __CTOR_LIST__[i]; i++)
-        __CTOR_LIST__[i]();
+    // No static-constructor walk: the objcopy pipeline never loads
+    // .init_array into a segment, so __CTOR_LIST__ memory is .text-tail
+    // garbage that crashed processes at random depending on padding.
+    // C++ static-init users must call explicit init functions instead.
     int rc = main(argc, argv, envp);
     __syscall1(SYS_PROCESS_EXIT, (uint32_t)rc);
     for (;;) {}
@@ -450,9 +449,12 @@ void pthread_exit(void* retval) {
     __syscall1(SYS_PROCESS_EXIT, (unsigned)retval);
     for (;;) {}
 }
+// execve: real image-replacing exec (kernel SYS_EXECVE). Never returns on
+// success; returns -1 with errno on failure.
 int execve(const char* p, char** a, char** e) {
-    (void)p; (void)a; (void)e;
-    return (int)__syscall1(SYS_EXECVE, 0);                 // -ENOSYS
+    int r = (int)__syscall3(SYS_EXECVE, (uint32_t)p, (uint32_t)a, (uint32_t)e);
+    if (r < 0) { errno = -r; return -1; }
+    return r;
 }
 int wait(int* st) { (void)st; return (int)__syscall1(SYS_WAIT, 0); }
 // Timer runs at ~18.2Hz (BIOS PIT default — no reprogramming in kernel).
@@ -1129,29 +1131,34 @@ static int spawn_resolved(const char* prog, const char* args) {
     return spawn(cand, args);
 }
 
-// execvp — the kernel has no image-replacing exec (SYS_EXECVE is -ENOSYS),
-// so this is spawn + waitpid + exit: on success the caller never returns,
-// exiting with the child's status. Returns -1 only if spawn fails.
+// execvp: posix PATH search then execve. Never returns on success.
+// The kernel resolves extensionless leaves to .ELF, so PATH candidates
+// need no suffix handling here.
 int execvp(const char* path, char* const argv[]) {
     if (!path || !argv) { errno = 14; return -1; }
-    // argv[0] is the program name; the kernel supplies argv[0] from the
-    // spawn path, so the argline carries argv[1..].
-    char args[128];
-    unsigned n = 0;
-    for (int i = 1; argv[i] && n < sizeof(args) - 2; i++) {
-        if (n) args[n++] = ' ';
-        unsigned al = strlen(argv[i]);
-        if (n + al >= sizeof(args)) { n -= n ? 1 : 0; break; }
-        memcpy(args + n, argv[i], al);
-        n += al;
+    extern char** environ;
+    if (strchr(path, '/')) return execve(path, (char**)argv, environ);
+    const char* pe = getenv("PATH");
+    if (!pe) pe = "/APPS";
+    char cand[160];
+    int enoent = 0;
+    while (*pe) {
+        unsigned n = 0;
+        while (*pe && *pe != ':' && n < sizeof(cand) - 2) cand[n++] = *pe++;
+        if (*pe == ':') pe++;
+        if (!n) continue;
+        cand[n] = 0;
+        unsigned tl = strlen(path);
+        if (n + 1 + tl >= sizeof(cand)) continue;
+        cand[n] = '/';
+        memcpy(cand + n + 1, path, tl + 1);
+        execve(cand, (char**)argv, environ);
+        if (errno != 2) return -1;   // real failure (not mere absence)
+        enoent = 1;
     }
-    args[n] = 0;
-    int pid = spawn_resolved(path, args[0] ? args : 0);
-    if (pid < 0) { errno = 2; return -1; }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    exit(status);
-    return -1;  // not reached
+    (void)enoent;
+    errno = 2;
+    return -1;
 }
 void _exit(int rc) { exit(rc); }
 // select over the kernel fd readiness map. fd_set is a 32-bit mask
@@ -1194,6 +1201,11 @@ int waitpid(int pid, int* status, int options) {
     // exit code (>=0), -EAGAIN while a child runs, -ECHILD when none exist.
     // Status is posix-encoded: normal exit -> (code & 0xff) << 8.
     if (pid == 0 || pid < -1) { errno = EINVAL; return -1; }
+    // A waiting parent can't consume console input — hand stdin off so a
+    // foreground child (python REPL, another shell) can claim it on its
+    // first read. Ownership auto-returns when this process reads again.
+    if (!(options & WNOHANG))
+        __syscall0(SYS_STDIN_RELEASE);
     for (;;) {
         uint32_t rp = 0;
         int n;
@@ -1209,7 +1221,13 @@ int waitpid(int pid, int* status, int options) {
             continue;
         }
         if (n < 0) { errno = -n; return -1; }
-        if (status) *status = (n & 0xff) << 8;
+        // kernel contract: 0..255 normal exit, bit30|sig = signal death.
+        if (status) {
+            if (n & 0x40000000)
+                *status = n & 0x7f;                     // WIFSIGNALED: low 7 bits
+            else
+                *status = (n & 0xff) << 8;              // WIFEXITED
+        }
         return (int)rp;
     }
 }

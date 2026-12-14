@@ -85,6 +85,24 @@ fs_node_t* fs_get_appdata(void) {
     return d;
 }
 
+// /dev/null — a zero-size magic node: reads EOF naturally, writes are
+// discarded in the syscall layer (recognized by node pointer). Shells
+// redirect noise here constantly; without it bash's 2>/dev/null idiom
+// fails the whole command at redirection time.
+fs_node_t* fs_get_devnull(void) {
+    static fs_node_t* cached = 0;
+    if (cached) return cached;
+    fs_node_t* root = fs_get_root();
+    if (!root) return 0;
+    fs_node_t* dev = fs_find_child(root, "DEV");
+    if (!dev) dev = fs_create_dir(root, "DEV");
+    if (!dev) return 0;
+    fs_node_t* n = fs_find_child(dev, "NULL");
+    if (!n) n = fs_create_file(dev, "NULL", 0);
+    if (n) cached = n;
+    return n;
+}
+
 int fs_node_under(fs_node_t* node, fs_node_t* ancestor) {
     int depth = 0;
     while (node && ancestor && depth++ < 64) {
@@ -318,8 +336,26 @@ fs_node_t* fs_resolve_path(const char* path) {
         // an unrelated file that happens to share the prefix.
         if (*path && *path != '/') return 0;
         comp[i] = 0;
-        cur = fs_find_child(cur, comp);
-        if (!cur) return 0;
+        fs_node_t* hit = fs_find_child(cur, comp);
+        if (!hit) {
+            // DOS-style implicit executable extension: an extensionless
+            // final component retries with .ELF appended, so /APPS/ls
+            // resolves /APPS/LS.ELF uniformly for stat/open/exec.
+            int hasdot = 0;
+            for (int k = 0; comp[k]; k++) if (comp[k] == '.') hasdot = 1;
+            while (*path == '/') path++;
+            if (!hasdot && !*path) {
+                char el[FS_MAX_NAME];
+                int cl = 0;
+                while (comp[cl] && cl < FS_MAX_NAME - 5) { el[cl] = comp[cl]; cl++; }
+                el[cl] = '.'; el[cl+1] = 'E'; el[cl+2] = 'L'; el[cl+3] = 'F'; el[cl+4] = 0;
+                hit = fs_find_child(cur, el);
+            }
+            // Not the leaf, or no .ELF fallback — resolution failed.
+            while (*path == '/') path++;
+            if (!hit) return 0;
+        }
+        cur = hit;
     }
     return cur;
 }

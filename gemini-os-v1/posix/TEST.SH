@@ -106,4 +106,16 @@ fi
 (false) 2>/dev/null
 echo "bash-sh: substatus $?"
 
+# external programs: fork+execve+pipe capture+waitpid end-to-end
+echo xout-line > /APPDATA/XOUT.TXT
+XC=$(cat /APPDATA/XOUT.TXT)
+echo "bash-sh: execcat [$XC]"
+ls /APPS/BASH.ELF > /APPDATA/LSO.TXT 2>/dev/null
+echo "bash-sh: execrc $?"
+ls /APPS > /APPDATA/LSD.TXT 2>/dev/null
+echo "bash-sh: execrc-dir $?"
+ls > /APPDATA/LSN.TXT 2>/dev/null
+echo "bash-sh: execrc-bare $?"
+XE=$(/APPS/ECHO.ELF echoext-ok)
+echo "bash-sh: exec-echo [$XE]"
 echo bash-sh: done

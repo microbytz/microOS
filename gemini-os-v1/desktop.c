@@ -4782,6 +4782,30 @@ static void terminal_repaint(window_t* win) {
 }
 
 void launch_terminal() {
+    // The terminal is a real shell: BASH.ELF interactive, attached to a
+    // console window. Input flows keys -> posix stdin ring (ownership is
+    // claimed by bash's first console read); output mirrors fd 1/2 writes
+    // into the console window. Kernel input echo honors the termios echo
+    // flag so readline owns the echo in raw mode.
+    extern int gemini_exe_load_args(fs_node_t*, const char*);
+    extern int gemini_exe_is_valid(fs_node_t*);
+    extern process_t* process_find_by_pid(uint32_t);
+    fs_node_t* apps = fs_find_child(fs_get_root(), "APPS");
+    fs_node_t* bb = apps ? fs_find_child(apps, "BASH.ELF") : 0;
+    if (bb && gemini_exe_is_valid(bb)) {
+        int r = gemini_exe_load_args(bb, "-i");
+        if (r >= 0) {
+            process_t* proc = process_find_by_pid((uint32_t)r);
+            if (proc) {
+                window_t* cw = launch_console_window("TERMINAL");
+                if (cw) {
+                    proc->console_win = cw;
+                    return;
+                }
+            }
+        }
+    }
+    // Fallback: the kernel command processor (no BASH.ELF or spawn failure).
     window_t* win = create_window(100, 100, 500, 350, "TERMINAL");
     if (win) {
         win->type = WINDOW_TYPE_TERMINAL;

@@ -103,6 +103,7 @@ fs_node_t* fs_node_from_handle(uint32_t handle);
 
 // Get (creating if needed) the shared writable directory for ring-3 apps.
 fs_node_t* fs_get_appdata(void);
+fs_node_t* fs_get_devnull(void);
 
 // Returns 1 if `node` is `ancestor` or lives somewhere beneath it.
 int fs_node_under(fs_node_t* node, fs_node_t* ancestor);

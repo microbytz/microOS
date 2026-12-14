@@ -282,7 +282,9 @@ void poll_keyboard() {
                 process_set_stdin_owner(0);
             } else {
                 posix_stdin_push(c);
-                if (owner->console_win) {
+                // Honor the owner's termios echo flag: shells/readline set
+                // raw or noecho modes and echo input themselves.
+                if (owner->console_win && (owner->tty_lflag & TTY_ECHO)) {
                     console_window_write(owner->console_win, &c, 1);
                 }
                 continue;
@@ -902,6 +904,16 @@ void kernel_main() {
             fs_node_t* ptx = fs_find_child(apps, "PIPETEST.ELF");
             if (ptx && gemini_exe_is_valid(ptx))
                 gemini_exe_load_args(ptx, "");
+            // CONTROL: direct-spawn LS.ELF (no execve) — if this crashes the
+            // same as the exec'd ls, the bug is binary-specific not exec.
+            fs_node_t* lsc = fs_find_child(apps, "LS.ELF");
+            if (lsc && gemini_exe_is_valid(lsc))
+                gemini_exe_load_args(lsc, "/APPS/BASH.ELF");
+            // interactive-mode bash driver: pipe-fed bash -i exercising
+            // interactive init/prompt/exit plus external command exec.
+            fs_node_t* stx = fs_find_child(apps, "SHLTEST.ELF");
+            if (stx && gemini_exe_is_valid(stx))
+                gemini_exe_load_args(stx, "");
             // TinyGo/WASI: compiled Go module through wasm3.
             fs_node_t* wm2 = fs_find_child(apps, "WASM.ELF");
             if (wm2 && gemini_exe_is_valid(wm2))

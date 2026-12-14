@@ -293,5 +293,52 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   glob expansion/subshell exit status. Zero panics, no regressions.
 - Deferred: interactive REPL/readline quality (termios is shim-level —
   nojobs.c build means no job control: no Ctrl-Z/fg/bg correctness),
-  signal-encoded wait statuses (kernel records raw codes only), bash malloc
-  uses gemlibc malloc not the bundled one.
+  bash malloc uses gemlibc malloc not the bundled one.
+
+## bash as the terminal shell + native execve (phase 2)
+- SYS_EXECVE is REAL now: syscall.c copies path+argv out of the doomed
+  user image into static kernel buffers (the lin_execve pattern — shared
+  statics, concurrent-exec race accepted/documented), resolves cwd-relative
+  through resolve_user_path, and elf_execve rebuilds the image in place
+  keeping pid/fds/cwd/console. envp is IGNORED — the fixed kernel
+  environment (HOME=/APPDATA PATH=/APPS TERM=gemini) applies to every exec.
+- .ELF IMPLICIT EXTENSION: fs_resolve_path and resolve_user_path both
+  retry an extensionless leaf with .ELF appended (DOS-style), so
+  stat/open/exec of /APPS/ls all resolve /APPS/LS.ELF uniformly. This is
+  REQUIRED for bash — its command search stats every PATH candidate before
+  exec and rejects anything without execute bits; kernel SYS_STAT/SYS_FSTAT
+  now report mode 0777 for *.ELF files, 0666 otherwise (stat_mode_for).
+- /dev/null EXISTS: fs_get_devnull() creates /DEV/NULL lazily; sysimp_write
+  discards writes to it with success and the /APPDATA write sandbox exempts
+  it. Without it every 2>/dev/null redirection failed the whole command.
+- CTOR-WALK TRAP (systemic posix fix): gemlibc c_start walked __CTOR_LIST__
+  but the objcopy pipeline never loads .init_array into a segment ("allocated
+  section not in segment" warnings on every posix ELF), so the list memory
+  is .text-tail garbage — whether an app crashed depended on padding luck
+  (LS.ELF died at the ctor call; cat survived on zeros). Constructors NEVER
+  ran correctly for anyone, so the walk was removed entirely. C++ static
+  initializers do not run — use explicit init functions. If ctor support is
+  ever needed properly, the linker script must place .init_array inside a
+  PT_LOAD segment first.
+- WAIT-STATUS ENCODING (kills the "wait_for: unknown error + Aborting"
+  shell-death cascade): kernel exit_code contract is now 0..255 normal exit
+  (masked at SYS_PROCESS_EXIT/linux exit — posix is 8-bit) vs
+  0x40000000|signo for fatal-signal deaths (isr fault kill, signal.c
+  default/kill paths, SYS_KILL self). Consumers decode in two places:
+  libc waitpid (WIFSIGNALED = low 7 bits vs WIFEXITED = code<<8) and
+  linux.c lin_wait/lin_waitid. BEFORE this fix a child killed by a fault
+  kept exit_code -1, waitpid misread it as an error return, errno stayed
+  nonzero, and bash's nojobs wait_for() abort()ed the whole shell on any
+  crashed command.
+- STDIN HANDOFF: gemlibc waitpid releases console stdin ownership before
+  blocking (SYS_STDIN_RELEASE) so foreground children can claim input on
+  their first read — without it bash held stdin forever and interactive
+  children (python REPL) launched from the shell never received keys.
+  fork() now inherits tty_lflag; kernel key echo honors the owner's
+  TTY_ECHO bit so readline owns echo in raw mode.
+- launch_terminal now spawns BASH.ELF -i attached to a fresh console
+  window (kernel command processor remains as fallback when BASH.ELF is
+  missing). shltest.c boot probe (SHL-T:*) pipe-feeds bash -i: interactive
+  init, prompts, echo/arithmetic, external cat with /dev/null redirect,
+  clean exit. TEST.SH gained external-command markers (bash-sh: execcat/
+  execrc) proving fork+execve+pipe capture end-to-end in script mode.
