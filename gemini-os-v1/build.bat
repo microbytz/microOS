@@ -60,6 +60,16 @@ if exist tools\build_python.py (
     )
 )
 
+REM Compile GNU bash native port - BASH.ELF lands in posix/ and is injected
+REM into /APPS alongside the other prebuilts.
+if exist tools\build_bash.py (
+    python tools\build_bash.py
+    if !errorlevel! neq 0 (
+        echo Error building bash
+        exit /b !errorlevel!
+    )
+)
+
 REM Build third-party apps (.GEXE) and generate fs_snapshot.c for /APPS
 if exist tools\build_apps.py (
     python tools\build_apps.py

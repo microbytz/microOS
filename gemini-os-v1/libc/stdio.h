@@ -37,6 +37,7 @@ FILE* freopen(const char* path, const char* mode, FILE* f);
 int   fgetc(FILE* f);
 int   getc(FILE* f);
 int   fputc(int c, FILE* f);
+int   putc(int c, FILE* f);
 int   feof(FILE* f);
 int   ferror(FILE* f);
 void  clearerr(FILE* f);

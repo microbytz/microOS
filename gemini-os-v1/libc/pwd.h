@@ -6,6 +6,8 @@ extern "C" {
 struct passwd {
     char* pw_name;
     char* pw_dir;
+    char* pw_gecos;
+    char* pw_shell;
     int   pw_uid;
     int   pw_gid;
 };

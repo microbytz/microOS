@@ -176,7 +176,7 @@ def main():
                path.upper().endswith(('.ELF', '.DLL', '.EXE', '.JS', '.WASM',
                                       '.PAK', '.COM', '.TXT', '.INI', '.VID',
                                       '.HLP', '.DAT', '.GLY', '.Z3', '.Z5',
-                                      '.PY', '.BAS', '.LUA', '.TS',
+                                      '.SH', '.PY', '.BAS', '.LUA', '.TS',
                                       '.H', '.O', '.A')):
                 gexes.append(path)
             elif os.path.isdir(path):

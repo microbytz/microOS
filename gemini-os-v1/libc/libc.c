@@ -5,6 +5,9 @@
 
 #include "glibc_min.h"
 #include "stdio.h"
+#include "stdarg.h"
+#include "fcntl.h"
+#include "unistd.h"
 #include "stdlib.h"
 #include "time.h"
 #include "netdb.h"
@@ -412,6 +415,8 @@ int pause(void) {
 
 int fork(void)  { return (int)__syscall1(SYS_FORK, 0); }
 
+int putc(int c, FILE* f) { return fputc(c, f); }
+
 // ---------------- pthreads (clone-style: shared address space) ----------------
 typedef unsigned pthread_t;
 typedef struct { void* stack; unsigned stack_size; } pthread_attr_t;
@@ -623,6 +628,13 @@ const char* strerror(int e) {
 }
 
 // more stdio
+int vfprintf(FILE* f, const char* fmt, void* ap) {
+    char buf[1024];
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    if (n > 0) fputs(buf, f);
+    return n;
+}
+
 int fprintf(FILE* f, const char* fmt, ...) {
     char buf[512];
     int n = vsnprintf(buf, sizeof(buf), fmt, (void*)(&fmt + 1));
@@ -981,6 +993,7 @@ int unsetenv(const char* name) {
         }
     return 0;
 }
+long timezone = 0;
 void tzset(void) {}
 int64_t __moddi3(int64_t n, int64_t d) {
     int64_t r;
@@ -1057,7 +1070,7 @@ struct passwd* getpwuid(int uid) {
     static struct passwd pw;
     static char n[] = "user", d[] = "/";
     pw.pw_name = n; pw.pw_dir = d; pw.pw_uid = 0; pw.pw_gid = 0;
-    return &pw;
+    pw.pw_gecos = "root"; pw.pw_shell = "/APPS/BASH.ELF"; return &pw;
 }
 struct passwd* getpwnam(const char* name) { (void)name; return getpwuid(0); }
 int strcasecmp(const char* a, const char* b) {
@@ -1516,10 +1529,16 @@ clock_t clock(void) {
     return t.tms_utime + t.tms_stime;
 }
 int fcntl(int fd, int cmd, ...) {
-    (void)fd;
-    // Sockets are poll-mode by design — O_NONBLOCK is always in effect, so
-    // F_SETFL/F_GETFL succeed trivially.
-    if (cmd == 3 || cmd == 4) return 0;    // F_GETFL / F_SETFL
+    va_list ap; va_start(ap, cmd); int arg = va_arg(ap, int); va_end(ap);
+    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+        int nfd = dup(fd);
+        if (nfd >= 0 && nfd < arg) { int r = dup2(fd, arg); close(nfd); return r < 0 ? -1 : arg; }
+        return nfd;
+    }
+    if (cmd == F_GETFD) return 0;
+    if (cmd == F_SETFD) return 0;
+    if (cmd == F_GETFL) return 0;
+    if (cmd == F_SETFL) return 0;
     return 0;
 }
 #include "sys/socket.h"

@@ -894,6 +894,10 @@ void kernel_main() {
             fs_node_t* cpy2 = fs_find_child(apps, "PYTHON.ELF");
             if (cpy2 && gemini_exe_is_valid(cpy2))
                 gemini_exe_load_args(cpy2, "/APPS/PYSCRIPT.PY");
+            // GNU bash boot test: native posix shell, script mode.
+            fs_node_t* shx = fs_find_child(apps, "BASH.ELF");
+            if (shx && gemini_exe_is_valid(shx))
+                gemini_exe_load_args(shx, "/APPS/TEST.SH");
             // TinyGo/WASI: compiled Go module through wasm3.
             fs_node_t* wm2 = fs_find_child(apps, "WASM.ELF");
             if (wm2 && gemini_exe_is_valid(wm2))

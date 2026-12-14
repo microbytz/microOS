@@ -1,8 +1,8 @@
 #ifndef WCTYPE_H
 #define WCTYPE_H
 #include <ctype.h>
-typedef int wint_t;
-typedef int wctype_t;
+typedef unsigned int wint_t;
+typedef unsigned int wctype_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
