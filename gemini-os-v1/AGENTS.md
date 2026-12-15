@@ -380,3 +380,29 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
 - pmm.c reserve loop for the 128-136MB alias range is clipped to MAX_PAGES
   (the unclipped version wrote past the bitmap end under the 128MB cap,
   corrupting adjacent kernel BSS).
+
+## memory expansion to 256MB (DONE — boot16 era)
+- PMM cap raised 128 -> 256MB; paging_init identity map extended 32 -> 64
+  tables; QEMU must boot with -m 256. Free post-fs: ~182MB (was ~67MB);
+  full test burst completes with ~145MB still free (was exact-zero OOM).
+- THE USER HEAP COLLISION (the first attempt's killer): the user heap is a
+  FIXED virtual region. At 160-192MB (0x0A000000) it sat inside the
+  extended identity map — process pgdirs inherit those entries as shared
+  supervisor kernel mappings, so sbrk wrote user PTEs INTO the shared
+  kernel page tables, corrupting the identity map system-wide. Symptom:
+  non-deterministic legacy-binary faults at EIP-in-mmalloc writing
+  sbrk-result+4 (CR2=0x0A000004), then a kernel wedge.
+- FIX: heap moved to 0x40000000-0x42000000 (indices 256-258) — above both
+  the identity map (ends 256MB) and the linux mmap ceiling. Touchpoints:
+  process.c heap_next_va init (2 sites), syscall.c sysimp_sbrk bounds +
+  SYS_MEM_ALLOC bounds, linux.c lin_brk lower bound, posix/winebox.c SEH
+  validation (user memory is now NON-CONTIGUOUS: image+stack at
+  0x08000000-0x09000000, heap at 0x40000000-0x42000000).
+- The physical reserve covers exactly the carved span 128-140MB (pgdir
+  indices 32-34: user image + stack). Extending it to 140MB (not just
+  136MB) was the other half of the first attempt's failure.
+- Virtual layout reference: image 128-136MB, stack 136MB+, heap
+  0x40000000+32MB, linux mmap top-down below 0x40000000 floor 0x10000000.
+- ALL MEMTRIM gates restored — full regression coverage is back.
+- winebox.c contains non-UTF8 bytes (smart quotes in comments) — patch it
+  in BINARY mode only; a utf-8 errors=replace write corrupts it.

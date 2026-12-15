@@ -108,7 +108,7 @@ typedef struct __attribute__((packed)) {
 #define L_S_IFCHR 0020000
 
 // mmap region: top-down under 0x40000000, well clear of the user image
-// (0x08000000), stack (0x08800000) and heap (0x0A000000-0x0C000000).
+// (0x08000000), stack (0x08800000) and heap (0x40000000-0x42000000).
 #define L_MMAP_CEILING 0x40000000u
 #define L_MMAP_FLOOR   0x10000000u
 
@@ -370,7 +370,7 @@ static int32_t lin_getdents(process_t* cur, uint32_t fdno, uint32_t ubuf,
 // brk(addr): Linux returns the current break after the call — the new break
 // on success, the old one on failure (never -1/errno).
 static uint32_t lin_brk(process_t* cur, uint32_t addr) {
-    if (addr < 0x0A000000) return cur->heap_next_va;
+    if (addr < 0x40000000) return cur->heap_next_va;
     int32_t incr = (int32_t)(addr - cur->heap_next_va);
     if (incr != 0 && sysimp_sbrk(cur, incr) < 0) return cur->heap_next_va;
     return addr ? addr : cur->heap_next_va;

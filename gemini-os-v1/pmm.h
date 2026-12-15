@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 #define PAGE_SIZE 4096
-#define MAX_MEM_MB 128
+#define MAX_MEM_MB 256
 #define MAX_PAGES (MAX_MEM_MB * 1024 * 1024 / PAGE_SIZE)
 #define BITMAP_SIZE (MAX_PAGES / 8)
 

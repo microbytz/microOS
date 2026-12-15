@@ -42,11 +42,11 @@ void paging_init() {
     }
     memset(page_directory, 0, PAGE_SIZE);
 
-    // Identity-map the whole PMM-managed range (128MB, 32 page tables).
+    // Identity-map the whole PMM-managed range (256MB, 64 page tables).
     // pmm_alloc_page returns physical addresses used as direct pointers, so
     // every managed page must be mapped — previously only the first 16MB was
     // and any allocation above it faulted on first touch.
-    for (uint32_t i = 0; i < 32; i++) {
+    for (uint32_t i = 0; i < 64; i++) {
         uint32_t* page_table = (uint32_t*)pmm_alloc_low_page();
         if (!page_table) {
             kernel_panic("paging: unable to allocate kernel page table");

@@ -448,7 +448,7 @@ uint32_t process_create_user_segments_ex(const char* name, const user_seg_t* seg
     proc->user_cs = CODE_USER_SEG | 3;
     proc->user_ss = DATA_USER_SEG | 3;
     proc->user_entry = entry_va;
-    proc->heap_next_va = 0x0A000000;   // user heap region start (160MB)
+    proc->heap_next_va = 0x40000000;   // user heap region start (1GB) — above the 256MB identity map and the linux mmap ceiling
     proc->cwd = 0;
     proc->console_win = 0;
     proc->stdin_eof = 0;
@@ -729,7 +729,7 @@ uint32_t process_exec_replace(process_t* proc, const user_seg_t* segs,
 
     // Reset per-image state; keep pid/parent/fds/cwd/console.
     proc->user_entry = entry_va;
-    proc->heap_next_va = 0x0A000000;
+    proc->heap_next_va = 0x40000000;
     proc->linux_mmap_top = 0x40000000;
     memset(proc->linux_mmaps, 0, sizeof(proc->linux_mmaps));
     proc->tls_present = 0;

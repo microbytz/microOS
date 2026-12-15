@@ -19,7 +19,7 @@ void pmm_init(uint32_t start_addr) {
     // Simplest correct policy: never hand them out at all.
     // NOTE: clipped to MAX_PAGES — under the 128MB cap this entire range is
     // beyond the bitmap and the writes would corrupt adjacent kernel BSS.
-    for (uint32_t i = 0x08000000 / PAGE_SIZE; i < 0x08800000 / PAGE_SIZE && i < MAX_PAGES; i++) {
+    for (uint32_t i = 0x08000000 / PAGE_SIZE; i < 0x08C00000 / PAGE_SIZE && i < MAX_PAGES; i++) {
         pmm_bitmap[i / 8] |= (1 << (i % 8));
     }
 

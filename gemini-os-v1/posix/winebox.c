@@ -916,7 +916,7 @@ static int seh_dispatch(wb_exc_rec_t* rec, wb_ctx_t* ctx){
 	int walks = 0;
 	while(err != 0xFFFFFFFFu && walks++ < 1024){
 		// registration records must live in the user region
-		if(err < 0x08000000u || err >= 0x0C000000u) break;
+		if(!((err >= 0x08000000u && err < 0x09000000u) || (err >= 0x40000000u && err < 0x42000000u))) break;
 		unsigned* r = (unsigned*)err;
 		int (*fn)(wb_exc_rec_t*, unsigned, wb_ctx_t*, unsigned) =
 			(void*)r[1];
@@ -930,7 +930,7 @@ static void seh_unwind(unsigned target, wb_exc_rec_t* rec, wb_ctx_t* ctx){
 	unsigned err = ((volatile unsigned*)teb)[0];
 	int walks = 0;
 	while(err != 0xFFFFFFFFu && err != target && walks++ < 1024){
-		if(err < 0x08000000u || err >= 0x0C000000u) break;
+		if(!((err >= 0x08000000u && err < 0x09000000u) || (err >= 0x40000000u && err < 0x42000000u))) break;
 		unsigned* r = (unsigned*)err;
 		rec->flags |= WB_SEH_UNWINDING;
 		int (*fn)(wb_exc_rec_t*, unsigned, wb_ctx_t*, unsigned) =

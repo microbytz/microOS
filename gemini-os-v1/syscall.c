@@ -562,7 +562,7 @@ int32_t sysimp_sbrk(process_t* cur, int32_t incr) {
     uint32_t old = cur->heap_next_va;
     if (incr == 0) return (int32_t)old;
     int64_t nb = (int64_t)old + incr;
-    if (nb < 0x0A000000 || nb > 0x0C000000) return -1;
+    if (nb < 0x40000000 || nb > 0x42000000) return -1;
     if (incr > 0) {
         // Map only the pages BEYOND the last already-mapped page:
         // heap_next_va is byte-exact, so its page may be live heap —
@@ -906,9 +906,9 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             // heap_next_va is byte-exact (SYS_SBRK) — round the base UP so
             // we never remap the live page containing the current break.
             uint32_t base = (cur->heap_next_va + 4095u) & ~4095u;
-            // Cap the user heap region at 32MB (0x0A000000-0x0C000000).
+            // Cap the user heap region at 32MB (0x40000000-0x42000000).
             // Compare as a difference — base + bytes wraps for huge arg1.
-            if (base >= 0x0C000000 || bytes > 0x0C000000 - base) { ret = 0; break; }
+            if (base >= 0x42000000 || bytes > 0x42000000 - base) { ret = 0; break; }
             uint32_t* pd = (uint32_t*)process_get_page_directory();
             uint32_t mapped = 0;
             for (uint32_t off = 0; off < bytes; off += 4096) {
