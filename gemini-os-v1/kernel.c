@@ -289,6 +289,27 @@ void poll_keyboard() {
                 }
                 continue;
             }
+        } else {
+            // Typeahead preservation: no owner right now, but a shell that
+            // released stdin for its foreground child leaves a sticky
+            // session — keys typed while the command runs still queue in
+            // the ring (posix tty input queue semantics) instead of being
+            // scattered into whatever desktop window happens to be focused.
+            extern uint32_t process_stdin_session(void);
+            extern void process_clear_stdin_session(void);
+            extern process_t* process_find_by_pid(uint32_t pid);
+            extern void console_window_write(window_t* win, const char* buf, uint32_t len);
+            uint32_t sp = process_stdin_session();
+            process_t* sess = sp ? process_find_by_pid(sp) : 0;
+            if (sess && sess->state != PROCESS_STATE_TERMINATED) {
+                posix_stdin_push(c);
+                if (sess->console_win && (sess->tty_lflag & TTY_ECHO)) {
+                    console_window_write(sess->console_win, &c, 1);
+                }
+                continue;
+            } else if (sp) {
+                process_clear_stdin_session();   // dead session — flush junk
+            }
         }
 
         // Route keyboard input to active window

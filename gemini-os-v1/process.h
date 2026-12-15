@@ -183,6 +183,8 @@ uint32_t process_stdin_owner(void);
 void     process_set_stdin_owner(uint32_t pid);
 void     process_release_stdin(void);
 int      posix_stdin_push(char c);
+uint32_t process_stdin_session(void);
+void     process_clear_stdin_session(void);
 int      posix_stdin_pop(void);
 int      posix_stdin_has_data(void);
 // Zombie bookkeeping: on termination a record (pid, exit_code) is stored so

@@ -98,7 +98,15 @@ int main(int argc, char** argv) {
     //    erases one char mid-line; expect bash error or garbled output —
     //    evidence is in the redisplay bytes themselves.
     feed("echo ugh\x1b[D\x1b[D\x1b[D\x7f\n", 4000);
-    // 8. exit
+    // 8. typeahead: keys injected while an external command runs must
+    //    survive the stdin-release window — ls of /APPS is multi-second
+    //    under TCG, so a 600ms-later injection lands mid-command.
+    //    Expect both ta-one and ta-two in the output (pre-fix: lost).
+    feed("ls /APPS > /dev/null\n", 600);
+    feed("echo ta-one\n", 3500);
+    feed("ls /APPS > /dev/null\n", 600);
+    feed("echo ta-two\n", 3500);
+    // 9. exit
     feed("exit\n", 2000);
 
     int status = 0;

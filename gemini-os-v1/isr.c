@@ -36,6 +36,22 @@ uint32_t isr_handler(registers_t* r) {
         serial_write_string("Page Fault CR2=");
         serial_write_hex(cr2);
         serial_write_string("\r\n");
+        // Decode CR2 through the CURRENT cr3 so a kernel fault shows exactly
+        // which paging-structure level is missing/stale.
+        uint32_t cr3;
+        __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+        uint32_t* pd = (uint32_t*)cr3;
+        uint32_t pde = pd[cr2 >> 22];
+        serial_write_string("PF-dec: cr3=");
+        serial_write_hex(cr3);
+        serial_write_string(" pde=");
+        serial_write_hex(pde);
+        if (pde & 1) {
+            uint32_t* pt = (uint32_t*)(pde & 0xFFFFF000);
+            serial_write_string(" pte=");
+            serial_write_hex(pt[(cr2 >> 12) & 1023]);
+        }
+        serial_write_string("\r\n");
     }
 
     // Kernel-mode faults wedge the boot with zero context — walk the ebp

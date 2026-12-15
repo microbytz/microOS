@@ -111,6 +111,7 @@ typedef struct __attribute__((packed)) {
 // (0x08000000), stack (0x08800000) and heap (0x40000000-0x42000000).
 #define L_MMAP_CEILING 0x40000000u
 #define L_MMAP_FLOOR   0x10000000u
+#define L_SCRATCH_VA   0x44000000u   // one transient sendfile page; outside mmap+heap
 
 // The PIT is never reprogrammed, so timer_ticks runs at the BIOS default
 // ~18.2 Hz (same 18-ticks-per-second constant syscall.c uses for alarm()).
@@ -406,7 +407,13 @@ static int32_t lin_mmap2(process_t* cur, uint32_t addr, uint32_t len,
     uint32_t base;
     if (flags & 0x10 /*MAP_FIXED*/) {
         base = addr & ~4095u;
-        if (base < 0x08000000 || base + bytes < base) return lin_err(22);
+        // Never accept a fixed user mapping inside the 0-256MB physical
+        // identity range. Process PDs share the kernel page tables there so
+        // fork() can copy through physical addresses; writing a user PTE into
+        // one of those shared tables corrupts the identity map itself.
+        if (base < L_MMAP_FLOOR || base + bytes < base) return lin_err(22);
+        if (base < L_SCRATCH_VA + 4096u && L_SCRATCH_VA < base + bytes)
+            return lin_err(22);     // reserved transient sendfile page
     } else {
         if (cur->linux_mmap_top < L_MMAP_FLOOR ||
             bytes > cur->linux_mmap_top - L_MMAP_FLOOR) return lin_err(12);
@@ -497,6 +504,11 @@ static int32_t lin_munmap(process_t* cur, uint32_t addr, uint32_t len) {
     uint32_t bytes = (len + 4095u) & ~4095u;
     uint32_t end = addr + bytes;
     if (end < addr) return lin_err(22);                   // wraparound
+    // mmap owns only the high arena. Without this bound a user munmap of an
+    // identity-range VA would walk the SHARED kernel page table and free the
+    // physical frame named by the identity PTE — instant PMM/page-table
+    // corruption even though no user mapping was ever installed there.
+    if (addr < L_MMAP_FLOOR) return lin_err(22);
     uint32_t* pd = (uint32_t*)process_get_page_directory();
     for (uint32_t va = addr; va < end; va += 4096) {
         uint32_t pde = pd[va >> 22];
@@ -977,10 +989,12 @@ static int32_t lin_sendfile_impl(process_t* cur, uint32_t out_fd, uint32_t in_fd
     proc_fd_t* fi = &cur->fd_table[in_fd];
     if (!fi->in_use || fi->is_console || fi->is_pipe) return lin_err(22);
     // sysimp_read/write require PAGE_USER buffers — pump through a scratch
-    // user page then unmap it. The VA must sit OUTSIDE the mmap arena:
-    // L_MMAP_CEILING-4096 is exactly where lin_mmap2 hands out its first
-    // allocation, so a scratch page there would clobber a real mapping.
-    uint32_t scratch = L_MMAP_FLOOR - 4096;              // 0x0FFFF000
+    // user page then unmap it. The VA must stay outside the physical
+    // identity map, the top-down mmap arena, and the heap. In particular
+    // L_MMAP_FLOOR-4096 (0x0FFFF000) is inside the shared identity PTs:
+    // using it overwrites the identity PTE for physical page 0x0FFFF000, and
+    // fork() later faults when pmm hands that page out as a copy destination.
+    uint32_t scratch = L_SCRATCH_VA;
     uint32_t* pd = (uint32_t*)process_get_page_directory();
     uint32_t phys = (uint32_t)pmm_alloc_page();
     if (!phys) return lin_err(12);

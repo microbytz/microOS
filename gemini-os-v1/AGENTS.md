@@ -358,8 +358,8 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   smart redisplay), up-arrow history recall (rl-42 executed twice),
   ctrl+U line kill, ctrl+A/ctrl+E insertion (Xecho midY executed),
   tab completion partial-expand+bel on ambiguous (correct behavior).
-- TERM=gemini was already in elf_execve's fixed env; added inline TERMCAP
-  entry there (elf.c) matching the desktop console CSI subset. Vendor
+- TERM=gemini plus inline TERMCAP are now in both the initial-spawn and
+  execve fixed environments (elf.c), matching the desktop console CSI subset. Vendor
   termcap.c rule: inline TERMCAP only used when TERM matches the entry
   name. ioctl() always returns -1 so readline falls back to termcap
   co/li — intended.
@@ -373,12 +373,15 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   F-keys ESC OP.., keypad.
 - isr.c: kernel-mode faults now print an ebp frame walk ('kernel-fault
   stack') — the 0x0FFFF000 wedge-class crashes finally leave evidence.
-- KNOWN GAP (typeahead loss): keys typed while bash runs an external
-  command are LOST — bash releases stdin ownership for the fg child
-  (SYS_STDIN_RELEASE), the key router sees owner==0 and routes to
-  desktop windows. rltest chunk loss under load proved it. Proper fix
-  needs fg-process-group awareness or queue-always semantics in the
-  router; documented, not yet fixed.
+- TYPEAHEAD FIXED: process.c keeps a sticky stdin session when bash
+  releases ownership for a foreground child; while owner==0 the router
+  still queues keys in the posix ring (and echoes to the shell console)
+  instead of scattering them into desktop windows. Claiming from the
+  unowned state no longer flushes the ring. rltest now injects two
+  commands while ls /APPS is running; boot evidence showed both ta-one
+  and ta-two executed and RL-T reaped bash status 0. Remaining caveat:
+  input going to interactive foreground children is still governed by
+  first-read ownership, not a real process-group tty layer.
 - DEFERRED: SGR color rendering in console ('m' CSI currently dropped —
   ls colorizes but console shows no colors); job control (nojobs build);
   stdin is a single global ring — one owner system-wide, so multiple
@@ -445,6 +448,15 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   136MB) was the other half of the first attempt's failure.
 - Virtual layout reference: image 128-136MB, stack 136MB+, heap
   0x40000000+32MB, linux mmap top-down below 0x40000000 floor 0x10000000.
+- SENDFILE/SHARED-PT FORK CRASH (root-caused): lin_sendfile used a scratch
+  VA at 0x0FFFF000, inside pgdir index 63's SHARED identity PT. Installing
+  that user PTE overwrote the identity PTE for physical page 0x0FFFF000;
+  when pmm later handed that exact page to fork() as a copy destination,
+  memcpy through the identity map faulted in kernel mode. Fix: scratch moved
+  to L_SCRATCH_VA 0x44000000; MAP_FIXED below 0x10000000 and munmap of the
+  identity range are rejected; SYS_MAP_LOW_PAGE is restricted to the private
+  cloned PDEs 0-3 (<16MB); paging.c panics loudly on any future user mapping
+  into shared identity VA space outside indices 0-3 and 32-34.
 - ALL MEMTRIM gates restored — full regression coverage is back.
 - winebox.c contains non-UTF8 bytes (smart quotes in comments) — patch it
   in BINARY mode only; a utf-8 errors=replace write corrupts it.

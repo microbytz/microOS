@@ -8,6 +8,20 @@ static uint32_t* kernel_page_directory;
 static void map_page_in_directory(uint32_t* directory, uint32_t virt, uint32_t phys, uint32_t flags) {
     uint32_t pd_index = virt >> 22;
     uint32_t pt_index = (virt >> 12) & 0x03FF;
+
+    // Process address spaces share the kernel's identity PTs for 16-256MB
+    // (except the carved user image/stack indices 32-34). Installing a user
+    // PTE anywhere else in that span edits the shared kernel tables and
+    // destroys the physical identity map; the sendfile scratch page at
+    // 0x0FFFF000 caused exactly this class of fork() crash. Refuse loudly.
+    if (kernel_page_directory && directory != kernel_page_directory &&
+        virt < 0x10000000u && !(pd_index < 4 || (pd_index >= 32 && pd_index <= 34))) {
+        serial_write_string("paging: user map into shared identity va=");
+        serial_write_hex(virt);
+        serial_write_string("\r\n");
+        kernel_panic("paging: user mapping would corrupt identity map");
+    }
+
     uint32_t pde = directory[pd_index];
     uint32_t* pt;
 

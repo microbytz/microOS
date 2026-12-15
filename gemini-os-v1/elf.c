@@ -205,7 +205,13 @@ int elf_execve(process_t* cur, fs_node_t* file, const char* const* argv_v,
     uint32_t entry = elf_parse(file, segs, &nsegs, &is_linux, &needs_interp, &aux);
     if (!entry) return -2;
     if (needs_interp) return -8;                          // ENOEXEC
-    static const char* envp[] = { "HOME=/APPDATA", "PATH=/APPS", "TERM=gemini", 0 };
+    static const char* envp[] = {
+        "HOME=/APPDATA", "PATH=/APPS", "TERM=gemini",
+        "TERMCAP=gemini|gemini console:am:co#80:li#24:"
+        "cr=^M:le=^H:nd=\E[C:up=\E[A:do=\E[B:"
+        "ce=\E[K:cl=\E[H\E[2J:ho=\E[H:cm=\E[%i%d;%dH:",
+        0
+    };
     uint32_t sp = process_exec_replace(cur, segs, nsegs, entry,
                                        ELF_STACK_PAGES, argv_v, envp,
                                        is_linux ? &aux : NULL, file->name);

@@ -30,27 +30,42 @@ static uint32_t current_pid = 0;
 static char stdin_ring[STDIN_RING_SIZE];
 static uint32_t stdin_head, stdin_tail;
 static uint32_t stdin_owner_pid = 0;
+// Sticky console session: a shell that hands stdin off for a foreground
+// child remains the typeahead target — keys typed while the command runs
+// still queue in the ring instead of falling through to desktop windows.
+static uint32_t stdin_session_pid = 0;
 
 uint32_t process_stdin_owner(void) { return stdin_owner_pid; }
+uint32_t process_stdin_session(void) { return stdin_session_pid; }
+void process_clear_stdin_session(void) {
+    stdin_session_pid = 0;
+    stdin_head = stdin_tail = 0;
+}
 
 void process_set_stdin_owner(uint32_t pid) {
     // Never steal stdin from a live owner — ownership transfers only when the
     // console is unowned or the previous owner has exited.
     if (stdin_owner_pid && stdin_owner_pid != pid &&
         process_is_alive(stdin_owner_pid)) return;
-    // Flush the ring when ownership changes so a new owner can't read
-    // keystrokes typed for the previous process.
     if (stdin_owner_pid != pid) {
-        stdin_head = stdin_tail = 0;
+        // Flush the ring when ownership changes hands between processes —
+        // EXCEPT when claiming from the unowned state: bytes queued while
+        // unowned are typeahead from a shell's foreground handoff window
+        // and belong to whatever reads next (posix tty queue semantics).
+        if (stdin_owner_pid != 0)
+            stdin_head = stdin_tail = 0;
         stdin_owner_pid = pid;
     }
 }
 
 // The current owner hands stdin off (a shell yielding to a foreground
-// child). The next reader claims it as usual.
+// child). The next reader claims it as usual; the owner is remembered as
+// the sticky session so typeahead during the command is not lost.
 void process_release_stdin(void) {
-    if (current_process && stdin_owner_pid == current_process->pid)
+    if (current_process && stdin_owner_pid == current_process->pid) {
+        stdin_session_pid = stdin_owner_pid;
         stdin_owner_pid = 0;
+    }
 }
 
 // Push a typed char into the console-owner's stdin ring (called by the
@@ -78,6 +93,10 @@ void process_console_closed(process_t* p) {
     p->stdin_eof = 1;
     if (stdin_owner_pid == p->pid) {
         stdin_owner_pid = 0;
+        stdin_head = stdin_tail = 0;
+    }
+    if (stdin_session_pid == p->pid) {
+        stdin_session_pid = 0;
         stdin_head = stdin_tail = 0;
     }
 }

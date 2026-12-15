@@ -1578,15 +1578,19 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         case SYS_MAP_LOW_PAGE: {
             // winebox: map one zeroed user-writable page at a fixed low VA
             // (below USER_BASE) for the fake TEB/PEB — flat-fs makes fs:[x]
-            // land there. arg1 = VA (must be page-aligned, < USER_BASE).
+            // land there. arg1 = VA (must be page-aligned, < 16MB).
             process_t* cur2 = process_get_current();
             if (!cur2 || !cur2->is_user) { ret = (uint32_t)-1; break; }
-            if (arg1 & (PAGE_SIZE - 1) || arg1 >= 0x08000000u) { ret = (uint32_t)-22; break; }
+            // Only PDEs 0-3 are private per-process clones. Low pages at or
+            // above 16MB would be written into the SHARED identity page
+            // tables and corrupt the kernel physical map (same failure class
+            // as the sendfile scratch-page bug).
+            if (arg1 & (PAGE_SIZE - 1) || arg1 >= 0x01000000u) { ret = (uint32_t)-22; break; }
             uint32_t* pd = (uint32_t*)process_get_page_directory();
             uint32_t phys = (uint32_t)pmm_alloc_page();
             if (!phys) { ret = (uint32_t)-12; break; }
-            // The low VAs sit under PDE 0, which is a supervisor-flagged
-            // clone of the kernel identity page table — promote the PDE to
+            // These low VAs sit under PDEs 0-3, which are supervisor-flagged
+            // private clones of the kernel identity page tables — promote the PDE to
             // PAGE_USER (per-PTE U/S still gates; only the mapped page
             // becomes ring-3 reachable).
             pd[arg1 >> 22] |= PAGE_USER;
