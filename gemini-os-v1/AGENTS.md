@@ -343,6 +343,48 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   clean exit. TEST.SH gained external-command markers (bash-sh: execcat/
   execrc) proving fork+execve+pipe capture end-to-end in script mode.
 
+
+## Interactive bash / readline polish (phase 3) — VERIFIED
+- posix/rltest.c is the interactive observability rig: child execve's
+  bash -i inheriting CONSOLE fds (isatty(0)=true -> real readline path,
+  unlike shltest whose pipe stdin disables it); parent injects keystrokes
+  through SYS_KBD_INJECT (syscall 83) — bytes enter the keyboard ring
+  exactly as typed, exercising kernel routing/echo/ISIG. bash stdout
+  mirrors to serial (console fd writes always do), so every readline
+  redisplay byte is observable in the boot log. Kernel burst spawns it
+  right after SHLTEST. Warmup probes are mandatory: keys injected before
+  bash's first read() have no stdin owner and fall to desktop windows.
+- Boot-verified editing features: per-char echo, erase (<08>space<08>
+  smart redisplay), up-arrow history recall (rl-42 executed twice),
+  ctrl+U line kill, ctrl+A/ctrl+E insertion (Xecho midY executed),
+  tab completion partial-expand+bel on ambiguous (correct behavior).
+- TERM=gemini was already in elf_execve's fixed env; added inline TERMCAP
+  entry there (elf.c) matching the desktop console CSI subset. Vendor
+  termcap.c rule: inline TERMCAP only used when TERM matches the entry
+  name. ioctl() always returns -1 so readline falls back to termcap
+  co/li — intended.
+- libc getcwd(NULL,0) now mallocs (posix/glibc behavior) — bash's
+  xgetcwd needs it; the 'shell-init: error retrieving current directory'
+  noise on every bash launch is gone (verified zero in boot log).
+- desktop.c con_ansi_putc now blanks the cell before drawing a glyph —
+  win_draw_string skips spaces entirely, so overwrite-redisplay left
+  ghost pixels of the previous char (readline erase, curses repaint).
+- Keyboard layer already emits proper ANSI: arrows ESC[A/B/C/D,
+  F-keys ESC OP.., keypad.
+- isr.c: kernel-mode faults now print an ebp frame walk ('kernel-fault
+  stack') — the 0x0FFFF000 wedge-class crashes finally leave evidence.
+- KNOWN GAP (typeahead loss): keys typed while bash runs an external
+  command are LOST — bash releases stdin ownership for the fg child
+  (SYS_STDIN_RELEASE), the key router sees owner==0 and routes to
+  desktop windows. rltest chunk loss under load proved it. Proper fix
+  needs fg-process-group awareness or queue-always semantics in the
+  router; documented, not yet fixed.
+- DEFERRED: SGR color rendering in console ('m' CSI currently dropped —
+  ls colorizes but console shows no colors); job control (nojobs build);
+  stdin is a single global ring — one owner system-wide, so multiple
+  concurrent shells can't each have input focus (pty layer is its own
+  project).
+
 ## struct stat size mismatch landmine (FIXED — keep it fixed)
 - TWO copies of sys/stat.h exist: libc/sys/stat.h (used by libc.c, bash,
   python — 52-byte struct with posix extension fields) and posix/sys/stat.h

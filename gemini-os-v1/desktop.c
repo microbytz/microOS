@@ -3344,6 +3344,11 @@ static void con_ansi_putc(window_t* win, terminal_state_t* st, char ch,
     else {
         con_grid_put(st, (int)st->cursor_row, (int)st->cursor_col, ch, max_rows);
         char tmp[2] = {ch, '\0'};
+        // Blank the cell first: win_draw_string skips spaces entirely, so
+        // overwrite-redisplay (readline erase, curses repaint) would leave
+        // the previous glyph's pixels visible underneath the new char.
+        win_fill_rect(win, (int)st->cursor_col * 8 + 5,
+                      (int)st->cursor_row * 10 + 5, 8, 10, COLOR_BLACK);
         win_draw_string(win, (int)st->cursor_col * 8 + 5,
                         (int)st->cursor_row * 10 + 5, tmp, color);
         st->cursor_col++;

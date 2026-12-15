@@ -38,6 +38,24 @@ uint32_t isr_handler(registers_t* r) {
         serial_write_string("\r\n");
     }
 
+    // Kernel-mode faults wedge the boot with zero context — walk the ebp
+    // frame chain so the serial log carries a call stack. Validated against
+    // the kernel's low-memory flat image; stops at the first insane frame.
+    if ((r->cs & 3) == 0) {
+        uint32_t ebp = r->ebp;
+        serial_write_string("ISR: kernel-fault stack");
+        for (int f = 0; f < 8; f++) {
+            if (ebp < 0x100000 || ebp > 0x0FFFFF00 || (ebp & 3)) break;
+            uint32_t* fr = (uint32_t*)ebp;
+            uint32_t ret = fr[1];
+            if (ret < 0x200000 || ret > 0x600000) break;
+            serial_write_string(" ");
+            serial_write_hex(ret);
+            ebp = fr[0];
+        }
+        serial_write_string("\r\n");
+    }
+
     // Faults raised while running ring-3 code kill the offending process
     // instead of freezing the whole OS.
     if ((r->cs & 3) == 3) {

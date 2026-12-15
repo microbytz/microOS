@@ -158,7 +158,18 @@ int elf_load_args(fs_node_t* file, const char* argline) {
         if (bi < sizeof(argbuf)) argbuf[bi] = 0;   // bi may already be == sizeof
     }
     argv_v[argc_v] = 0;
-    static const char* envp[] = { "HOME=/APPDATA", "PATH=/APPS", "TERM=gemini", 0 };
+    // The inline TERMCAP entry matches the desktop console's ANSI subset:
+    // le=backspace, nd/up/down = CSI C/A/B, ce = CSI K, cl/ho home + CSI 2J,
+    // cm = row;col H. No insert/delete-char caps — readline falls back to
+    // reprinting the line tail, which the console renders fine. Entry name
+    // matches TERM so vendor termcap.c uses it without any /etc/termcap file.
+    static const char* envp[] = {
+        "HOME=/APPDATA", "PATH=/APPS", "TERM=gemini",
+        "TERMCAP=gemini|gemini console:am:co#80:li#24:"
+        "cr=^M:le=^H:nd=\E[C:up=\E[A:do=\E[B:"
+        "ce=\E[K:cl=\E[H\E[2J:ho=\E[H:cm=\E[%i%d;%dH:",
+        0
+    };
 
     uint32_t pid = process_create_user_segments_ex(file->name, segs, nsegs, entry,
                                                    ELF_STACK_PAGES, 1, argv_v, envp,

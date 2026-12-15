@@ -89,6 +89,8 @@
 #define SYS_GUI_READ            82   // read(win, x, y, w<<16|h, argb_buf*) bulk pixel readback
                                     // 2=restore 3=geometry(arg3=x|y<<16,
                                     // arg4=w|h<<16) -> 0/-1
+#define SYS_KBD_INJECT          83   // kbd_inject(buf, len) — push bytes into the
+                                    // keyboard ring as if typed (full routing/echo path)
 #define SYS_SPEAKER_BEEP        81   // speaker_beep(freq); freq 0 = stop. Non-blocking.
 #define SYS_SPAWN3              80   // spawn3(path,args,in,out,err) — SPAWN2 + stderr
                                     // graft via regs->edi (5th arg). Separate number

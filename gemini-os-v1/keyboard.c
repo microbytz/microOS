@@ -36,7 +36,7 @@ extern void serial_write_string(const char* s);
 extern void serial_write_hex(uint32_t n);
 
 // Helper to push a character into the keyboard circular buffer
-static void kbd_push_char(char ch) {
+void kbd_push_char(char ch) {
     int next_head = (kbd_head + 1) % KBD_BUFFER_SIZE;
     if (next_head != kbd_tail) {
         kbd_buffer[kbd_head] = ch;

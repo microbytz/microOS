@@ -915,6 +915,10 @@ void kernel_main() {
             fs_node_t* stx = fs_find_child(apps, "SHLTEST.ELF");
             if (stx && gemini_exe_is_valid(stx))
                 gemini_exe_load_args(stx, "");
+            // readline rig: console-tty bash -i + injected keystrokes.
+            fs_node_t* rtx = fs_find_child(apps, "RLTEST.ELF");
+            if (rtx && gemini_exe_is_valid(rtx))
+                gemini_exe_load_args(rtx, "");
             // TinyGo/WASI: compiled Go module through wasm3.
             fs_node_t* wm2 = fs_find_child(apps, "WASM.ELF");
             if (wm2 && gemini_exe_is_valid(wm2))

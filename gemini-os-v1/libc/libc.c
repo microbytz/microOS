@@ -294,6 +294,17 @@ int mkdir(const char* path, unsigned mode) {
     return chk((int)__syscall1(SYS_MKDIR, (uint32_t)path));
 }
 char* getcwd(char* buf, unsigned size) {
+    // POSIX/glibc: buf NULL means malloc the return buffer (size is a hint,
+    // and 0 means "big enough"). bash's xgetcwd depends on this — without it
+    // every interactive launch prints the shell-init getcwd error.
+    if (!buf) {
+        if (size < 256) size = 1024;
+        buf = (char*)malloc(size);
+        if (!buf) return 0;
+        int r = chk((int)__syscall3(SYS_GETCWD, (uint32_t)buf, size, 0));
+        if (r < 0) { free(buf); return 0; }
+        return buf;
+    }
     int r = chk((int)__syscall3(SYS_GETCWD, (uint32_t)buf, size, 0));
     return r < 0 ? 0 : buf;
 }

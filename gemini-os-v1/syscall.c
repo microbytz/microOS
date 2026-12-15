@@ -2181,6 +2181,23 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             ret = 0;
             break;
         }
+        case SYS_KBD_INJECT: {
+            // arg1 = user buf, arg2 = len — push bytes into the keyboard ring
+            // exactly as if typed; the kernel key router applies ownership,
+            // echo and ISIG handling. Test/automation hook, harmless otherwise.
+            char ib[64];
+            uint32_t total = 0;
+            while (total < arg2) {
+                uint32_t chunk = arg2 - total;
+                if (chunk > sizeof(ib)) chunk = sizeof(ib);
+                if (!copy_from_user(ib, (const void*)(arg1 + total), chunk)) break;
+                extern void kbd_push_char(char ch);
+                for (uint32_t k = 0; k < chunk; k++) kbd_push_char(ib[k]);
+                total += chunk;
+            }
+            ret = (int32_t)total;
+            break;
+        }
         case SYS_PAUSE: {
             process_t* p = process_get_current();
             uint32_t del = p ? (p->sig_pending & ~p->sig_mask) |

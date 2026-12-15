@@ -9,3 +9,5 @@ char keyboard_getchar();
 int keyboard_has_char();
 
 #endif
+
+void kbd_push_char(char ch);
