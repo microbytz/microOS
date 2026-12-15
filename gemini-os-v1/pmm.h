@@ -11,6 +11,7 @@
 
 void pmm_init(uint32_t start_addr);
 void* pmm_alloc_page();
+uint32_t pmm_free_count(void);
 void* pmm_alloc_low_page();
 void* pmm_alloc_low_pages(uint32_t count);
 void pmm_free_page(void* addr);

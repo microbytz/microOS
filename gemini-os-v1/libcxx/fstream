@@ -51,7 +51,7 @@ public:
     }
     int get() { if (!_f) return -1; return ::fgetc(_f); }
     ifstream& getline(char* buf, int n) {
-        if (!_f || !::fgets(buf, n)) _fail = true;
+        if (!_f || !::fgets(buf, n, _f)) _fail = true;
         return *this;
     }
     bool eof() const { return !_f; }

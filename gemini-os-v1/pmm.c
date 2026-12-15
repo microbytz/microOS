@@ -17,7 +17,9 @@ void pmm_init(uint32_t start_addr) {
     // leave unshared (see paging.c clone fix) — so the kernel can never
     // identity-access pages in this range while running on a process CR3.
     // Simplest correct policy: never hand them out at all.
-    for (uint32_t i = 0x08000000 / PAGE_SIZE; i < 0x08800000 / PAGE_SIZE; i++) {
+    // NOTE: clipped to MAX_PAGES — under the 128MB cap this entire range is
+    // beyond the bitmap and the writes would corrupt adjacent kernel BSS.
+    for (uint32_t i = 0x08000000 / PAGE_SIZE; i < 0x08800000 / PAGE_SIZE && i < MAX_PAGES; i++) {
         pmm_bitmap[i / 8] |= (1 << (i % 8));
     }
 

@@ -775,6 +775,8 @@ void kernel_main() {
     extern void fs_init(void);
     serial_write_string("FS init...\r\n");
     fs_init();
+    { extern uint32_t pmm_free_count(void); serial_write_string("BOOT: post-fs free=");
+      serial_write_hex(pmm_free_count()); serial_write_string("\r\n"); }
     serial_write_string("FS ok\r\n");
 
     // App-loader smoke test: find /APPS/HELLO.GEXE and launch it as a
@@ -799,6 +801,10 @@ void kernel_main() {
             fs_node_t* pp = fs_find_child(apps, "PIPETEST.ELF");
             if (pp && gemini_exe_is_valid(pp))
                 gemini_exe_load_args(pp, 0);
+            // lsprobe: bisects the ls exit-frame corruption step by step.
+            fs_node_t* lp = fs_find_child(apps, "LSPROBE.ELF");
+            if (lp && gemini_exe_is_valid(lp))
+                gemini_exe_load_args(lp, "/APPS/BASH.ELF");
             fs_node_t* ls = fs_find_child(apps, "LS.ELF");
             if (ls && gemini_exe_is_valid(ls)) {
                 int r = gemini_exe_load_args(ls, "-l /APPDATA");
@@ -824,77 +830,77 @@ void kernel_main() {
             if (tw && gemini_exe_is_valid(tw))
                 gemini_exe_load_args(tw, 0);
             fs_node_t* sj = fs_find_child(apps, "SJTEST.ELF");
-            if (sj && gemini_exe_is_valid(sj))
+            if (0 && sj && gemini_exe_is_valid(sj)) /*MEMTRIM*/
                 gemini_exe_load_args(sj, "--noio");
             fs_node_t* dk = fs_find_child(apps, "DUK.ELF");
-            if (dk && gemini_exe_is_valid(dk))
+            if (0 && dk && gemini_exe_is_valid(dk)) /*MEMTRIM*/
                 gemini_exe_load_args(dk, "-e print('JS:'+(6*7)+'_'+Math.sqrt(81)+'_'+[1,2,3].map(function(x){return x*x}).join(','))");
             fs_node_t* sp = fs_find_child(apps, "SPAWNTEST.ELF");
-            if (sp && gemini_exe_is_valid(sp))
+            if (0 && sp && gemini_exe_is_valid(sp)) /*MEMTRIM*/
                 gemini_exe_load_args(sp, "");
             fs_node_t* mp = fs_find_child(apps, "MPY.ELF");
-            if (mp && gemini_exe_is_valid(mp))
+            if (0 && mp && gemini_exe_is_valid(mp)) /*MEMTRIM*/
                 gemini_exe_load_args(mp, "-e print('PY:'+str(6*7));f=open('/README.TXT');print('FILE:'+str(len(f.read())));f.close()");
             fs_node_t* lu = fs_find_child(apps, "LUA.ELF");
-            if (lu && gemini_exe_is_valid(lu))
+            if (0 && lu && gemini_exe_is_valid(lu)) /*MEMTRIM*/
                 // quote-free code: argline is whitespace-split, driver rejoins
                 gemini_exe_load_args(lu, "-e local t={} for i=1,5 do t[i]=i*i end print(6*7) print(table.concat(t)) print(math.floor(9.7))");
             fs_node_t* qj = fs_find_child(apps, "QJS.ELF");
-            if (qj && gemini_exe_is_valid(qj))
+            if (0 && qj && gemini_exe_is_valid(qj)) /*MEMTRIM*/
                 gemini_exe_load_args(qj, "-e print('QJS:'+[1,2,3].map(x=>x*x).join('_'))");
             fs_node_t* wm = fs_find_child(apps, "WASM.ELF");
-            if (wm && gemini_exe_is_valid(wm))
+            if (0 && wm && gemini_exe_is_valid(wm)) /*MEMTRIM*/
                 gemini_exe_load_args(wm, "test");
             fs_node_t* dn = fs_find_child(apps, "DNA.ELF");
-            if (dn && gemini_exe_is_valid(dn))
+            if (0 && dn && gemini_exe_is_valid(dn)) /*MEMTRIM*/
                 gemini_exe_load_args(dn, "SOCKTEST.EXE");
             // C# smoke test: compiled from posix/cs/csdemo.cs against corlib.
             // Runs console output, string ops, exceptions and file reading.
             fs_node_t* dn2 = fs_find_child(apps, "DNA.ELF");
-            if (dn2 && gemini_exe_is_valid(dn2))
+            if (0 && dn2 && gemini_exe_is_valid(dn2)) /*MEMTRIM*/
                 gemini_exe_load_args(dn2, "CSDEMO.EXE");
             // C# graphics smoke test: opens a real Gemini window through
             // GeminiOS.dll internal calls (rects/pixels/text/beep/key-poll).
             fs_node_t* dn3 = fs_find_child(apps, "DNA.ELF");
-            if (dn3 && gemini_exe_is_valid(dn3))
+            if (0 && dn3 && gemini_exe_is_valid(dn3)) /*MEMTRIM*/
                 gemini_exe_load_args(dn3, "CSGFX.EXE");
             fs_node_t* rs = fs_find_child(apps, "RUSTTEST.ELF");
-            if (rs && gemini_exe_is_valid(rs)) {
+            if (0 && rs && gemini_exe_is_valid(rs)) /*MEMTRIM*/ {
                 gemini_exe_load_args(rs, NULL);
             } else {
                 serial_write_string(rs ? "RUST: is_valid failed\r\n"
                                        : "RUST: not in /APPS\r\n");
             }
             fs_node_t* rn = fs_find_child(apps, "RUSTNET.ELF");
-            if (rn && gemini_exe_is_valid(rn))
+            if (0 && rn && gemini_exe_is_valid(rn)) /*MEMTRIM*/
                 gemini_exe_load_args(rn, NULL);
             // FPU/SSE context-isolation test: two identical instances
             // timeslice — their f64 checksums must come out bit-identical.
             fs_node_t* fp = fs_find_child(apps, "RUSTFP.ELF");
-            if (fp && gemini_exe_is_valid(fp)) {
+            if (0 && fp && gemini_exe_is_valid(fp)) /*MEMTRIM*/ {
                 gemini_exe_load_args(fp, NULL);
                 gemini_exe_load_args(fp, NULL);
             }
             // Kotlin/JS: run the stdlib-inlined bundle through QuickJS.
             fs_node_t* qk = fs_find_child(apps, "QJS.ELF");
-            if (qk && gemini_exe_is_valid(qk))
+            if (0 && qk && gemini_exe_is_valid(qk)) /*MEMTRIM*/
                 gemini_exe_load_args(qk, "/APPS/KTTEST.JS");
             // TypeScript graphics smoke test: compiled posix/ts/tsgfx.ts
             // (full typecheck host-side) — window/rects/pixels/text/beep.
             fs_node_t* qt = fs_find_child(apps, "QJS.ELF");
-            if (qt && gemini_exe_is_valid(qt))
+            if (0 && qt && gemini_exe_is_valid(qt)) /*MEMTRIM*/
                 gemini_exe_load_args(qt, "/APPS/TSGFX.JS");
             // On-device TypeScript compilation: TSCOMP.JS evals TSSTRIP.JS
             // (type-stripper), strips TSDEMO.TS, writes /APPDATA/TSDEMO.JS,
             // runs it — full compile-and-execute inside the OS.
             fs_node_t* qc = fs_find_child(apps, "QJS.ELF");
-            if (qc && gemini_exe_is_valid(qc))
+            if (0 && qc && gemini_exe_is_valid(qc)) /*MEMTRIM*/
                 gemini_exe_load_args(qc, "/APPS/TSCOMP.JS");
             // Real CPython 3.11 boot test: native port. ONE instance only —
             // PYSCRIPT.PY merged the -t core-type self-tests (two concurrent
             // 4MB+ runtimes pushed the 128MB PMM ceiling into OOM panics).
             fs_node_t* cpy2 = fs_find_child(apps, "PYTHON.ELF");
-            if (cpy2 && gemini_exe_is_valid(cpy2))
+            if (0 && cpy2 && gemini_exe_is_valid(cpy2)) /*MEMTRIM*/
                 gemini_exe_load_args(cpy2, "/APPS/PYSCRIPT.PY");
             // GNU bash boot test: native posix shell, script mode.
             fs_node_t* shx = fs_find_child(apps, "BASH.ELF");
@@ -904,11 +910,6 @@ void kernel_main() {
             fs_node_t* ptx = fs_find_child(apps, "PIPETEST.ELF");
             if (ptx && gemini_exe_is_valid(ptx))
                 gemini_exe_load_args(ptx, "");
-            // CONTROL: direct-spawn LS.ELF (no execve) — if this crashes the
-            // same as the exec'd ls, the bug is binary-specific not exec.
-            fs_node_t* lsc = fs_find_child(apps, "LS.ELF");
-            if (lsc && gemini_exe_is_valid(lsc))
-                gemini_exe_load_args(lsc, "/APPS/BASH.ELF");
             // interactive-mode bash driver: pipe-fed bash -i exercising
             // interactive init/prompt/exit plus external command exec.
             fs_node_t* stx = fs_find_child(apps, "SHLTEST.ELF");

@@ -12,6 +12,10 @@
 int gemini_exe_load_args(fs_node_t* file, const char* argline) {
     extern int elf_is_valid_node(fs_node_t*);
     extern int elf_load_args(fs_node_t*, const char*);
+    extern uint32_t pmm_free_count(void);
+    serial_write_string("SPAWN: free_pages=");
+    serial_write_hex(pmm_free_count());
+    serial_write_string("\r\n");
     if (elf_is_valid_node(file)) return elf_load_args(file, argline);  // ELF32
 
     if (!file || file->type != FS_FILE || !file->data || file->size < sizeof(gemini_exe_header_t)) {

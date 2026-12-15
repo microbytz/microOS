@@ -14,6 +14,9 @@ static void map_page_in_directory(uint32_t* directory, uint32_t virt, uint32_t p
     if (!(pde & PAGE_PRESENT)) {
         pt = (uint32_t*)pmm_alloc_page();
         if (!pt) {
+            serial_write_string("paging: OOM free_pages=");
+            serial_write_hex(pmm_free_count());
+            serial_write_string("\r\n");
             kernel_panic("paging: out of memory while creating page table");
         }
         memset(pt, 0, PAGE_SIZE);

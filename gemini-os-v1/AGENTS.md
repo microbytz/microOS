@@ -342,3 +342,41 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   init, prompts, echo/arithmetic, external cat with /dev/null redirect,
   clean exit. TEST.SH gained external-command markers (bash-sh: execcat/
   execrc) proving fork+execve+pipe capture end-to-end in script mode.
+
+## struct stat size mismatch landmine (FIXED — keep it fixed)
+- TWO copies of sys/stat.h exist: libc/sys/stat.h (used by libc.c, bash,
+  python — 52-byte struct with posix extension fields) and posix/sys/stat.h
+  (used by posix apps — WAS a 20-byte subset). libc stat()/fstat() call
+  stat_zero_ext() which writes offsets 20..48 — with the 20-byte app struct
+  this SMASHED 32 bytes of whatever the compiler placed adjacent in the
+  caller frame. Symptom: ls/lsprobe corrupted local pointer arrays
+  (st_nlink=1 landed exactly on names[1]), crashing in vsnprintf %s reads
+  at EIP 0x080424DF-ish with CR2=1, or in exit epilogues. Echo and other
+  coreutils hit the same wall. libiberty/glibc consumers unaffected.
+- FIX: posix/sys/stat.h is now a copy of libc/sys/stat.h (unified 52-byte
+  struct). NEVER let them diverge again — if one changes, copy it over the
+  other and force-rebuild posix_build/*.o (no header deps in the build).
+- Debugging lesson: printf %s crashing with a small integer CR2 usually
+  means a corrupted pointer VARIABLE, not a bad string — disassemble main's
+  frame and compare variable offsets against callee struct writes.
+
+## memory ceiling empirics (boot13 era)
+- pmm free_pages after kernel+ramfs init: 0x4382 = ~67MB free of 128MB.
+  Kernel image + ramfs double-copy consume ~60MB before the first process.
+- Per small process spawn: ~85-90 pages (~350KB) in pages+tables+copies.
+- With the FULL runtime test burst (python/mpy/qjs x4/dna x3/rust x4...),
+  memory hits free_pages=0 EXACTLY and the boot panics in paging.c while
+  creating a page table — genuine exhaustion, not corruption. The panic
+  precedes most test output because desktop/startup processes plus the
+  burst overlap.
+- MEMTRIM: kernel.c heavy runtime spawns are gated 'if (0 && ...)' with a
+  MEMTRIM comment — grep MEMTRIM to restore. This is REQUIRED for boots to
+  complete at all under the 128MB cap; restore only after the memory
+  expansion project (user-region aliasing hazard documented in the python
+  section) or the ramfs double-copy elimination.
+- Diagnostics left in tree: paging.c prints free_pages before the OOM
+  panic; gemini_exe.c prints SPAWN: free_pages per spawn; kernel.c prints
+  BOOT: post-fs free=. Cheap and invaluable — keep them.
+- pmm.c reserve loop for the 128-136MB alias range is clipped to MAX_PAGES
+  (the unclipped version wrote past the bitmap end under the 128MB cap,
+  corrupting adjacent kernel BSS).
