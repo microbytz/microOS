@@ -261,6 +261,34 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   findstr /c:"#define FS_META_LBA" (plain findstr /r treats spaces as
   OR and matched 20+ lines -> garbage value -> false BUILD FAILED).
 
+## Fortran via gfortran -m32 kernel objects + C drivers (FTEST/FORTGFX)
+- gfortran 15.2 (MinGW) is on PATH and `-m32 -c` emits standard COFF
+  i386 objects that link through the normal ld -mi386pe tail. BUT there
+  is NO 32-bit libgfortran on the host (only x86_64-w64-mingw32) — so
+  Fortran programs CANNOT do I/O, ALLOCATABLE, or libm intrinsics.
+  The port shape is therefore: posix/fortran/X.f90 = subroutine-only
+  KERNELS, X.c (same basename) = C driver with main()/stdio/gemkit
+  that calls them. build_fortran_apps() in build_posix.py globs
+  *.f90 + *.f, pairs each with X.c, compiles via gfortran -m32 -O2 -c
+  and reuses build_app(extra_objs=[fobj]) -> posix/X.ELF.
+- ABI: gfortran passes dummies BY REFERENCE and i386pe symbols get a
+  trailing underscore — `subroutine ft_fib` is `_ft_fib_`, matched by C
+  `extern void ft_fib_(int*, int*)`. Integer AND real(8) arithmetic
+  compile to zero-undefined-symbol inline code (verified via nm).
+- GOTCHAS hit: (1) a `program` unit emits its own _main -> collides
+  with the C driver; (2) external procedures have NO implicit interface
+  across a file — calling ft_color from ft_mix typed it REAL(4) because
+  'f' isn't in i-n implicit-integer range; inline the call or write an
+  explicit interface block; (3) `ixor` is NOT a Fortran intrinsic —
+  the XOR intrinsic is `ieor` (ixor silently became an external libcall);
+  (4) gemlibc printf has NO precision spec — `%.2f` prints garbage
+  "?2f", use %f/%g (emit_f64 strips trailing zeros).
+- VERIFIED IN QEMU: FTEST.ELF prints FORTRAN:fib(20)=6765/gcd=21/
+  primes<=1000=168/dot=139/ddot=47/sorted/file=fortran kernel io
+  test/DONE + clean exit; FORTGFX.ELF draws a Fortran-computed color
+  gradient + pixel field via gemkit, fortgfx:* markers all pass.
+- FS_META_LBA bumped 59136->59392: kernel.bin reached LBA 59155.
+
 ## CPython 3.11 native port (PYTHON.ELF)
 - vendor/cpython-3.11.9 full source; tools/build_python.py compiles 156
   files with gcc -m32 -ffreestanding -nostdinc (parallel, incremental ~3-10s

@@ -953,6 +953,14 @@ void kernel_main() {
             fs_node_t* ag = fs_find_child(apps, "ASMGFX.ELF");
             if (ag && gemini_exe_is_valid(ag))
                 gemini_exe_load_args(ag, NULL);
+            // Fortran apps: posix/fortran/*.f90 kernels + same-basename .c
+            // drivers (gfortran -m32 COFF objects link like gcc -m32).
+            fs_node_t* ftn = fs_find_child(apps, "FTEST.ELF");
+            if (ftn && gemini_exe_is_valid(ftn))
+                gemini_exe_load_args(ftn, NULL);
+            fs_node_t* fgn = fs_find_child(apps, "FORTGFX.ELF");
+            if (fgn && gemini_exe_is_valid(fgn))
+                gemini_exe_load_args(fgn, NULL);
             // Real CPython 3.11 boot test: native port. ONE instance only —
             // PYSCRIPT.PY merged the -t core-type self-tests (two concurrent
             // 4MB+ runtimes pushed the 128MB PMM ceiling into OOM panics).

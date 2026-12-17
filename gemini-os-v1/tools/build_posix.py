@@ -373,6 +373,39 @@ def build_asm_app(src):
     return elf
 
 
+FORTRAN_DIR = os.path.join(POSIX_DIR, 'fortran')
+
+
+def build_fortran_apps():
+    """posix/fortran/*.f90 (and *.f) are Fortran KERNEL libraries, not apps:
+    gfortran -m32 -c emits a COFF i386 object that links through our normal
+    ld -mi386pe tail. Each X.f90 pairs with a same-basename X.c driver that
+    provides main()/stdio/gemkit and calls the kernels. Fortran passes
+    dummies by reference and symbols get a trailing underscore on i386pe
+    (subroutine ft_fib -> _ft_fib_), matched by C decls of ft_fib_.
+
+    There is NO 32-bit libgfortran on the host toolchain, so kernels must
+    stay free of I/O, allocatables, and libm intrinsics — integer and
+    real(8) arithmetic compile to inline x87/SSE with zero undefined
+    symbols. A `program` unit is also banned: it emits its own _main and
+    collides with the C driver."""
+    if not os.path.isdir(FORTRAN_DIR):
+        return
+    for fsrc in sorted(glob.glob(os.path.join(FORTRAN_DIR, '*.f90')) +
+                       glob.glob(os.path.join(FORTRAN_DIR, '*.f'))):
+        base = os.path.splitext(os.path.basename(fsrc))[0]
+        csrc = os.path.join(FORTRAN_DIR, base + '.c')
+        if not os.path.isfile(csrc):
+            print(f'[fortran] skip {base}: no matching {base}.c driver')
+            continue
+        fobj = os.path.join(BUILD, 'f90_' + base + '.o')
+        if stale(fobj, [fsrc]):
+            run(['gfortran', '-m32', '-O2', '-c', fsrc, '-o', fobj])
+        # build_app names the ELF after the .c driver and folds fobj into
+        # its staleness inputs via extra_objs.
+        build_app(csrc, extra_objs=[fobj])
+
+
 # Vendored mruby 3.3.0 — compiled directly, no rake/mrbc. The core VM
 # (src/*.c), the compiler gem (codegen + pre-generated y.tab.c) and each
 # mrbgem's src/*.c go into mruby.a. mrblib/*.rb sources can't be compiled
@@ -876,6 +909,9 @@ def main():
     if os.path.isdir(asm_dir):
         for src in sorted(glob.glob(os.path.join(asm_dir, '*.asm'))):
             build_asm_app(src)
+
+    # Fortran: .f90 kernels + same-basename .c drivers -> .ELF apps.
+    build_fortran_apps()
 
     # MicroPython is also a vendored multi-object runtime; build it after the
     # regular apps so its Makefile can link against the support objects above.
