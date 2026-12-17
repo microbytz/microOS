@@ -50,6 +50,17 @@ if exist tools\build_ts.py (
     )
 )
 
+REM Compile Dart programs (posix/dart/*.dart) - dart2js host compile,
+REM outputs land in posix/*.JS and run under QJS.ELF. Needs a Dart SDK
+REM (../dart-sdk, or $DART/$DART_SDK); skipped silently if absent.
+if exist tools\build_dart.py (
+    python tools\build_dart.py
+    if !errorlevel! neq 0 (
+        echo Error building Dart programs
+        exit /b !errorlevel!
+    )
+)
+
 REM Compile CPython 3.11 native port - PYTHON.ELF lands in posix/ and is
 REM injected into /APPS alongside the other prebuilts.
 if exist tools\build_python.py (
@@ -77,6 +88,12 @@ if exist tools\build_apps.py (
         echo Error building apps
         exit /b !errorlevel!
     )
+)
+
+REM Regenerate fs_snapshot.c (embedded wallpaper + dplus.cfg). No-op when
+REM shot.bmp is absent or the output is unchanged.
+if exist tools\build_fs_snapshot.py (
+    python tools\build_fs_snapshot.py
 )
 
 gcc %CFLAGS% -c kernel.c -o kernel.o || goto :compile_error
@@ -180,16 +197,19 @@ if %errorlevel% neq 0 (
 
 for /f %%S in ('powershell -NoProfile -Command "[int][Math]::Ceiling((Get-Item 'kernel.bin').Length / 512.0)"') do set KERNEL_SECTORS=%%S
 
-REM Guard: the kernel loads at LBA 5 and fs.h's FS_META_LBA (57344) is where
+REM Guard: the kernel loads at LBA 5 and fs.h's FS_META_LBA is where
 REM filesystem metadata lives on disk. If the kernel ever grows to/over that
 REM boundary, fs_sync() would overwrite the kernel image — fail the build
-REM instead of shipping a self-corrupting disk.
+REM instead of shipping a self-corrupting disk. Read the LBA from fs.h so it
+REM can't drift out of sync with the header.
+for /f "tokens=3" %%L in ('findstr /r /c:"#define FS_META_LBA" fs.h') do set FS_META_LBA=%%L
+if not defined FS_META_LBA set FS_META_LBA=59136
 set /a KERNEL_END_SECTOR=5+KERNEL_SECTORS
-if !KERNEL_END_SECTOR! GEQ 57344 (
+if !KERNEL_END_SECTOR! GEQ !FS_META_LBA! (
     echo.
     echo BUILD FAILED: kernel.bin reaches LBA !KERNEL_END_SECTOR!, which overlaps
-    echo FS_META_LBA 57344. Grow the disk layout ^(fs.h FS_META_LBA / image size^)
-    echo before adding more kernel code.
+    echo FS_META_LBA !FS_META_LBA!. Grow the disk layout ^(fs.h FS_META_LBA / image
+    echo size^) before adding more kernel code.
     exit /b 1
 )
 

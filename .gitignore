@@ -10,3 +10,10 @@ tinygo/
 # Junk file accidentally created by a shell redirect ('nul' is a
 # Windows reserved device name and cannot be checked out anyway)
 nul
+
+# Dart SDK (host toolchain for tools/build_dart.py)
+dart-sdk/
+
+# Zig toolchain (host compiler for posix/zig/*.zig)
+/zig/
+/zig-x86_64-windows-0.17.1/

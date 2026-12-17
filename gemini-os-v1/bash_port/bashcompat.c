@@ -34,7 +34,7 @@ pid_t wait3(int* status, int options, void* rusage) { (void)rusage; return waitp
 pid_t wait4(pid_t pid, int* status, int options, void* rusage) { (void)rusage; return waitpid(pid, status, options); }
 
 int mkfifo(const char* path, int mode) { (void)path; (void)mode; errno = ENOSYS; return -1; }
-int readlink(const char* path, char* buf, size_t n) { (void)path; (void)buf; (void)n; errno = EINVAL; return -1; }
+/* readlink + execl live in libc/libc.c now (real implementations) */
 int chown(const char* path, int owner, int group) { (void)path; (void)owner; (void)group; return 0; }
 int fchown(int fd, int owner, int group) { (void)fd; (void)owner; (void)group; return 0; }
 int lchown(const char* path, int owner, int group) { (void)path; (void)owner; (void)group; return 0; }
@@ -51,15 +51,6 @@ int execlp(const char* file, const char* arg0, ...) {
     argv[n] = 0;
     va_end(ap);
     return execvp(file, argv);
-}
-int execl(const char* path, const char* arg0, ...) {
-    va_list ap; char* argv[17]; int n = 0;
-    va_start(ap, arg0);
-    const char* a = arg0;
-    while (a && n < 16) { argv[n++] = (char*)a; a = va_arg(ap, const char*); }
-    argv[n] = 0;
-    va_end(ap);
-    return execv(path, argv);
 }
 int execle(const char* path, const char* arg0, ...) {
     va_list ap; char* argv[17]; int n = 0;

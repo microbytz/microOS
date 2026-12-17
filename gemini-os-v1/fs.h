@@ -8,20 +8,23 @@
 #define FS_FILE      0
 #define FS_DIRECTORY 1
 
-#define FS_MAX_NODES    256
+#define FS_MAX_NODES    512
 #define FS_MAX_NAME     64   // 63 usable chars — covers name+"-journal" etc.
 #define FS_MAX_CHILDREN 256
 
 // On-disk layout constants (LBA sectors). The FS region MUST start above the
-// kernel image: kernel.bin occupies sectors 0..~49545 (~25.4MB, snapshot-heavy
-// — embedded apps like busybox/WASM modules and dplus.exe grow it) and keeps
-// growing, so fs_sync writes starting at LBA 57344 (28MB mark) to avoid
-// overwriting the kernel on disk. Leaves ~3.9MB kernel headroom; the FS gets
-// ~4.1MB through the 32MB image end (LBA 65535).
-// GEMFS2 entries are 85 bytes/node (name[64]): 8 + 256*85 = 21768 bytes = 43
-// sectors; 44 leaves slack.
-#define FS_META_LBA         57344
-#define FS_META_SECTORS     44
+// kernel image: kernel.bin occupies sectors 0..~58850 (~30.1MB, snapshot-heavy
+// — embedded apps like busybox/WASM modules, dplus.exe, the mruby runtime and
+// the downscaled wallpaper grow it) and keeps growing, so fs_sync writes
+// starting at LBA 59136 to avoid overwriting the kernel on disk. Leaves
+// ~280 sectors (~140KB) kernel headroom; the FS gets ~3.1MB through the 32MB
+// image end (LBA 65535). NOTE: the image is capped at 32MB by the El Torito
+// u16 sector-count limit in tools/make_iso.mjs — growing past it requires
+// raw-disk-only boot (os-image.img still works under QEMU -drive).
+// GEMFS2 entries are 85 bytes/node (name[64]): 8 + 512*85 = 43528 bytes = 86
+// sectors; 86 leaves ~500B slack.
+#define FS_META_LBA         59136
+#define FS_META_SECTORS     86
 // Reserve a small on-disk bitmap immediately after metadata. This tracks
 // allocation of sectors in the data region. Sized for a 48MB image
 // (16 sectors = 65536 bits, covers the full data region).

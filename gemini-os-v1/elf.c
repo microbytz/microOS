@@ -20,6 +20,7 @@
 #define USER_STACK_ADDR 0x08800000u
 #define ELF_MAX_SEGS    8
 #define ELF_STACK_PAGES 64            // 256KB user stack for POSIX apps
+#define ELF_STACK_PAGES_MRB 256       // 1MB — mruby's parser/codegen recurses deep
 
 typedef struct {
     uint8_t  ident[16];
@@ -171,8 +172,12 @@ int elf_load_args(fs_node_t* file, const char* argline) {
         0
     };
 
+    // mruby's recursive parser/codegen blows the default 256KB stack while
+    // loading mrblib; give it (and future deep-recursion runtimes) more.
+    uint32_t stack_pages = ELF_STACK_PAGES;
+    if (!util_strcmp(file->name, "MRUBY.ELF")) stack_pages = ELF_STACK_PAGES_MRB;
     uint32_t pid = process_create_user_segments_ex(file->name, segs, nsegs, entry,
-                                                   ELF_STACK_PAGES, 1, argv_v, envp,
+                                                   stack_pages, 1, argv_v, envp,
                                                    is_linux ? &aux : NULL);
     if (!pid) return -1;
 

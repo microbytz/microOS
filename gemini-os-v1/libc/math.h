@@ -55,8 +55,13 @@ double asinh(double x);
 double acosh(double x);
 double atanh(double x);
 double hypot(double x, double y);
+double erf(double x);
+double erfc(double x);
+float  frexpf(float x, int* e);
+float  ldexpf(float x, int e);
 double nextafter(double x, double y);
 #define HUGE_VAL (__builtin_huge_val())
+#define HUGE_VALF (__builtin_huge_valf())
 #define NAN      (__builtin_nanf(""))
 #define INFINITY (__builtin_inff())
 #ifdef __cplusplus

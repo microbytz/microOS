@@ -18,7 +18,10 @@ char* strchr(const char* s, int c);   // defined below; used by strspn/strpbrk
 
 #include "errno.h"
 int errno;   // set to -ret when a syscall wrapper fails
-typedef struct blk { uint32_t size, free; struct blk* next; } blk_t;
+// 16-byte header: keeps every payload 8-aligned (sbrk bases are page-aligned).
+// mruby word-boxing tags object pointers in the low 3 bits, so 4-mod-8
+// allocations are fatal there.
+typedef struct blk { uint32_t size, free; struct blk* next; uint32_t pad; } blk_t;
 
 // ---------------- entry ----------------
 extern int main(int argc, char** argv, char** envp);
@@ -239,6 +242,7 @@ int dup(int oldfd) {
 typedef struct DIR_ {
     int fd;
     int len, pos;
+    long count;              // entries returned so far (telldir/seekdir)
     char buf[256];
     struct dirent cur;
 } DIR;
@@ -248,10 +252,22 @@ DIR* opendir(const char* path) {
     if (fd < 0) return 0;
     DIR* d = malloc(sizeof(DIR));
     if (!d) { close(fd); return 0; }
-    d->fd = fd; d->len = d->pos = 0;
+    d->fd = fd; d->len = d->pos = 0; d->count = 0;
     return d;
 }
 int closedir(DIR* d) { int r = close(d->fd); free(d); return r; }
+// fd->offset on a directory fd is the next child index, so lseek(0)
+// rewinds enumeration. seekdir/telldir count entries (stable order).
+void rewinddir(DIR* d) {
+    lseek(d->fd, 0, SEEK_SET);
+    d->len = d->pos = 0; d->count = 0;
+}
+long telldir(DIR* d) { return d->count; }
+void seekdir(DIR* d, long pos) {
+    if (pos == d->count) return;
+    rewinddir(d);
+    while (d->count < pos && readdir(d)) ;
+}
 struct dirent* readdir(DIR* d) {
     for (;;) {
         if (d->pos < d->len) {
@@ -263,6 +279,7 @@ struct dirent* readdir(DIR* d) {
             for (; i < 63 && r[7 + i]; i++) d->cur.d_name[i] = (char)r[7 + i];
             d->cur.d_name[i] = 0;
             d->pos += reclen;
+            d->count++;
             return &d->cur;
         }
         int n = (int)__syscall3(SYS_GETDENTS, (uint32_t)d->fd,
@@ -1171,6 +1188,22 @@ int execvp(const char* path, char* const argv[]) {
     errno = 2;
     return -1;
 }
+
+// execl: varargs -> argv -> execvp. Never returns on success.
+int execl(const char* path, const char* arg0, ...) {
+    if (!path) { errno = 14; return -1; }
+    char* argv[64];
+    int n = 0;
+    argv[n++] = (char*)arg0;
+    va_list ap;
+    va_start(ap, arg0);
+    const char* a;
+    while (n < 63 && (a = va_arg(ap, const char*)) != 0)
+        argv[n++] = (char*)a;
+    va_end(ap);
+    argv[n] = 0;
+    return execvp(path, argv);
+}
 void _exit(int rc) { exit(rc); }
 // select over the kernel fd readiness map. fd_set is a 32-bit mask
 // (FD_SETSIZE 32); the kernel reports per-fd readable/writable state.
@@ -1406,6 +1439,16 @@ double atan2(double y, double x) {
     return a;
 }
 double copysign(double x, double y) { return y < 0 ? -fabs(x) : fabs(x); }
+// erf/erfc: Abramowitz-Stegun 7.1.26 (|err| < 1.5e-7).
+double erf(double x) {
+    double s = x < 0 ? -1.0 : 1.0;
+    double ax = x < 0 ? -x : x;
+    double t = 1.0 / (1.0 + 0.3275911 * ax);
+    double y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t
+                      - 0.284496736) * t + 0.254829592) * t * exp(-ax * ax);
+    return s * y;
+}
+double erfc(double x) { return 1.0 - erf(x); }
 int isnan(double x) { return x != x; }
 int isinf(double x) { return !isnan(x) && x - x != 0; }
 int isfinite(double x) { return !isnan(x) && !isinf(x); }
@@ -1455,6 +1498,8 @@ double ldexp(double x, int e) {
     c.u[1] = (c.u[1] & 0x800FFFFFu) | ((uint32_t)ne << 20);
     return c.d;
 }
+float frexpf(float x, int* e) { double d = x; int ee = 0; double r = frexp(d, &ee); if (e) *e = ee; return (float)r; }
+float ldexpf(float x, int e) { return (float)ldexp((double)x, e); }
 double fmin(double a, double b) { return (a < b || isnan(b)) ? a : b; }
 double fmax(double a, double b) { return (a > b || isnan(b)) ? a : b; }
 double log2(double x) { return log(x) * 1.4426950408889634; }
@@ -1778,6 +1823,12 @@ static int umask_val = 022;
 int umask(int m) { int old = umask_val; umask_val = m & 0777; return old; }
 int link(const char* a, const char* b) { (void)a; (void)b; errno = 38; return -1; }
 int symlink(const char* a, const char* b) { (void)a; (void)b; errno = 38; return -1; }
+ssize_t readlink(const char* path, char* buf, size_t size) {
+    (void)path; (void)buf; (void)size; errno = 38; return -1;
+}
+// No kernel flock — report success so File#flock doesn't raise.
+int flock(int fd, int operation) { (void)fd; (void)operation; return 0; }
+int chroot(const char* path) { (void)path; errno = 1; return -1; }
 long sysconf(int name) {
     switch (name) {
         case 1: return 4096;            // _SC_PAGESIZE

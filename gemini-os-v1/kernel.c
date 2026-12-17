@@ -866,6 +866,11 @@ void kernel_main() {
             if (lu && gemini_exe_is_valid(lu))
                 // quote-free code: argline is whitespace-split, driver rejoins
                 gemini_exe_load_args(lu, "-e local t={} for i=1,5 do t[i]=i*i end print(6*7) print(table.concat(t)) print(math.floor(9.7))");
+            // mruby boot test: real mruby VM — arithmetic, string, class,
+            // Enumerable#map. Exercises mrblib + gem C inits end to end.
+            fs_node_t* rb = fs_find_child(apps, "MRUBY.ELF");
+            if (rb && gemini_exe_is_valid(rb))
+                gemini_exe_load_args(rb, "/APPS/RBTEST.RB");
             fs_node_t* qj = fs_find_child(apps, "QJS.ELF");
             if (qj && gemini_exe_is_valid(qj))
                 gemini_exe_load_args(qj, "-e print('QJS:'+[1,2,3].map(x=>x*x).join('_'))");
@@ -917,6 +922,37 @@ void kernel_main() {
             fs_node_t* qc = fs_find_child(apps, "QJS.ELF");
             if (qc && gemini_exe_is_valid(qc))
                 gemini_exe_load_args(qc, "/APPS/TSCOMP.JS");
+            // Dart smoke test: posix/dart/darttest.dart compiled host-side
+            // by dart2js (tools/build_dart.py) — plain JS under QuickJS.
+            fs_node_t* qd = fs_find_child(apps, "QJS.ELF");
+            if (qd && gemini_exe_is_valid(qd))
+                gemini_exe_load_args(qd, "/APPS/DARTTEST.JS");
+            // Dart graphics + file-IO demo through the gemini JS bridge
+            // (posix/dart/_gemini.dart -> dart:js_interop externals).
+            fs_node_t* qg = fs_find_child(apps, "QJS.ELF");
+            if (qg && gemini_exe_is_valid(qg))
+                gemini_exe_load_args(qg, "/APPS/DARTGFX.JS");
+            // Zig native-codegen test: posix/zig/zigtest.zig compiled
+            // host-side by zig build-obj (x86-windows-gnu COFF) and linked
+            // like a C app — real machine code, no interpreter.
+            fs_node_t* zg = fs_find_child(apps, "ZIGTEST.ELF");
+            if (zg && gemini_exe_is_valid(zg))
+                gemini_exe_load_args(zg, NULL);
+            else
+                serial_write_string(zg ? "ZIG: node found but invalid\r\n"
+                                       : "ZIG: ZIGTEST.ELF not in /APPS\r\n");
+            // Zig GUI demo: same gemkit int-0x80 surface via Zig inline asm.
+            fs_node_t* zg2 = fs_find_child(apps, "ZIGGFX.ELF");
+            if (zg2 && gemini_exe_is_valid(zg2))
+                gemini_exe_load_args(zg2, NULL);
+            // NASM assembly apps: posix/asm/*.asm -> nasm -f win32 ->
+            // same crt0/libc link as C apps. Hand-written machine code.
+            fs_node_t* at = fs_find_child(apps, "ASMTEST.ELF");
+            if (at && gemini_exe_is_valid(at))
+                gemini_exe_load_args(at, NULL);
+            fs_node_t* ag = fs_find_child(apps, "ASMGFX.ELF");
+            if (ag && gemini_exe_is_valid(ag))
+                gemini_exe_load_args(ag, NULL);
             // Real CPython 3.11 boot test: native port. ONE instance only —
             // PYSCRIPT.PY merged the -t core-type self-tests (two concurrent
             // 4MB+ runtimes pushed the 128MB PMM ceiling into OOM panics).

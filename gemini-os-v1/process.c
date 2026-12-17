@@ -451,7 +451,7 @@ uint32_t process_create_user_segments_ex(const char* name, const user_seg_t* seg
     if (proc->kernel_stack) process_release_resources(proc);
     if (!segs || nsegs == 0) return 0;
     if (stack_pages == 0) stack_pages = 1;
-    if (stack_pages > 64) stack_pages = 64;         // Cap user stack at 256KB
+    if (stack_pages > 1024) stack_pages = 1024;       // Cap user stack at 4MB
 
     // pid 0 is the idle task's reserved identity — a corrupted next_pid must
     // never mint a pid-0 user process (it would be unkillable by pid).

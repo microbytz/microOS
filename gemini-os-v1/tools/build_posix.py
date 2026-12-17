@@ -65,6 +65,11 @@ def archive(out, objs):
     an unconditional re-archive would cascade a relink of every app that
     links it (the archive mtime is a build_app input)."""
     if not objs or stale(out, objs):
+        # Rebuild from scratch: `ar r` only replaces same-named members, so
+        # renamed objects (e.g. the mruby flags-hash suffix) would leave
+        # stale duplicates that silently win symbol resolution at link.
+        if os.path.exists(out):
+            os.remove(out)
         run(['ar', 'rcs', out] + objs)
 
 
@@ -289,6 +294,251 @@ def build_go_app(src):
     return elf
 
 
+def find_zig():
+    """zig launcher: $ZIG, <workspace>/zig/zig.exe, or PATH."""
+    env = os.environ.get('ZIG')
+    if env and os.path.exists(env):
+        return env
+    p = os.path.join(os.path.dirname(ROOT), 'zig', 'zig.exe')
+    if os.path.exists(p):
+        return p
+    return 'zig'
+
+
+def build_zig_app(src, zig):
+    """Zig app: `zig build-obj -target x86-windows-gnu` emits a COFF i386
+    object that links with our MinGW objects exactly like a gcc -m32 -c
+    product — real native codegen, no interpreter, no runtime port. The
+    .zig must `export fn main(...) callconv(.c)`; std is usable but the
+    demo avoids it (no OS layer on freestanding i386pe)."""
+    name = os.path.splitext(os.path.basename(src))[0]
+    elf = os.path.join(POSIX_DIR, name.upper() + '.ELF')
+    inputs = [src, LDSCRIPT, os.path.join(LIBC, 'libc.c'),
+              os.path.join(LIBC, 'crt0.asm'), os.path.join(LIBC, 'setjmp.asm')]
+    if not stale(elf, inputs):
+        return elf
+    app_o = os.path.join(BUILD, name + '.o')
+    run([zig, 'build-obj', '-target', 'x86-windows-gnu',
+         '-mcpu=i386', '-O', 'ReleaseSmall', src,
+         '-femit-bin=' + app_o])
+    crt0_o = os.path.join(BUILD, 'crt0.o')
+    if stale(crt0_o, [os.path.join(LIBC, 'crt0.asm')]):
+        run(['nasm', '-f', 'win32', os.path.join(LIBC, 'crt0.asm'), '-o', crt0_o])
+    setjmp_o = os.path.join(BUILD, 'setjmp.o')
+    if stale(setjmp_o, [os.path.join(LIBC, 'setjmp.asm')]):
+        run(['nasm', '-f', 'win32', os.path.join(LIBC, 'setjmp.asm'), '-o', setjmp_o])
+    libc_o = os.path.join(BUILD, 'libc.o')
+    if stale(libc_o, [os.path.join(LIBC, 'libc.c')]):
+        run(['gcc'] + CFLAGS + ['-c', os.path.join(LIBC, 'libc.c'), '-o', libc_o])
+    pe = os.path.join(BUILD, name + '.tmp.exe')
+    run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', LDSCRIPT,
+         crt0_o, libc_o, setjmp_o, app_o, '-o', pe])
+    run(['objcopy', '-O', 'elf32-i386', pe, elf])
+    d = open(elf, 'rb').read()
+    assert d[:4] == b'\x7fELF', 'objcopy did not produce ELF'
+    print(f'[zig] {name}: {len(d)} bytes -> {os.path.basename(elf)}')
+    return elf
+
+
+def build_asm_app(src):
+    """NASM app: `nasm -f win32` emits a COFF i386 object that links with
+    our MinGW objects exactly like a gcc -m32 -c product — hand-written
+    assembly as a first-class /APPS citizen. The .asm must define
+    `global _main` (i386pe C symbols carry the underscore) as cdecl
+    main(argc, argv, envp); libc externs are _name too."""
+    name = os.path.splitext(os.path.basename(src))[0]
+    elf = os.path.join(POSIX_DIR, name.upper() + '.ELF')
+    inputs = [src, LDSCRIPT, os.path.join(LIBC, 'libc.c'),
+              os.path.join(LIBC, 'crt0.asm'), os.path.join(LIBC, 'setjmp.asm')]
+    if not stale(elf, inputs):
+        return elf
+    app_o = os.path.join(BUILD, name + '.o')
+    run(['nasm', '-f', 'win32', src, '-o', app_o])
+    crt0_o = os.path.join(BUILD, 'crt0.o')
+    if stale(crt0_o, [os.path.join(LIBC, 'crt0.asm')]):
+        run(['nasm', '-f', 'win32', os.path.join(LIBC, 'crt0.asm'), '-o', crt0_o])
+    setjmp_o = os.path.join(BUILD, 'setjmp.o')
+    if stale(setjmp_o, [os.path.join(LIBC, 'setjmp.asm')]):
+        run(['nasm', '-f', 'win32', os.path.join(LIBC, 'setjmp.asm'), '-o', setjmp_o])
+    libc_o = os.path.join(BUILD, 'libc.o')
+    if stale(libc_o, [os.path.join(LIBC, 'libc.c')]):
+        run(['gcc'] + CFLAGS + ['-c', os.path.join(LIBC, 'libc.c'), '-o', libc_o])
+    pe = os.path.join(BUILD, name + '.tmp.exe')
+    run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', LDSCRIPT,
+         crt0_o, libc_o, setjmp_o, app_o, '-o', pe])
+    run(['objcopy', '-O', 'elf32-i386', pe, elf])
+    d = open(elf, 'rb').read()
+    assert d[:4] == b'\x7fELF', 'objcopy did not produce ELF'
+    print(f'[asm] {name}: {len(d)} bytes -> {os.path.basename(elf)}')
+    return elf
+
+
+# Vendored mruby 3.3.0 — compiled directly, no rake/mrbc. The core VM
+# (src/*.c), the compiler gem (codegen + pre-generated y.tab.c) and each
+# mrbgem's src/*.c go into mruby.a. mrblib/*.rb sources can't be compiled
+# without a host mrbc, so build_mruby() embeds them as C strings in
+# posix_build/mruby_mrblib.c and posix/mruby.c loads them via
+# mrb_load_nstring at boot. MRB_NO_PRESYM avoids the generated symbol
+# tables; MRB_USE_BIGINT is global (headers gate on it everywhere).
+MRUBY_DIR = os.path.join(ROOT, 'vendor', 'mruby')
+# Gembox order = stdlib + stdlib-ext + stdlib-io (minus mruby-socket:
+# gemlibc has no getaddrinfo/sockaddr_un surface) + math + metaprog,
+# plus mruby-sleep/mruby-exit for Kernel#sleep/#exit.
+MRUBY_GEMS = [
+    'mruby-compar-ext', 'mruby-enum-ext', 'mruby-string-ext',
+    'mruby-numeric-ext', 'mruby-array-ext', 'mruby-hash-ext',
+    'mruby-range-ext', 'mruby-proc-ext', 'mruby-symbol-ext',
+    'mruby-object-ext', 'mruby-objectspace', 'mruby-set', 'mruby-fiber',
+    'mruby-enumerator', 'mruby-enum-lazy', 'mruby-toplevel-ext',
+    'mruby-kernel-ext', 'mruby-class-ext',
+    'mruby-pack', 'mruby-sprintf', 'mruby-time', 'mruby-struct',
+    'mruby-data', 'mruby-random',
+    'mruby-io', 'mruby-print', 'mruby-errno', 'mruby-dir',
+    'mruby-math', 'mruby-rational', 'mruby-complex',
+    'mruby-bigint',
+    'mruby-metaprog', 'mruby-method', 'mruby-binding', 'mruby-eval', 'mruby-compiler',
+    'mruby-sleep', 'mruby-exit',
+]
+MRUBY_CORE_C = ['codegen.c', 'y.tab.c']          # mruby-compiler/core
+# (gem dir, file) pairs living in mrbgems/*/core but linked as core objects.
+MRUBY_CORE_EXTRA = [('mruby-bigint', 'bigint.c')]
+
+
+def _cstr(data):
+    """Emit `data` as adjacent C string literals, one per source line.
+    Bytes outside printable ASCII (except " and \\) become \\ooo octal —
+    fixed 3 digits so a following [0-7] can't extend the escape."""
+    out = []
+    for line in data.split(b'\n'):
+        s = []
+        for b in line:
+            c = chr(b)
+            if c == '\\':
+                s.append('\\\\')
+            elif c == '"':
+                s.append('\\"')
+            elif 32 <= b < 127:
+                s.append(c)
+            else:
+                s.append('\\%03o' % b)
+        out.append('"' + ''.join(s) + '\\n"')
+    return '\n'.join(out)
+
+
+def build_mruby_mrblib():
+    """Generate posix_build/mruby_mrblib.c: every mrblib/*.rb file of the
+    core and each gem, in load order, as C string data. Returns the path."""
+    entries = []  # (name, bytes, gem_index)  gem_index -1 = core mrblib
+    core_lib = os.path.join(MRUBY_DIR, 'mrblib')
+    for f in sorted(glob.glob(os.path.join(core_lib, '*.rb'))):
+        entries.append((os.path.basename(f),
+                        open(f, 'rb').read(), -1))
+    for gi, g in enumerate(MRUBY_GEMS):
+        glib = os.path.join(MRUBY_DIR, 'mrbgems', g, 'mrblib')
+        if not os.path.isdir(glib):
+            continue
+        for f in sorted(glob.glob(os.path.join(glib, '**', '*.rb'),
+                                  recursive=True)):
+            entries.append((g + '/' + os.path.basename(f),
+                            open(f, 'rb').read(), gi))
+    out = os.path.join(BUILD, 'mruby_mrblib.c')
+    parts = [
+        '/* generated by build_posix.py - embedded mruby mrblib sources */',
+        'typedef struct { const char *name; const char *src; unsigned len; int gem; }',
+        '  mrb_mrblib_ent_t;',
+        '#include <stddef.h>',
+    ]
+    for i, (name, data, gi) in enumerate(entries):
+        parts.append('static const char src_%d[] =\n%s;' % (i, _cstr(data)))
+    parts.append('const mrb_mrblib_ent_t mrb_mrblib_table[] = {')
+    for i, (name, data, gi) in enumerate(entries):
+        esc = name.replace('\\', '\\\\').replace('"', '\\"')
+        parts.append('  {"%s", src_%d, %d, %d},' % (esc, i, len(data), gi))
+    parts.append('};')
+    parts.append('const int mrb_mrblib_count = %d;' % len(entries))
+    text = '\n'.join(parts) + '\n'
+    # Write only on change: the file's mtime feeds stale() for
+    # mruby_mrblib.o, so an unconditional rewrite would force a
+    # mruby.a re-archive + MRUBY.ELF relink on every build.
+    try:
+        if io.open(out, encoding='ascii').read() == text:
+            return out
+    except (OSError, UnicodeDecodeError):
+        pass
+    with io.open(out, 'w', encoding='ascii', newline='\n') as f:
+        f.write(text)
+    return out
+
+
+def build_mruby():
+    """Compile the vendored mruby runtime into posix_build/mruby.a and
+    generate the embedded mrblib table consumed by posix/mruby.c."""
+    if not os.path.isdir(MRUBY_DIR):
+        return None
+    inc = ['-I' + os.path.join(MRUBY_DIR, 'include'),
+           '-I' + POSIX_DIR]
+    # Per-gem include dirs (e.g. mruby-io/include) and src dirs.
+    mrb_flags = (CFLAGS +
+                 ['-U_WIN32', '-UWIN32', '-U__WIN32', '-U__WIN32__',
+                  '-DMRB_NO_PRESYM', '-DMRB_USE_BIGINT',
+                  '-DMRB_USE_RATIONAL', '-DMRB_USE_COMPLEX',
+                  '-U__MINGW32__', '-U__MINGW64__'] +
+                 inc)
+    gem_inc = []
+    for g in MRUBY_GEMS:
+        gi = os.path.join(MRUBY_DIR, 'mrbgems', g, 'include')
+        if os.path.isdir(gi):
+            gem_inc.append('-I' + gi)
+    mrb_flags += gem_inc
+
+    objs = []
+    # Object names carry a flags hash: changing -D flags must rebuild,
+    # since comp() only compares source mtimes otherwise.
+    import hashlib
+    fhash = hashlib.md5(' '.join(mrb_flags).encode()).hexdigest()[:8]
+
+    def comp(src, tag):
+        lo = os.path.join(BUILD, 'mrb_%s_%s.o' % (tag, fhash))
+        if not os.path.exists(lo) or os.path.getmtime(src) > os.path.getmtime(lo):
+            run(['gcc'] + mrb_flags + ['-c', src, '-o', lo])
+        objs.append(lo)
+
+    for src in sorted(glob.glob(os.path.join(MRUBY_DIR, 'src', '*.c'))):
+        comp(src, 'core_' + os.path.splitext(os.path.basename(src))[0])
+    comp(os.path.join(MRUBY_DIR, 'mrbgems', 'mruby-compiler', 'core',
+                      'codegen.c'), 'codegen')
+    comp(os.path.join(MRUBY_DIR, 'mrbgems', 'mruby-compiler', 'core',
+                      'y.tab.c'), 'ytab')
+    for g, extra in MRUBY_CORE_EXTRA:
+        comp(os.path.join(MRUBY_DIR, 'mrbgems', g, 'core', extra),
+             'corex_' + os.path.splitext(extra)[0])
+    for g in MRUBY_GEMS:
+        gsrc = os.path.join(MRUBY_DIR, 'mrbgems', g, 'src')
+        if not os.path.isdir(gsrc):
+            continue
+        for src in sorted(glob.glob(os.path.join(gsrc, '*.c'))):
+            comp(src, 'gem_' + g[6:] + '_' +
+                 os.path.splitext(os.path.basename(src))[0])
+
+    # mrblib table — generated C compiled like any other object.
+    ml_c = build_mruby_mrblib()
+    ml_o = os.path.join(BUILD, 'mruby_mrblib.o')
+    ml_inputs = [ml_c] + [os.path.join(MRUBY_DIR, 'mrblib', f)
+                          for f in os.listdir(os.path.join(MRUBY_DIR, 'mrblib'))
+                          if f.endswith('.rb')]
+    for g in MRUBY_GEMS:
+        glib = os.path.join(MRUBY_DIR, 'mrbgems', g, 'mrblib')
+        if os.path.isdir(glib):
+            ml_inputs += glob.glob(os.path.join(glib, '**', '*.rb'),
+                                   recursive=True)
+    if stale(ml_o, ml_inputs):
+        run(['gcc'] + CFLAGS + ['-c', ml_c, '-o', ml_o])
+    objs.append(ml_o)
+
+    archive(os.path.join(BUILD, 'mruby.a'), objs)
+    return os.path.join(BUILD, 'mruby.a')
+
+
 def build_mpy():
     """Build the Gemini MicroPython port from vendored sources.
 
@@ -488,6 +738,11 @@ def main():
             '-DNO_GRAPHICS', '-DGEMINI_DOS', '-I', POSIX_DIR,
             '-c', d86_src, '-o', d86_o])
 
+    # mruby runtime — vendored core+compiler+mrbgems into mruby.a plus the
+    # embedded mrblib table; posix/mruby.c is the driver (picked up by the
+    # posix/*.c glob below and linked against the archive).
+    mruby_a = build_mruby()
+
     # Files in posix/ that aren't standalone apps — shims for other builds.
     NONAPPS = {'tcc_compat.c'}
     for src in sorted(glob.glob(os.path.join(POSIX_DIR, '*.c')) +
@@ -547,6 +802,16 @@ def main():
                        '-DCOMPILER_HAS_DOUBLE',
                        '-I', uj_src]
             extra = [os.path.join(BUILD, 'uj.a')] if uj_objs else []
+        if os.path.basename(src) == 'mruby.c':
+            # mruby driver — needs the vendored headers and mruby.a.
+            # Must match the defines mruby.a was compiled with.
+            ecflags = ['-U_WIN32', '-UWIN32', '-U__WIN32', '-U__WIN32__',
+                       '-DMRB_NO_PRESYM', '-DMRB_USE_BIGINT',
+                       '-DMRB_USE_RATIONAL', '-DMRB_USE_COMPLEX',
+                       '-U__MINGW32__', '-U__MINGW64__',
+                       '-I', os.path.join(MRUBY_DIR, 'include'),
+                       '-I', POSIX_DIR]
+            extra = [mruby_a] if mruby_a else []
         if os.path.basename(src) == 'sql.c':
             # Our SQLite driver supplies the VFS; links the amalgamation obj.
             ecflags = ['-DSQLITE_OS_OTHER=1', '-DSQLITE_OMIT_LOAD_EXTENSION',
@@ -594,6 +859,23 @@ def main():
     if os.path.isdir(go_dir):
         for src in sorted(glob.glob(os.path.join(go_dir, '*.go'))):
             build_go_app(src)
+
+    # Zig apps — each .zig under posix/zig/ becomes a native COFF object
+    # linked into a .ELF like the C apps (zig -> ld -mi386pe -> objcopy).
+    zig_dir = os.path.join(POSIX_DIR, 'zig')
+    if os.path.isdir(zig_dir):
+        zig = find_zig()
+        for src in sorted(glob.glob(os.path.join(zig_dir, '*.zig'))):
+            build_zig_app(src, zig)
+
+    # NASM apps — each .asm under posix/asm/ becomes a COFF object linked
+    # into a .ELF like the C apps (nasm -f win32 -> ld -mi386pe -> objcopy).
+    # NOTE: posix/*.asm at top level is a DIFFERENT pipeline (elf32 Linux
+    # personality for LTEST etc.) — only posix/asm/ uses this one.
+    asm_dir = os.path.join(POSIX_DIR, 'asm')
+    if os.path.isdir(asm_dir):
+        for src in sorted(glob.glob(os.path.join(asm_dir, '*.asm'))):
+            build_asm_app(src)
 
     # MicroPython is also a vendored multi-object runtime; build it after the
     # regular apps so its Makefile can link against the support objects above.
