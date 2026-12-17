@@ -17,3 +17,6 @@ dart-sdk/
 # Zig toolchain (host compiler for posix/zig/*.zig)
 /zig/
 /zig-x86_64-windows-0.17.1/
+
+# Oversized ReactOS live ISO (>100MB GitHub limit; keep zip only)
+reactos-live/
