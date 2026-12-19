@@ -16,6 +16,7 @@ int isblank(int c);
 int iscntrl(int c);
 int isgraph(int c);
 int isprint(int c);
+#define isascii(c) (((c) & ~0177) == 0)
 int toupper(int c);
 int tolower(int c);
 #ifdef __cplusplus

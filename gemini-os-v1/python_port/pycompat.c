@@ -196,10 +196,6 @@ size_t wcrtomb(char* s, wchar_t c, void* st) {
     (void)st;
     return (size_t)wctomb(s, c);
 }
-size_t mbrlen(const char* s, size_t n, void* st) {
-    (void)st;
-    return mbtowc(0, s, n);
-}
 int wcwidth(wchar_t c) { return c ? 1 : 0; }
 int wcswidth(const wchar_t* s, size_t n) {
     int w = 0;
@@ -269,24 +265,7 @@ int clock_getres(int clk, struct timespec* res) {
     if (res) { res->tv_sec = 0; res->tv_nsec = 20000000L; }
     return 0;
 }
-int nanosleep(const struct timespec* req, struct timespec* rem) {
-    (void)rem;
-    unsigned ms = (unsigned)(req->tv_sec * 1000 + req->tv_nsec / 1000000);
-    if (ms == 0) ms = 1;
-    gem_sleep_ticks((ms + 19) / 20);
-    return 0;
-}
-
-
-/* ---- utime stub: fs does not track mtimes ---- */
-int utime(const char* path, const void* times) {
-    (void)path; (void)times;
-    return 0;
-}
-int utimes(const char* path, const void* times) {
-    (void)path; (void)times;
-    return 0;
-}
+/* nanosleep/utime/utimes/mbrlen now live in gemlibc */
 
 
 /* ---- signals do not exist on gemini ---- */

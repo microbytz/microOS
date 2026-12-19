@@ -6,6 +6,7 @@ extern "C" {
 typedef struct {
     unsigned gl_pathc;
     char**   gl_pathv;
+    long     gl_offs;
 } glob_t;
 #define GLOB_NOMATCH 3
 #define GLOB_ERR     4

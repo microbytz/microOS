@@ -15,4 +15,10 @@ using nullptr_t = decltype(nullptr);
 #endif
 #endif
 #define offsetof(t, m) __builtin_offsetof(t, m)
+/* C11 max_align_t: long double is the strictest on i386 */
+#ifndef __cplusplus
+typedef long double max_align_t;
+#else
+using max_align_t = long double;
+#endif
 #endif

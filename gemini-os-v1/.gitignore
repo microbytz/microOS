@@ -34,4 +34,5 @@ serial.log
 /apps_snapshot.asm
 /apps_snapshot_blob.o
 /python_build/
+/php_build/
 /fs_snapshot.c

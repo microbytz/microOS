@@ -1,5 +1,6 @@
 #ifndef GEMLIBC_STRING_H
 #define GEMLIBC_STRING_H
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -27,6 +28,8 @@ char* strpbrk(const char* s, const char* accept);
 char* strtok(char* s, const char* delim);
 char* strdup(const char* s);
 const char* strerror(int e);
+int strcasecmp(const char* a, const char* b);
+int strncasecmp(const char* a, const char* b, unsigned n);
 #ifdef __cplusplus
 }
 #endif

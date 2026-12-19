@@ -16,6 +16,7 @@ struct tm {
     int tm_mday, tm_mon, tm_year;
     int tm_wday, tm_yday, tm_isdst;
     long tm_gmtoff;
+    char* tm_zone;
 };
 #ifdef __cplusplus
 extern "C" {
@@ -45,6 +46,8 @@ struct tm* gmtime_r(const time_t* t, struct tm* r);
 double   difftime(time_t t1, time_t t0);
 time_t   mktime(struct tm* t);
 size_t   strftime(char* s, size_t max, const char* fmt, const struct tm* t);
+char*    ctime(const time_t* t);
+char*    asctime(const struct tm* t);
 void     tzset(void);
 #ifdef __cplusplus
 }

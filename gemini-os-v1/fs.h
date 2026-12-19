@@ -13,17 +13,16 @@
 #define FS_MAX_CHILDREN 256
 
 // On-disk layout constants (LBA sectors). The FS region MUST start above the
-// kernel image: kernel.bin occupies sectors 0..~59160 (~30.3MB, snapshot-heavy
-// — embedded apps like busybox/WASM modules, dplus.exe, the mruby runtime and
-// the downscaled wallpaper grow it) and keeps growing, so fs_sync writes
-// starting at LBA 59392 to avoid overwriting the kernel on disk. Leaves
-// ~230 sectors (~115KB) kernel headroom; the FS gets ~3.0MB through the 32MB
-// image end (LBA 65535). NOTE: the image is capped at 32MB by the El Torito
-// u16 sector-count limit in tools/make_iso.mjs — growing past it requires
-// raw-disk-only boot (os-image.img still works under QEMU -drive).
+// kernel image: kernel.bin occupies sectors 5..~60880 (~31.2MB, snapshot-heavy
+// — embedded apps, runtimes and the downscaled wallpaper) and keeps growing,
+// so fs_sync writes starting at LBA 65000 to avoid overwriting the kernel on
+// disk. The image is 48MB (98304 sectors): the old 32MB El Torito cap was
+// lifted when the snapshot outgrew it — gemini-os.iso is now skipped by
+// build.bat, os-image.img (raw -drive) is the boot path. FS data region is
+// ~17MB (sectors 65102..98303).
 // GEMFS2 entries are 85 bytes/node (name[64]): 8 + 512*85 = 43528 bytes = 86
 // sectors; 86 leaves ~500B slack.
-#define FS_META_LBA         59392
+#define FS_META_LBA         65000
 #define FS_META_SECTORS     86
 // Reserve a small on-disk bitmap immediately after metadata. This tracks
 // allocation of sectors in the data region. Sized for a 48MB image

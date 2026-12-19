@@ -541,6 +541,56 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   means a corrupted pointer VARIABLE, not a bad string — disassemble main's
   frame and compare variable offsets against callee struct writes.
 
+## INT32_MIN literal trap (FIXED — keep it fixed)
+- libc/stdint.h and libc/limits.h defined INT32_MIN/INT_MIN as
+  (-2147483648). The literal 2147483648 does not fit int32 or int64-on-i386
+  `long`, so gcc types it `long long`: the macro becomes an INT64 value
+  -2147483648. Any `uint32 == INT32_MIN` comparison then promotes the u32
+  to i64 (+2147483648) and is ALWAYS FALSE.
+- Symptom that exposed it: EVERY PHP array literal stored keys
+  -2147483648,-2147483647,... (Zend's nNextFreeElement ZEND_LONG_MIN
+  sentinel never reset in zend_hash_index_add_or_update_i; disasm showed
+  the cmp had been optimized to always-false). json_encode/var_dump/
+  array_keys all showed garbage keys while everything else worked.
+- FIX: both macros now use (-2147483647-1), the standard overflow-safe
+  form. NEVER write (-2147483648) or any >=2^31 unsuffixed literal in a
+  header. INT64_MIN already had the LL-1 form.
+- Related: posix_build/tccinc/{limits,stdint}.h and the shipped
+  posix/{LIMITS,STDINT}.H copies were fixed to the same form.
+
+## PHP 8.4.28 native port (PHP.ELF)
+- vendor/php-8.4.28 (php-src release tarball, needed dirs only).
+  tools/build_php.py compiles Zend+TSRM+main+embed SAPI+ext subset
+  (pcre,standard,json,hash,random,reflection,date,ctype,filter,spl) ->
+  php.a -> ld -m i386pe -T tools/posix.ld -> posix/PHP.ELF (~3.9MB
+  stripped, 4.45MB tmp.exe). ~280 TUs, ~16min cold / seconds warm.
+- php_port/: php_config.h (i386 gemini profile), zend_config.h shim,
+  phpcompat.c (mmap/mprotect/munmap over malloc for fiber stacks,
+  wide-char + missing-libc stubs), phpmain.c driver. Modes: `-t` boot
+  self-test (PHPT macro prints `PHP: step <tag> rc=<n>`), `-r 'code'`
+  eval, file.php via zend_execute_scripts. Embed SAPI, HARDCODED_INI
+  implicit_flush=1, output_buffering=0.
+- php_port/asm/ holds SANITIZED fiber asm copies; build_fiber_objects()
+  uses them instead of Zend's .S files.
+- STALE-OBJECT BUG THAT COST A FULL QEMU CYCLE: hdr_newest() in
+  build_php.py only returned mtimes of headers that CHANGED since the
+  previous call, so after the first compile_one every later call got
+  0.0 and header edits never invalidated objects. zend_hash.c.o stayed
+  pre-fix while php.tmp.exe relinked "successfully". FIXED: HDR_MAX
+  running-max accumulator. LESSON: after any libc/*.h or
+  php_config.h change, verify object mtimes actually moved — a green
+  relink proves nothing.
+- Same-class trap: serial_drive.log ghost bytes. run_langtest.bat's
+  `del` FAILS SILENTLY when a previous QEMU still holds the file, so
+  the new boot appends/overwrites a stale log and greps return the OLD
+  run's markers. Always `taskkill /IM qemu-system-x86_64.exe /F`,
+  verify serial_drive.log is deleted/0 bytes, THEN boot.
+- VERIFIED IN QEMU: all PHPT steps rc=0 — json {"a":1,"b":[2,3]},
+  list [5,6,7], keys [0,1,2], var_dump array(3){[0]=>int(5)...},
+  clean PROC:exit. Confirmed the fixed zend_hash_next_index_insert
+  disasm has `cmp $0x80000000,%esi; cmove` (the h==ZEND_LONG_MIN->0
+  sentinel check the stale object had optimized away).
+
 ## memory ceiling empirics (boot13 era)
 - pmm free_pages after kernel+ramfs init: 0x4382 = ~67MB free of 128MB.
   Kernel image + ramfs double-copy consume ~60MB before the first process.

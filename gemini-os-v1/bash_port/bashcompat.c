@@ -20,7 +20,6 @@ extern char** environ;
 extern int execve(const char*, char**, char**);
 extern int execvp(const char*, char* const*);
 
-pid_t getppid(void) { return 1; }          /* init-ish: never a real parent chain */
 pid_t getpgrp(void) { return getpid(); }
 int setpgid(pid_t pid, pid_t pgid) { (void)pid; (void)pgid; return 0; }
 pid_t setsid(void) { return getpid(); }
@@ -35,11 +34,9 @@ pid_t wait4(pid_t pid, int* status, int options, void* rusage) { (void)rusage; r
 
 int mkfifo(const char* path, int mode) { (void)path; (void)mode; errno = ENOSYS; return -1; }
 /* readlink + execl live in libc/libc.c now (real implementations) */
-int chown(const char* path, int owner, int group) { (void)path; (void)owner; (void)group; return 0; }
+/* chown/lchown/utime/utimes moved to libc/libc.c (PHP needed them there);
+   fchown stays here — libc has no fd-based variant. */
 int fchown(int fd, int owner, int group) { (void)fd; (void)owner; (void)group; return 0; }
-int lchown(const char* path, int owner, int group) { (void)path; (void)owner; (void)group; return 0; }
-int utime(const char* path, const struct utimbuf* times) { (void)path; (void)times; return 0; }
-int utimes(const char* path, const void* times) { (void)path; (void)times; return 0; }
 
 int execv(const char* path, char* const argv[]) { return execve(path, (char**)argv, environ); }
 int execlp(const char* file, const char* arg0, ...) {
@@ -52,29 +49,8 @@ int execlp(const char* file, const char* arg0, ...) {
     va_end(ap);
     return execvp(file, argv);
 }
-int execle(const char* path, const char* arg0, ...) {
-    va_list ap; char* argv[17]; int n = 0;
-    va_start(ap, arg0);
-    const char* a = arg0;
-    while (a && n < 16) { argv[n++] = (char*)a; a = va_arg(ap, const char*); }
-    argv[n] = 0;
-    /* envp would follow the NULL in a real execle; ignore it */
-    va_end(ap);
-    return execv(path, argv);
-}
 int execvpe(const char* file, char* const argv[], char* const envp[]) {
     (void)envp; return execvp(file, (char**)argv);
-}
-
-int putenv(char* s) {
-    /* leverage setenv: split at first = */
-    char* eq = strchr(s, '=');
-    if (!eq) return -1;
-    char name[256];
-    size_t n = (size_t)(eq - s);
-    if (n >= sizeof(name)) return -1;
-    memcpy(name, s, n); name[n] = 0;
-    return setenv(name, eq + 1, 1);
 }
 
 struct utsname_local { char sysname[65]; char nodename[65]; char release[65]; char version[65]; char machine[65]; };
@@ -87,15 +63,6 @@ int uname(void* buf) {
     strcpy(u->machine, "i686");
     return 0;
 }
-int gethostname(char* name, size_t len) {
-    const char* h = "gemini";
-    if (len < 7) { errno = ENAMETOOLONG; return -1; }
-    strcpy(name, h);
-    return 0;
-}
-
-int getdtablesize(void) { return 256; }
-
 int getrlimit(int res, struct rlimit* rlim) {
     (void)res;
     if (rlim) { rlim->rlim_cur = RLIM_INFINITY; rlim->rlim_max = RLIM_INFINITY; }
@@ -118,8 +85,7 @@ int siginterrupt(int sig, int flag) { (void)sig; (void)flag; return 0; }
 int statfs(const char* path, void* buf) { (void)path; (void)buf; errno = ENOSYS; return -1; }
 int statvfs(const char* path, void* buf) { (void)path; memset(buf, 0, 88); return 0; }
 
-struct group* getgrgid(unsigned gid) { (void)gid; return 0; }
-struct group* getgrnam(const char* name) { (void)name; return 0; }
+/* getgrgid/getgrnam moved to libc/libc.c (real single-group impl) */
 
 /* nl_types catalog stubs — NLS disabled anyway */
 typedef int nl_catd_t;

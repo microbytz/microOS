@@ -1,5 +1,6 @@
 #ifndef GEMLIBC_STDLIB_H
 #define GEMLIBC_STDLIB_H
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -10,6 +11,7 @@ void* calloc(unsigned n, unsigned sz);
 void* realloc(void* p, unsigned n);
 int   abs(int x);
 long  labs(long x);
+long long llabs(long long x);
 long  strtol(const char* s, char** end, int base);
 unsigned long strtoul(const char* s, char** end, int base);
 double strtod(const char* s, char** end);
@@ -25,6 +27,9 @@ double atof(const char* s);
 char* getenv(const char* name);
 int   setenv(const char* name, const char* value, int overwrite);
 int   unsetenv(const char* name);
+int   putenv(char* string);
+int   mblen(const char* s, size_t n);
+size_t mbrlen(const char* s, size_t n, void* ps);
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 void  exit(int rc) __attribute__((noreturn));

@@ -961,6 +961,10 @@ void kernel_main() {
             fs_node_t* fgn = fs_find_child(apps, "FORTGFX.ELF");
             if (fgn && gemini_exe_is_valid(fgn))
                 gemini_exe_load_args(fgn, NULL);
+            // Real PHP 8.4 Zend engine boot test: -t eval self-test.
+            fs_node_t* phpn = fs_find_child(apps, "PHP.ELF");
+            if (phpn && gemini_exe_is_valid(phpn))
+                gemini_exe_load_args(phpn, "-t");
             // Real CPython 3.11 boot test: native port. ONE instance only —
             // PYSCRIPT.PY merged the -t core-type self-tests (two concurrent
             // 4MB+ runtimes pushed the 128MB PMM ceiling into OOM panics).

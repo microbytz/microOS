@@ -1,5 +1,6 @@
 #ifndef GEMLIBC_STDIO_H
 #define GEMLIBC_STDIO_H
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -53,7 +54,7 @@ int   fprintf(FILE* f, const char* fmt, ...);
 void  setbuf(FILE* f, char* buf);
 int   vfprintf(FILE* f, const char* fmt, void* ap);
 int   fflush(FILE* f);
-#define rewind(f) ((void)fseek(f, 0, SEEK_SET))
+int   rewind(FILE* f);
 int   ftell(FILE* f);
 int   fileno(FILE* f);
 int   fsync(int fd);
@@ -61,6 +62,8 @@ int   fdatasync(int fd);
 int   remove(const char* path);
 int   rename(const char* oldpath, const char* newpath);
 int   getline(char** lineptr, unsigned* n, FILE* f);
+FILE* popen(const char* cmd, const char* type);
+int   pclose(FILE* f);
 int   fscanf(FILE* f, const char* fmt, ...);
 int   vfscanf(FILE* f, const char* fmt, void* ap);
 int   scanf(const char* fmt, ...);
@@ -78,15 +81,8 @@ int pipe(int fds[2]);
 int dup2(int oldfd, int newfd);
 int dup(int oldfd);
 
-// directories
-struct dirent { unsigned d_ino; char d_name[64]; unsigned char d_type; };
-typedef struct DIR_ DIR;
-DIR* opendir(const char* path);
-int  closedir(DIR* d);
-struct dirent* readdir(DIR* d);
-#define DT_UNKNOWN 0
-#define DT_DIR 4
-#define DT_REG 8
+// directories — canonical decls live in dirent.h
+#include "dirent.h"
 #ifdef __cplusplus
 }
 #endif

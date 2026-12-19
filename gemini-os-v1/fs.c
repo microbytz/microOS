@@ -8,7 +8,7 @@ static fs_node_t nodes[FS_MAX_NODES];
 static int node_count = 0;
 
 // Disk layout constants for bitmap allocation
-#define DISK_TOTAL_SECTORS 65535 // 32MB image / 512 (El Torito u16 max)
+#define DISK_TOTAL_SECTORS 98304 // 48MB image / 512 (raw -drive; ISO capped at 32MB)
 // Number of usable sectors for file data
 static const uint32_t usable_sectors = (DISK_TOTAL_SECTORS - FS_DATA_LBA_START);
 // Bitmap buffer (reserved on-disk at FS_BITMAP_LBA, FS_BITMAP_SECTORS sectors)

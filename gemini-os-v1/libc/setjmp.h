@@ -7,6 +7,11 @@ extern "C" {
 #endif
 int  setjmp(jmp_buf env);
 void longjmp(jmp_buf env, int val);
+/* PHP/Zend uses the POSIX sig* variants; no signal mask
+   exists here so they alias the plain setjmp/longjmp. */
+typedef jmp_buf sigjmp_buf;
+#define sigsetjmp(env, savemask) setjmp(env)
+#define siglongjmp(env, val) longjmp(env, val)
 #ifdef __cplusplus
 }
 #endif

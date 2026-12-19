@@ -33,6 +33,10 @@ int     execvp(const char* path, char* const argv[]);
 int     execlp(const char* path, const char* arg0, ...);
 int     execl(const char* path, const char* arg0, ...);
 int     execve(const char* path, char** argv, char** envp);
+int     execle(const char* path, const char* arg0, ...);
+int     getppid(void);
+int     gethostname(char* name, size_t len);
+int     getdtablesize(void);
 int     waitpid(pid_t pid, int* status, int flags);
 int     spawn(const char* path, const char* args);   // non-POSIX: launch by path -> pid
 int     spawn2(const char* path, const char* args, int in_fd, int out_fd);
@@ -65,7 +69,16 @@ int     symlink(const char* a, const char* b);
 ssize_t readlink(const char* path, char* buf, size_t size);
 int     flock(int fd, int operation);   // advisory no-op: single-user FS
 int     chroot(const char* path);
+int     chown(const char* path, int owner, int group);
+int     lchown(const char* path, int owner, int group);
 long    sysconf(int name);
+#define _SC_PAGESIZE 1
+#define _SC_PAGE_SIZE 1
+#define _SC_OPEN_MAX 2
+#define _SC_CLK_TCK 3
+#define _SC_ARG_MAX 4
+#define _SC_GETGR_R_SIZE_MAX 5
+#define _SC_GETPW_R_SIZE_MAX 6
 int     appget(int op, const void* s, const void* arg3); // non-POSIX: pkg manager
 int     usleep(unsigned usec);
 #ifdef __cplusplus

@@ -189,6 +189,15 @@ def main():
                          if os.path.isfile(p)]
                 if files:
                     subdirs[dname] = files
+    # Strip ELF symbol tables before embedding: kernel.bin has a hard 32MB
+    # ceiling and symtabs cost ~8-10% of every ELF payload.
+    for path in gexes:
+        if path.upper().endswith('.ELF'):
+            r = subprocess.run(['strip', '--strip-all', path],
+                               capture_output=True)
+            if r.returncode != 0:
+                print(f'[app-build] strip failed for {os.path.basename(path)}: '
+                      f'{r.stderr.decode(errors="replace")[:200]}')
     gen_snapshot(gexes, subdirs)
 
 

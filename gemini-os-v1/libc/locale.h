@@ -1,5 +1,6 @@
 #ifndef GEMLIBC_LOCALE_H
 #define GEMLIBC_LOCALE_H
+#include <stddef.h>
 struct lconv {
     char* decimal_point;
     char* thousands_sep;

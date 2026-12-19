@@ -141,6 +141,7 @@ unsigned fwrite(const void* p, unsigned sz, unsigned n, FILE* f) {
     int w = write(fileno_of(f), p, sz * n);
     return w < 0 ? 0 : (unsigned)w / (sz ? sz : 1);
 }
+int rewind(FILE* f) { return fseek(f, 0, SEEK_SET); }
 int fseek(FILE* f, int off, int whence) {
     int fd = fileno_of(f);
     if (lseek(fd, off, whence) < 0) return -1;
@@ -411,6 +412,17 @@ size_t strftime(char* s, size_t max, const char* fmt, const struct tm* t) {
     s[n] = 0;
     return n;
 }
+char* asctime(const struct tm* t) {
+    static char buf[32];
+    static const char* wdn[] = {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+    static const char* mon[] = {"Jan","Feb","Mar","Apr","May","Jun",
+                                "Jul","Aug","Sep","Oct","Nov","Dec"};
+    snprintf(buf, sizeof(buf), "%.3s %.3s %2d %.2d:%.2d:%.2d %d\n",
+             wdn[t->tm_wday % 7], mon[t->tm_mon % 12], t->tm_mday,
+             t->tm_hour, t->tm_min, t->tm_sec, t->tm_year + 1900);
+    return buf;
+}
+char* ctime(const time_t* t) { return asctime(localtime(t)); }
 int kill(int pid, int sig) {
     return (int)__syscall3(SYS_KILL, (uint32_t)pid, (uint32_t)sig, 0);
 }
@@ -564,6 +576,7 @@ void* memchr(const void* s, int c, unsigned n) {
 // more stdlib
 int abs(int x)  { return x < 0 ? -x : x; }
 long labs(long x) { return x < 0 ? -x : x; }
+long long llabs(long long x) { return x < 0 ? -x : x; }
 void* calloc(unsigned n, unsigned sz) {
     unsigned t = n * sz;
     void* p = malloc(t);
@@ -1023,6 +1036,88 @@ int unsetenv(const char* name) {
             return 0;
         }
     return 0;
+}
+/* group db — single-user OS: everyone is in group 0 ("gemini"). */
+#include "grp.h"
+struct group* getgrnam(const char* name) {
+    static struct group g = { (char*)"gemini", (char*)"x", 0, 0 };
+    if (name && strcmp(name, "gemini") && strcmp(name, "root")) return 0;
+    return &g;
+}
+struct group* getgrgid(int gid) {
+    static struct group g = { (char*)"gemini", (char*)"x", 0, 0 };
+    return gid == 0 ? &g : 0;
+}
+int getgroups(int size, int* list) {
+    if (size > 0 && list) list[0] = 0;
+    return 1;
+}
+int getppid(void) { return 1; }
+int gethostname(char* name, size_t len) {
+    const char* h = "gemini-os";
+    size_t n = strlen(h) + 1;
+    if (len < n) return -1;
+    memcpy(name, h, n);
+    return 0;
+}
+int getdtablesize(void) { return 256; }
+
+int execle(const char* path, const char* arg0, ...) {
+    char* argv[80];
+    int n = 0;
+    argv[n++] = (char*)arg0;
+    va_list ap;
+    va_start(ap, arg0);
+    const char* a;
+    while (n < 79 && (a = va_arg(ap, const char*)) != 0)
+        argv[n++] = (char*)a;
+    argv[n] = 0;
+    char* ev[130];
+    int m = 0;
+    const char* e;
+    while (m < 129 && (e = va_arg(ap, const char*)) != 0)
+        ev[m++] = (char*)e;
+    ev[m] = 0;
+    va_end(ap);
+    return execve(path, argv, m ? ev : environ);
+}
+
+int creat(const char* path, int mode) {
+    return open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+}
+
+/* nanosleep — no high-res sleep syscall; busy-wait via usleep ticks. */
+int nanosleep(const struct timespec* req, struct timespec* rem) {
+    if (rem) { rem->tv_sec = 0; rem->tv_nsec = 0; }
+    if (!req) return -1;
+    /* SYS_PROCESS_SLEEP granularity is ~10ms ticks; usleep handles sub-tick */
+    unsigned long ms = (unsigned long)req->tv_sec * 1000 + req->tv_nsec / 1000000;
+    unsigned long us = (unsigned long)req->tv_nsec % 1000000;
+    if (ms) __syscall1(SYS_PROCESS_SLEEP, ms);
+    if (us) usleep((unsigned)us);
+    return 0;
+}
+
+/* mblen/mbrlen — single-byte charset; state arg ignored. */
+int mblen(const char* s, size_t n) {
+    if (!s) return 0;
+    return (n && *s) ? 1 : 0;
+}
+size_t mbrlen(const char* s, size_t n, void* ps) {
+    (void)ps;
+    if (!s) return (size_t)-2;
+    return (n && *s) ? 1 : 0;
+}
+
+int putenv(char* string) {
+    if (!string) return -1;
+    char* eq = strchr(string, '=');
+    if (!eq) return unsetenv(string);
+    char save = *eq;
+    *eq = 0;
+    int r = setenv(string, eq + 1, 1);
+    *eq = save;
+    return r;
 }
 long timezone = 0;
 void tzset(void) {}
@@ -1746,6 +1841,170 @@ int getpeername(int fd, void* sa, void* len) {
 int setsockopt(int fd, int lvl, int opt, const void* v, int l) {
     (void)fd; (void)lvl; (void)opt; (void)v; (void)l; return 0;
 }
+int getsockopt(int fd, int lvl, int opt, void* v, void* l) {
+    (void)fd; (void)lvl; (void)opt; (void)v; (void)l;
+    errno = 92; return -1;                       // ENOPROTOOPT
+}
+int socketpair(int af, int type, int proto, int sv[2]) {
+    (void)af; (void)type; (void)proto; (void)sv;
+    errno = 38; return -1;                       // ENOSYS
+}
+int accept4(int fd, void* sa, void* len, int flags) {
+    (void)flags;
+    return accept(fd, sa, len);
+}
+int sendmsg(int fd, const void* msg, int flags) {
+    (void)msg; (void)flags;
+    errno = 38; return -1;                       // ENOSYS
+}
+int recvmsg(int fd, void* msg, int flags) {
+    (void)msg; (void)flags;
+    errno = 38; return -1;                       // ENOSYS
+}
+
+/* inet_* — IPv4 dotted-decimal helpers (arpa/inet.h). */
+#include "arpa/inet.h"
+static int inet_parse4(const char* cp, unsigned* out) {
+    unsigned a = 0, n = 0, dots = 0;
+    const char* p = cp;
+    if (!cp || !*cp) return 0;
+    while (*p) {
+        if (*p >= '0' && *p <= '9') { a = a * 10 + (*p - '0'); if (a > 255) return 0; n++; }
+        else if (*p == '.') {
+            if (!n || dots == 3) return 0;
+            dots++; a = 0; n = 0;
+        } else return 0;
+        p++;
+    }
+    if (dots != 3 || !n) return 0;
+    *out = 0;
+    /* recompute — store octets */
+    {
+        unsigned o[4]; int i = 0, v = 0, c = 0;
+        for (p = cp; ; p++) {
+            if (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); c = 1; }
+            else { if (!c) return 0; o[i++] = (unsigned)v; v = 0; c = 0; if (!*p) break; }
+        }
+        if (i != 4) return 0;
+        *out = (o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3];
+    }
+    return 1;
+}
+in_addr_t inet_addr(const char* cp) {
+    unsigned a;
+    if (!inet_parse4(cp, &a)) return (in_addr_t)~0u;
+    return htonl(a);
+}
+int inet_aton(const char* cp, struct in_addr* addr) {
+    unsigned a;
+    if (!inet_parse4(cp, &a)) return 0;
+    if (addr) addr->s_addr = htonl(a);
+    return 1;
+}
+char* inet_ntoa(struct in_addr in) {
+    static char buf[16];
+    unsigned a = ntohl(in.s_addr);
+    int n = snprintf(buf, sizeof(buf), "%u.%u.%u.%u",
+                     (a >> 24) & 255, (a >> 16) & 255, (a >> 8) & 255, a & 255);
+    (void)n;
+    return buf;
+}
+const char* inet_ntop(int af, const void* src, char* dst, unsigned int size) {
+    if (af != AF_INET || !src || !dst || size < INET_ADDRSTRLEN) return 0;
+    const unsigned char* b = (const unsigned char*)src;
+    int n = snprintf(dst, size, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    return n < 0 || (unsigned)n >= size ? 0 : dst;
+}
+int inet_pton(int af, const char* src, void* dst) {
+    if (af != AF_INET || !src || !dst) return 0;
+    unsigned a;
+    if (!inet_parse4(src, &a)) return 0;
+    ((unsigned char*)dst)[0] = (unsigned char)(a >> 24);
+    ((unsigned char*)dst)[1] = (unsigned char)(a >> 16);
+    ((unsigned char*)dst)[2] = (unsigned char)(a >> 8);
+    ((unsigned char*)dst)[3] = (unsigned char)a;
+    return 1;
+}
+in_addr_t inet_netof(in_addr_t in) { return ntohl(in) & 0xff; }
+in_addr_t inet_lnaof(in_addr_t in) { return ntohl(in) & ~0xffU; }
+struct in_addr inet_makeaddr(in_addr_t net, in_addr_t lna) {
+    struct in_addr r;
+    r.s_addr = htonl((ntohl(net) & ~0xffU) | (lna & 0xff));
+    return r;
+}
+unsigned int inet_network(const char* cp) {
+    unsigned a;
+    if (!inet_parse4(cp, &a)) return (unsigned)~0u;
+    return htonl(a & 0xffffff00U);
+}
+char* inet_neta(in_addr_t net, char* buf, unsigned int len) {
+    if (!buf || len < 16) return 0;
+    struct in_addr a;
+    a.s_addr = net;
+    snprintf(buf, len, "%s", inet_ntoa(a));
+    return buf;
+}
+
+struct hostent* gethostbyaddr(const void* addr, int len, int type) {
+    (void)addr; (void)len; (void)type;
+    return 0;
+}
+char* hstrerror(int err) {
+    switch (err) {
+    case 1: return (char*)"Authoritative answer: host not found";
+    case 2: return (char*)"Non-Authoritative answer: host not found";
+    case 3: return (char*)"Non-recoverable errors";
+    case 4: return (char*)"Valid name, no data record of requested type";
+    default: return (char*)"Unknown error";
+    }
+}
+
+/* utime/utimes — the FS doesn't track mtimes yet; accept and no-op. */
+#include "utime.h"
+int utime(const char* path, const struct utimbuf* times) {
+    (void)path; (void)times;
+    return 0;
+}
+int utimes(const char* path, const void* times) {
+    (void)path; (void)times;
+    return 0;
+}
+
+/* syslog — no syslog daemon; echo to serial so messages aren't lost. */
+#include "syslog.h"
+void openlog(const char* ident, int option, int facility) {
+    (void)ident; (void)option; (void)facility;
+}
+void closelog(void) {}
+int setlogmask(int maskpri) { (void)maskpri; return 0; }
+void syslog(int priority, const char* format, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, format);
+    int n = vsnprintf(buf, sizeof(buf), format, ap);
+    va_end(ap);
+    if (n < 0) return;
+    char line[280];
+    snprintf(line, sizeof(line), "SYSLOG[%d]: %s\n", priority, buf);
+    write(2, line, strlen(line));
+}
+
+/* popen/pclose — no subprocess facility; return failure cleanly. */
+FILE* popen(const char* cmd, const char* type) {
+    (void)cmd; (void)type;
+    errno = 38; return 0;                        // ENOSYS
+}
+int pclose(FILE* f) {
+    (void)f;
+    errno = 38; return -1;                       // ENOSYS
+}
+int chown(const char* path, int owner, int group) {
+    (void)path; (void)owner; (void)group;
+    errno = 38; return -1;                       // ENOSYS
+}
+int lchown(const char* path, int owner, int group) {
+    return chown(path, owner, group);
+}
 
 /* locale — fixed "C" locale; Lua/MicroPython only need decimal_point == '.'. */
 #include "locale.h"
@@ -1831,9 +2090,12 @@ int flock(int fd, int operation) { (void)fd; (void)operation; return 0; }
 int chroot(const char* path) { (void)path; errno = 1; return -1; }
 long sysconf(int name) {
     switch (name) {
-        case 1: return 4096;            // _SC_PAGESIZE
+        case 1: return 4096;            // _SC_PAGESIZE / _SC_PAGE_SIZE
         case 2: return 256;             // _SC_OPEN_MAX
-        case 3: return 60;              // _SC_CLK_TCK-ish (our ticks are 18Hz)
+        case 3: return 100;             // _SC_CLK_TCK
+        case 4: return 131072;          // _SC_ARG_MAX
+        case 5: return 1024;            // _SC_GETGR_R_SIZE_MAX
+        case 6: return 1024;            // _SC_GETPW_R_SIZE_MAX
         default: return -1;
     }
 }

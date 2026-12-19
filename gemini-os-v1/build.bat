@@ -71,6 +71,16 @@ if exist tools\build_python.py (
     )
 )
 
+REM Compile PHP 8.4 native port - PHP.ELF lands in posix/ and is injected
+REM into /APPS alongside the other prebuilts.
+if exist tools\build_php.py (
+    python tools\build_php.py
+    if !errorlevel! neq 0 (
+        echo Error building PHP
+        exit /b !errorlevel!
+    )
+)
+
 REM Compile GNU bash native port - BASH.ELF lands in posix/ and is injected
 REM into /APPS alongside the other prebuilts.
 if exist tools\build_bash.py (
@@ -203,7 +213,7 @@ REM boundary, fs_sync() would overwrite the kernel image — fail the build
 REM instead of shipping a self-corrupting disk. Read the LBA from fs.h so it
 REM can't drift out of sync with the header.
 for /f "tokens=3" %%L in ('findstr /r /c:"#define FS_META_LBA" fs.h') do set FS_META_LBA=%%L
-if not defined FS_META_LBA set FS_META_LBA=59136
+if not defined FS_META_LBA set FS_META_LBA=65000
 set /a KERNEL_END_SECTOR=5+KERNEL_SECTORS
 if !KERNEL_END_SECTOR! GEQ !FS_META_LBA! (
     echo.
@@ -241,17 +251,25 @@ if %errorlevel% neq 0 (
 
 if exist padding.bin del /f /q padding.bin >nul 2>&1
 
-powershell -Command "$size = (Get-Item 'os-image.bin').length; $padSize = 33553920 - $size; if ($padSize -lt 0) { Write-Error 'Kernel too large for target image size'; exit 1 }; $zero_array = New-Object byte[] $padSize; [IO.File]::WriteAllBytes('padding.bin', $zero_array); cmd /c 'copy /b os-image.bin+padding.bin os-image.img /y >nul'"
+powershell -Command "$size = (Get-Item 'os-image.bin').length; $padSize = 50331648 - $size; if ($padSize -lt 0) { Write-Error 'Kernel too large for target image size'; exit 1 }; $zero_array = New-Object byte[] $padSize; [IO.File]::WriteAllBytes('padding.bin', $zero_array); cmd /c 'copy /b os-image.bin+padding.bin os-image.img /y >nul'"
 if %errorlevel% neq 0 (
     echo Error creating os-image.img
     exit /b %errorlevel%
 )
 
-if exist gemini-os.iso del /f /q gemini-os.iso >nul 2>&1
-node "%~dp0tools\make_iso.mjs" "%~dp0os-image.img" "%~dp0gemini-os.iso"
-if %errorlevel% neq 0 (
-    echo Error creating gemini-os.iso
-    exit /b %errorlevel%
+REM The El Torito u16 sector-count field caps boot images at 32MB; the raw
+REM os-image.img is now 48MB, so only emit the ISO while the image fits.
+powershell -Command "if ((Get-Item 'os-image.img').Length -gt 33553920) { exit 1 } else { exit 0 }"
+if %errorlevel% equ 0 (
+    if exist gemini-os.iso del /f /q gemini-os.iso >nul 2>&1
+    node "%~dp0tools\make_iso.mjs" "%~dp0os-image.img" "%~dp0gemini-os.iso"
+    if %errorlevel% neq 0 (
+        echo Error creating gemini-os.iso
+        exit /b %errorlevel%
+    )
+) else (
+    echo Skipping gemini-os.iso: image exceeds the 32MB El Torito limit
+    if exist gemini-os.iso del /f /q gemini-os.iso >nul 2>&1
 )
 
 echo.
