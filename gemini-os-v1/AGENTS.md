@@ -559,7 +559,16 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   posix/{LIMITS,STDINT}.H copies were fixed to the same form.
 
 ## PHP 8.4.28 native port (PHP.ELF)
-- vendor/php-8.4.28 (php-src release tarball, needed dirs only).
+- vendor/php-8.4.28 (php-src release tarball) is PRUNED to 33MB:
+  ext/ keeps only the 10 build exts + ext_skel.php; sapi/ is embed
+  only; ALL tests dirs deleted (Zend/tests, ext/*/tests, main/tests,
+  sapi/*/tests). Deletion: python rmtree was glacial on Windows —
+  generated .bat files with `rmdir /s /q` per dir instead, but note
+  rmdir CANNOT delete paths >260 chars (Zend/tests has deep .phpt
+  paths): it spews per-file 'cannot find' errors and leaves residue.
+  If tests dirs ever need re-pruning, use robocopy /MIR from an empty
+  dir or \\?\ prefixed paths. ext/pcntl, posix, zip, zlib were NEVER
+  in EXTS — do not "restore" them.
   tools/build_php.py compiles Zend+TSRM+main+embed SAPI+ext subset
   (pcre,standard,json,hash,random,reflection,date,ctype,filter,spl) ->
   php.a -> ld -m i386pe -T tools/posix.ld -> posix/PHP.ELF (~3.9MB
