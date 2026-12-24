@@ -1,0 +1,274 @@
+// Host conformance tests for the Gemini SDK 1.3 ABI surface.
+// Build with GEMKIT_HOST defined; link sdk/hostmock.c with this test.
+
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <gemini/gemini.h>
+#include <gemini/hostmock.h>
+
+static int failures;
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        printf("FAIL %d: %s\n", __LINE__, #expr); \
+        failures++; \
+    } \
+} while (0)
+
+static int find_trace(uint32_t number, gk_host_syscall_t* out) {
+    for (uint32_t i = gk_host_trace_count(); i > 0; i--) {
+        if (gk_host_trace_get(i - 1, out) && out->number == number) return 1;
+    }
+    return 0;
+}
+
+static void test_abi(void) {
+    gk_host_reset();
+    CHECK(gk_abi_version() == (int32_t)GEMINI_ABI_VERSION);
+    CHECK(gk_abi_version_major((uint32_t)gk_abi_version()) == GEMINI_ABI_VERSION_MAJOR);
+    CHECK(gk_abi_version_minor((uint32_t)gk_abi_version()) == GEMINI_ABI_VERSION_MINOR);
+    CHECK(gk_has_capability(GK_CAP_GUI_CORE));
+    CHECK(gk_has_capability(GK_CAP_FILE_IO));
+    CHECK(gk_has_capability(GK_CAP_INPUT_MOUSE_EXTENDED));
+    CHECK(gk_capabilities(1) == 0);
+    CHECK(gk_capabilities(2) == -GK_ERR_INVAL);
+    CHECK(gk_error_code(-GK_ERR_NOENT) == GK_ERR_NOENT);
+    CHECK(!strcmp(gk_error_name(GK_ERR_AGAIN), "GK_ERR_AGAIN"));
+    CHECK(!strcmp(gk_error_name(GK_ERR_AFNOSUPPORT), "GK_ERR_AFNOSUPPORT"));
+}
+
+static void test_gui(void) {
+    static const char title[] = "conformance";
+    gk_host_reset();
+    CHECK(gk_win_create(10, 20, 8, 8, title) == 0);
+    gk_win_t win = gk_win_create_content(10, 20, 40, 10, title);
+    CHECK(win != 0);
+
+    gk_host_syscall_t tr;
+    CHECK(find_trace(GK_SYS_GUI_WIN_CREATE, &tr));
+    CHECK(tr.a1 == 10 && tr.a2 == 20);
+    CHECK(tr.a3 == ((42u << 16) | 32u));
+    CHECK(tr.a4 == gk_host_ptr32(title));
+
+    CHECK(gk_fill_rect(win, 0, 0, 40, 10, 0x112233u) == 0);
+    CHECK(find_trace(GK_SYS_GUI_FILL_RECT, &tr));
+    CHECK(tr.a4 == ((40u << 16) | 10u));
+    CHECK(tr.a5 == 0x112233u);
+
+    CHECK(gk_set_pixel(win, 39, 9, 0xaabbccu) == 0);
+    CHECK(find_trace(GK_SYS_GUI_SET_PIXEL, &tr));
+    CHECK(tr.a4 == 0);
+    CHECK(tr.a5 == 0xaabbccu);
+
+    uint32_t patch[4] = {1, 2, 3, 4};
+    CHECK(gk_blit(win, 1, 1, 2, 2, patch) == 0);
+    CHECK(find_trace(GK_SYS_GUI_BLIT, &tr));
+    CHECK(tr.a4 == ((2u << 16) | 2u));
+    CHECK(tr.a5 == gk_host_ptr32(patch));
+
+    uint32_t out[400];
+    memset(out, 0, sizeof(out));
+    CHECK(gk_read_pixels(win, 0, 0, 40, 10, out) == 0);
+    CHECK(out[0] == 0x112233u);
+    CHECK(out[1 + 40] == 1 && out[2 + 40] == 2);
+    CHECK(out[1 + 80] == 3 && out[2 + 80] == 4);
+    CHECK(out[39 + 9 * 40] == 0xaabbccu);
+
+    static const uint32_t types[] = {
+        GK_EVT_KEY, GK_EVT_MOUSE_CLICK, GK_EVT_RESIZE,
+        GK_EVT_MOUSE_DOWN, GK_EVT_MOUSE_UP, GK_EVT_MOUSE_MOVE, GK_EVT_MOUSE_DBLCLK
+    };
+    for (uint32_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+        CHECK(gk_host_push_event((int32_t)(uintptr_t)win, types[i], 65 + (int)i, 10, 1));
+    for (uint32_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        gk_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        CHECK(gk_poll_event(win, &ev) == 1);
+        CHECK(ev.type == types[i]);
+        CHECK(ev.d0 == 65 + i && ev.d1 == 10 && ev.d2 == 1);
+    }
+    {
+        gk_event_t ev;
+        CHECK(gk_poll_event(win, &ev) == 0);
+    }
+
+    CHECK(gk_win_set_title(win, "new title") == 0);
+    CHECK(gk_win_minimize(win) == 0);
+    CHECK(gk_win_restore(win) == 0);
+    CHECK(gk_win_hide(win) == 0);
+    CHECK(gk_win_set_content_geometry(win, -2, 300, 42, 12) == 0);
+    CHECK(find_trace(GK_SYS_GUI_WIN_STATE, &tr));
+    CHECK(tr.a2 == GK_WIN_STATE_GEOMETRY);
+    CHECK(tr.a3 == ((300u << 16) | 65534u));
+    CHECK(tr.a4 == ((44u << 16) | 34u));
+}
+
+static void test_files(void) {
+    gk_host_reset();
+    char priv[64];
+    CHECK(gk_private_dir(priv, sizeof(priv)) == 0);
+    CHECK(!strcmp(priv, "/APPPRIVATE/0123456789ABCDEF0123456789ABCDEF"));
+
+    char path[128], renamed[128], subdir[128];
+    snprintf(path, sizeof(path), "%s/TEST.TXT", priv);
+    snprintf(renamed, sizeof(renamed), "%s/RENAMED.TXT", priv);
+    snprintf(subdir, sizeof(subdir), "%s/SUB", priv);
+
+    int fd = gk_open(path, GK_OPEN_RDWR | GK_OPEN_CREATE | GK_OPEN_TRUNC);
+    CHECK(fd >= 3);
+    CHECK(gk_write(fd, "hello", 5) == 5);
+    CHECK(gk_lseek(fd, 0, GK_SEEK_SET) == 0);
+    char buf[16] = {0};
+    CHECK(gk_read(fd, buf, 5) == 5);
+    CHECK(!strcmp(buf, "hello"));
+
+    gk_stat_t st;
+    memset(&st, 0, sizeof(st));
+    CHECK(gk_fstat(fd, &st) == 0);
+    CHECK(st.size == 5 && GK_S_ISREG(st.mode));
+    CHECK(gk_ftruncate(fd, 3) == 0);
+    memset(&st, 0, sizeof(st));
+    CHECK(gk_stat(path, &st) == 0);
+    CHECK(st.size == 3);
+    CHECK(gk_close(fd) == 0);
+
+    CHECK(gk_rename(path, renamed) == 0);
+    CHECK(gk_open(path, GK_OPEN_READ) == -GK_ERR_NOENT);
+    fd = gk_open(renamed, GK_OPEN_READ);
+    CHECK(fd >= 3);
+    CHECK(gk_close(fd) == 0);
+
+    CHECK(gk_mkdir(subdir) == 0);
+    char dirpath[128];
+    snprintf(dirpath, sizeof(dirpath), "%s", priv);
+    int dfd = gk_open(dirpath, GK_OPEN_READ);
+    CHECK(dfd >= 3);
+    uint8_t dent[256];
+    int bytes = gk_getdents(dfd, dent, sizeof(dent));
+    CHECK(bytes > 0);
+    int saw_file = 0, saw_dir = 0;
+    for (int off = 0; off < bytes;) {
+        uint16_t reclen = *(uint16_t*)(dent + off + 4);
+        const char* name = (const char*)(dent + off + 7);
+        if (!strcmp(name, "RENAMED.TXT")) saw_file = 1;
+        if (!strcmp(name, "SUB")) saw_dir = 1;
+        off += reclen;
+    }
+    CHECK(saw_file && saw_dir);
+    CHECK(gk_close(dfd) == 0);
+
+    CHECK(gk_unlink(renamed) == 0);
+    CHECK(gk_rmdir(subdir) == 0);
+    CHECK(gk_open(renamed, GK_OPEN_READ) == -GK_ERR_NOENT);
+    CHECK(gk_error_code(gk_open(renamed, GK_OPEN_READ)) == GK_ERR_NOENT);
+}
+
+static void test_pipe_and_system(void) {
+    gk_host_reset();
+    int fds[2] = {-1, -1};
+    CHECK(gk_pipe(fds) == 0);
+    CHECK(fds[0] >= 3 && fds[1] >= 3);
+    CHECK(gk_write(fds[1], "abc", 3) == 3);
+    int dup_read = gk_dup(fds[0]);
+    CHECK(dup_read >= 3 && dup_read != fds[0]);
+    char buf[4] = {0};
+    CHECK(gk_read(dup_read, buf, 3) == 3);
+    CHECK(!strcmp(buf, "abc"));
+    CHECK(gk_close(dup_read) == 0);
+    CHECK(gk_close(fds[0]) == 0);
+    CHECK(gk_close(fds[1]) == 0);
+
+    CHECK(gk_getpid() == 1234);
+    gk_host_set_ticks(36);
+    CHECK(gk_ticks() == 36);
+    gk_sleep_ms(1000);
+    CHECK(gk_ticks() == 54);
+
+    gk_rtc_time_t rtc;
+    memset(&rtc, 0, sizeof(rtc));
+    CHECK(gk_rtc_read(&rtc) == 0);
+    CHECK(rtc.year == 2025 && rtc.month == 1 && rtc.day == 1);
+    CHECK(rtc.unix_time == 1735689600u);
+
+    gk_timeval_t tv;
+    CHECK(gk_gettimeofday(&tv) == 0);
+    CHECK(tv.seconds == 1735689600u);
+
+    gk_tms_t tms;
+    CHECK(gk_times(&tms) == gk_ticks());
+    CHECK(tms.utime == gk_ticks());
+
+    gk_proc_ent_t rows[2];
+    CHECK(gk_proc_list(rows, 2) == 1);
+    CHECK(rows[0].pid == 1234 && !strcmp(rows[0].name, "hosttest"));
+    CHECK(gk_isatty(1) == 1);
+
+    uint32_t old_handler = 99;
+    CHECK(gk_sigaction(GK_SIGUSR1, GK_SIG_IGN, &old_handler) == 0);
+    CHECK(old_handler == GK_SIG_DFL);
+    uint32_t mask = 1u << GK_SIGUSR1, old_mask = 99;
+    CHECK(gk_sigprocmask(GK_SIG_BLOCK, &mask, &old_mask) == 0);
+    CHECK(old_mask == 0);
+    CHECK(gk_alarm(1) == 0);
+    CHECK(gk_pause() == -GK_ERR_INTR);
+    uint32_t lflag = 0;
+    CHECK(gk_tcgetattr(1, &lflag) == 0);
+    CHECK((lflag & GK_TTY_ECHO) != 0);
+    lflag &= ~GK_TTY_ECHO;
+    CHECK(gk_tcsetattr(1, 0, &lflag) == 0);
+    lflag = 0;
+    CHECK(gk_tcgetattr(1, &lflag) == 0);
+    CHECK((lflag & GK_TTY_ECHO) == 0);
+
+    CHECK(gk_app_install_busy() == 0);
+    CHECK(gk_app_set_repo("https://repo.invalid") == 0);
+    char repo[96] = {0};
+    CHECK(gk_app_get_repo(repo, sizeof(repo)) == 0);
+    CHECK(!strcmp(repo, "https://repo.invalid"));
+}
+
+static void test_sockets(void) {
+    gk_host_reset();
+    int fd = gk_socket(GK_SOCK_STREAM);
+    CHECK(fd >= 3);
+    gk_sockaddr_in sa = gk_ipv4(0x7f000001u, 80);
+    CHECK(gk_connect(fd, &sa) == 0);
+    CHECK(gk_send(fd, "ping", 4) == 4);
+    const void* sent = 0;
+    CHECK(gk_host_net_last_send(&sent) == 4);
+    CHECK(!memcmp(sent, "ping", 4));
+
+    CHECK(gk_host_net_feed(fd, "pong", 4) == 4);
+    char buf[8] = {0};
+    CHECK(gk_recv(fd, buf, 4) == 4);
+    CHECK(!strcmp(buf, "pong"));
+    CHECK(gk_recv(fd, buf, 4) == -GK_ERR_AGAIN);
+
+    uint32_t ip = 0;
+    CHECK(gk_resolve("localhost", &ip) == 0);
+    CHECK(ip == 0x7f000001u);
+    CHECK(gk_tls_connect(fd, "localhost") == 0);
+    CHECK(gk_shutdown(fd) == 0);
+    CHECK(gk_close(fd) == 0);
+
+    int udp = gk_socket(GK_SOCK_DGRAM);
+    CHECK(udp >= 3);
+    CHECK(gk_bind(udp, &sa) == 0);
+    CHECK(gk_sendto(udp, "u", 1, &sa) == 1);
+    CHECK(gk_close(udp) == 0);
+}
+
+int main(void) {
+    test_abi();
+    test_gui();
+    test_files();
+    test_pipe_and_system();
+    test_sockets();
+    if (failures) {
+        printf("sdk conformance: FAIL (%d failures)\n", failures);
+        return 1;
+    }
+    printf("sdk conformance: PASS\n");
+    return 0;
+}

@@ -18,6 +18,7 @@ extern void php_embed_shutdown(void);
 #include "zend_execute.h"
 #include "zend_compile.h"
 #include "zend_globals.h"
+#include "zend_stream.h"
 
 static int run_string(const char *code, const char *name) {
     /* retval_ptr MUST be NULL: non-NULL wraps the source as "return <code>;"
@@ -39,7 +40,10 @@ int main(int argc, char **argv) {
         rc = run_string(argv[2], "command line code");
     } else if (argc > 1 && argv[1][0] != '-') {
         /* run a script file */
-        zend_result r = zend_execute_scripts(ZEND_REQUIRE, NULL, 1, argv[1]);
+        zend_file_handle file_handle;
+        zend_stream_init_filename(&file_handle, argv[1]);
+        zend_result r = zend_execute_scripts(ZEND_REQUIRE, NULL, 1, &file_handle);
+        zend_destroy_file_handle(&file_handle);
         rc = (r == SUCCESS) ? 0 : 1;
     } else {
         /* boot self-test: granular eval steps so failures isolate */

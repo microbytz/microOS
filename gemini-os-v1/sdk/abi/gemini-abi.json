@@ -1,0 +1,1170 @@
+{
+  "schema": 1,
+  "abi": {
+    "major": 1,
+    "minor": 3,
+    "word_count": 2
+  },
+  "calling_convention": {
+    "trigger": "int 0x80",
+    "number_register": "eax",
+    "argument_registers": [
+      "ebx",
+      "ecx",
+      "edx",
+      "esi",
+      "edi"
+    ],
+    "return_register": "eax",
+    "pointer_width": 32,
+    "max_args": 5,
+    "error_rule": "negative errno value in eax; zero or positive values are success results"
+  },
+  "syscalls": [
+    {
+      "name": "GET_TICKS",
+      "number": 0,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "PMM_ALLOC",
+      "number": 1,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "PMM_FREE",
+      "number": 2,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "GUI_FILL_RECT",
+      "number": 3,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "GUI_DRAW_STRING",
+      "number": 4,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "GUI_SET_PIXEL",
+      "number": 5,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "GUI_WIN_CREATE",
+      "number": 6,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "FS_READ",
+      "number": 7,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "FS_LIST",
+      "number": 8,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "FS_CREATE",
+      "number": 9,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "PROCESS_YIELD",
+      "number": 10,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "PROCESS_SLEEP",
+      "number": 11,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "PROCESS_EXIT",
+      "number": 12,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "PROCESS_CREATE",
+      "number": 13,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "PROCESS_CREATE_USER",
+      "number": 14,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "MEM_ALLOC",
+      "number": 15,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "INPUT_POLL",
+      "number": 16,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "FS_OPEN",
+      "number": 17,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "FS_WRITE",
+      "number": 18,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "FS_SIZE",
+      "number": 19,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "FS_DELETE",
+      "number": 20,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "RTC_TIME",
+      "number": 21,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "SBRK",
+      "number": 22,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "GETPID",
+      "number": 23,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "WRITE",
+      "number": 24,
+      "public": true,
+      "since": "1.2"
+    },
+    {
+      "name": "READ",
+      "number": 25,
+      "public": true,
+      "since": "1.2"
+    },
+    {
+      "name": "OPEN",
+      "number": 26,
+      "public": true,
+      "since": "1.2"
+    },
+    {
+      "name": "CLOSE",
+      "number": 27,
+      "public": true,
+      "since": "1.2"
+    },
+    {
+      "name": "LSEEK",
+      "number": 28,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "SEEK"
+      ]
+    },
+    {
+      "name": "ISATTY",
+      "number": 29,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "FSTAT",
+      "number": 30,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "STAT",
+      "number": 31,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "UNLINK",
+      "number": 32,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "MKDIR",
+      "number": 33,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "GETCWD",
+      "number": 34,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "CHDIR",
+      "number": 35,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "TIMES",
+      "number": 36,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "GETTIMEOFDAY",
+      "number": 37,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "KILL",
+      "number": 38,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "FORK",
+      "number": 39,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "EXECVE",
+      "number": 40,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "WAIT",
+      "number": 41,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "GETDENTS",
+      "number": 42,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "PIPE",
+      "number": 43,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "DUP2",
+      "number": 44,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "FTRUNCATE",
+      "number": 45,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "TRUNCATE",
+      "number": 46,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "SPAWN",
+      "number": 47,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "SOCK_SOCKET",
+      "number": 48,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "SOCKET"
+      ]
+    },
+    {
+      "name": "SOCK_CONNECT",
+      "number": 49,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "CONNECT"
+      ]
+    },
+    {
+      "name": "SOCK_SEND",
+      "number": 50,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "SEND"
+      ]
+    },
+    {
+      "name": "SOCK_RECV",
+      "number": 51,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "RECV"
+      ]
+    },
+    {
+      "name": "SOCK_DNS",
+      "number": 52,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "DNS"
+      ]
+    },
+    {
+      "name": "SOCK_BIND",
+      "number": 53,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "BIND"
+      ]
+    },
+    {
+      "name": "SOCK_LISTEN",
+      "number": 54,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "LISTEN"
+      ]
+    },
+    {
+      "name": "SOCK_ACCEPT",
+      "number": 55,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "ACCEPT"
+      ]
+    },
+    {
+      "name": "SOCK_SENDTO",
+      "number": 56,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "SENDTO"
+      ]
+    },
+    {
+      "name": "SOCK_RECVFROM",
+      "number": 57,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "RECVFROM"
+      ]
+    },
+    {
+      "name": "SOCK_GETNAME",
+      "number": 58,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "GETNAME"
+      ]
+    },
+    {
+      "name": "SOCK_SHUTDOWN",
+      "number": 59,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "SHUTDOWN"
+      ]
+    },
+    {
+      "name": "SOCK_SELECT",
+      "number": 60,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "SELECT"
+      ]
+    },
+    {
+      "name": "RENAME",
+      "number": 61,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "SOCK_TLS_CONNECT",
+      "number": 62,
+      "public": true,
+      "since": "1.2",
+      "aliases": [
+        "TLS_CONNECT"
+      ]
+    },
+    {
+      "name": "SIGACTION",
+      "number": 63,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "SIGRETURN",
+      "number": 64,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "SIGPROCMASK",
+      "number": 65,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "ALARM",
+      "number": 66,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "PAUSE",
+      "number": 67,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "THREAD_CREATE",
+      "number": 68,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "SPAWN2",
+      "number": 69,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "STDIN_RELEASE",
+      "number": 70,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "MAP_LOW_PAGE",
+      "number": 71,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "PROC_LIST",
+      "number": 72,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "TCGETATTR",
+      "number": 73,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "TCSETATTR",
+      "number": 74,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "APPGET",
+      "number": 75,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "RMDIR",
+      "number": 76,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "GUI_SET_TITLE",
+      "number": 77,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "GUI_WIN_STATE",
+      "number": 78,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "GUI_BLIT",
+      "number": 79,
+      "public": true,
+      "since": "1.2"
+    },
+    {
+      "name": "SPAWN3",
+      "number": 80,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "SPEAKER_BEEP",
+      "number": 81,
+      "public": true,
+      "since": "1.0"
+    },
+    {
+      "name": "GUI_READ",
+      "number": 82,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "KBD_INJECT",
+      "number": 83,
+      "public": false,
+      "since": "1.0"
+    },
+    {
+      "name": "NET_DIAG",
+      "number": 84,
+      "public": true,
+      "since": "1.2"
+    },
+    {
+      "name": "PRIVATE_DIR",
+      "number": 85,
+      "public": true,
+      "since": "1.2"
+    },
+    {
+      "name": "DEBUG",
+      "number": 86,
+      "public": true,
+      "since": "1.2"
+    },
+    {
+      "name": "SPAWN_DEBUG",
+      "number": 87,
+      "public": true,
+      "since": "1.2"
+    },
+    {
+      "name": "ABI_VERSION",
+      "number": 88,
+      "public": true,
+      "since": "1.3"
+    },
+    {
+      "name": "CAPABILITIES",
+      "number": 89,
+      "public": true,
+      "since": "1.3"
+    }
+  ],
+  "events": [
+    {
+      "name": "GK_EVT_NONE",
+      "value": 0
+    },
+    {
+      "name": "GK_EVT_KEY",
+      "value": 1
+    },
+    {
+      "name": "GK_EVT_MOUSE_CLICK",
+      "value": 2
+    },
+    {
+      "name": "GK_EVT_RESIZE",
+      "value": 3
+    },
+    {
+      "name": "GK_EVT_MOUSE_DOWN",
+      "value": 4
+    },
+    {
+      "name": "GK_EVT_MOUSE_UP",
+      "value": 5
+    },
+    {
+      "name": "GK_EVT_MOUSE_MOVE",
+      "value": 6
+    },
+    {
+      "name": "GK_EVT_MOUSE_DBLCLK",
+      "value": 7
+    }
+  ],
+  "constants": [
+    {
+      "name": "GK_OPEN_READ",
+      "value": 0
+    },
+    {
+      "name": "GK_OPEN_WRITE",
+      "value": 1
+    },
+    {
+      "name": "GK_OPEN_RDWR",
+      "value": 2
+    },
+    {
+      "name": "GK_OPEN_CREATE",
+      "value": 64
+    },
+    {
+      "name": "GK_OPEN_EXCL",
+      "value": 128
+    },
+    {
+      "name": "GK_OPEN_TRUNC",
+      "value": 512
+    },
+    {
+      "name": "GK_OPEN_APPEND",
+      "value": 1024
+    },
+    {
+      "name": "GK_SEEK_SET",
+      "value": 0
+    },
+    {
+      "name": "GK_SEEK_CUR",
+      "value": 1
+    },
+    {
+      "name": "GK_SEEK_END",
+      "value": 2
+    },
+    {
+      "name": "GK_WIN_MINIMIZE",
+      "value": 0
+    },
+    {
+      "name": "GK_WIN_MAXIMIZE",
+      "value": 1
+    },
+    {
+      "name": "GK_WIN_RESTORE",
+      "value": 2
+    },
+    {
+      "name": "GK_WIN_SET_GEOMETRY",
+      "value": 3
+    },
+    {
+      "name": "GK_MOUSE_LEFT",
+      "value": 1
+    },
+    {
+      "name": "GK_MOUSE_RIGHT",
+      "value": 2
+    },
+    {
+      "name": "GK_MOUSE_MIDDLE",
+      "value": 4
+    },
+    {
+      "name": "GK_DT_DIR",
+      "value": 4
+    },
+    {
+      "name": "GK_DT_REG",
+      "value": 8
+    },
+    {
+      "name": "GK_SIGHUP",
+      "value": 1
+    },
+    {
+      "name": "GK_SIGINT",
+      "value": 2
+    },
+    {
+      "name": "GK_SIGQUIT",
+      "value": 3
+    },
+    {
+      "name": "GK_SIGILL",
+      "value": 4
+    },
+    {
+      "name": "GK_SIGTRAP",
+      "value": 5
+    },
+    {
+      "name": "GK_SIGABRT",
+      "value": 6
+    },
+    {
+      "name": "GK_SIGBUS",
+      "value": 7
+    },
+    {
+      "name": "GK_SIGFPE",
+      "value": 8
+    },
+    {
+      "name": "GK_SIGKILL",
+      "value": 9
+    },
+    {
+      "name": "GK_SIGUSR1",
+      "value": 10
+    },
+    {
+      "name": "GK_SIGSEGV",
+      "value": 11
+    },
+    {
+      "name": "GK_SIGUSR2",
+      "value": 12
+    },
+    {
+      "name": "GK_SIGPIPE",
+      "value": 13
+    },
+    {
+      "name": "GK_SIGALRM",
+      "value": 14
+    },
+    {
+      "name": "GK_SIGTERM",
+      "value": 15
+    },
+    {
+      "name": "GK_SIGSTKFLT",
+      "value": 16
+    },
+    {
+      "name": "GK_SIGCHLD",
+      "value": 17
+    },
+    {
+      "name": "GK_SIGCONT",
+      "value": 18
+    },
+    {
+      "name": "GK_SIGSTOP",
+      "value": 19
+    },
+    {
+      "name": "GK_SIGTSTP",
+      "value": 20
+    },
+    {
+      "name": "GK_SIGTTIN",
+      "value": 21
+    },
+    {
+      "name": "GK_SIGTTOU",
+      "value": 22
+    },
+    {
+      "name": "GK_SIGURG",
+      "value": 23
+    },
+    {
+      "name": "GK_SIGXCPU",
+      "value": 24
+    },
+    {
+      "name": "GK_SIGXFSZ",
+      "value": 25
+    },
+    {
+      "name": "GK_SIGVTALRM",
+      "value": 26
+    },
+    {
+      "name": "GK_SIGPROF",
+      "value": 27
+    },
+    {
+      "name": "GK_SIGWINCH",
+      "value": 28
+    },
+    {
+      "name": "GK_SIGIO",
+      "value": 29
+    },
+    {
+      "name": "GK_SIGPWR",
+      "value": 30
+    },
+    {
+      "name": "GK_SIGSYS",
+      "value": 31
+    },
+    {
+      "name": "GK_SIG_DFL",
+      "value": 0
+    },
+    {
+      "name": "GK_SIG_IGN",
+      "value": 1
+    },
+    {
+      "name": "GK_SIG_BLOCK",
+      "value": 0
+    },
+    {
+      "name": "GK_SIG_UNBLOCK",
+      "value": 1
+    },
+    {
+      "name": "GK_SIG_SETMASK",
+      "value": 2
+    },
+    {
+      "name": "GK_TTY_ISIG",
+      "value": 1
+    },
+    {
+      "name": "GK_TTY_ICANON",
+      "value": 2
+    },
+    {
+      "name": "GK_TTY_ECHO",
+      "value": 8
+    },
+    {
+      "name": "GK_WIN_HIDE",
+      "value": 4
+    },
+    {
+      "name": "GK_PRIVATE_PATH_SIZE",
+      "value": 45
+    },
+    {
+      "name": "GK_WIN_TITLE_BAR_HEIGHT",
+      "value": 20
+    },
+    {
+      "name": "GK_WIN_BORDER_THICKNESS",
+      "value": 1
+    },
+    {
+      "name": "GK_WIN_MIN_OUTER_WIDTH",
+      "value": 40
+    },
+    {
+      "name": "GK_WIN_MIN_OUTER_HEIGHT",
+      "value": 30
+    }
+  ],
+  "errors": [
+    {
+      "name": "GK_ERR_NONE",
+      "value": 0
+    },
+    {
+      "name": "GK_ERR_PERM",
+      "value": 1
+    },
+    {
+      "name": "GK_ERR_NOENT",
+      "value": 2
+    },
+    {
+      "name": "GK_ERR_SRCH",
+      "value": 3
+    },
+    {
+      "name": "GK_ERR_INTR",
+      "value": 4
+    },
+    {
+      "name": "GK_ERR_IO",
+      "value": 5
+    },
+    {
+      "name": "GK_ERR_NXIO",
+      "value": 6
+    },
+    {
+      "name": "GK_ERR_NOEXEC",
+      "value": 8
+    },
+    {
+      "name": "GK_ERR_BADF",
+      "value": 9
+    },
+    {
+      "name": "GK_ERR_CHILD",
+      "value": 10
+    },
+    {
+      "name": "GK_ERR_AGAIN",
+      "value": 11
+    },
+    {
+      "name": "GK_ERR_NOMEM",
+      "value": 12
+    },
+    {
+      "name": "GK_ERR_ACCES",
+      "value": 13
+    },
+    {
+      "name": "GK_ERR_FAULT",
+      "value": 14
+    },
+    {
+      "name": "GK_ERR_BUSY",
+      "value": 16
+    },
+    {
+      "name": "GK_ERR_EXIST",
+      "value": 17
+    },
+    {
+      "name": "GK_ERR_XDEV",
+      "value": 18
+    },
+    {
+      "name": "GK_ERR_NODEV",
+      "value": 19
+    },
+    {
+      "name": "GK_ERR_NOTDIR",
+      "value": 20
+    },
+    {
+      "name": "GK_ERR_ISDIR",
+      "value": 21
+    },
+    {
+      "name": "GK_ERR_INVAL",
+      "value": 22
+    },
+    {
+      "name": "GK_ERR_NFILE",
+      "value": 23
+    },
+    {
+      "name": "GK_ERR_MFILE",
+      "value": 24
+    },
+    {
+      "name": "GK_ERR_NOTTY",
+      "value": 25
+    },
+    {
+      "name": "GK_ERR_FBIG",
+      "value": 27
+    },
+    {
+      "name": "GK_ERR_NOSPC",
+      "value": 28
+    },
+    {
+      "name": "GK_ERR_SPIPE",
+      "value": 29
+    },
+    {
+      "name": "GK_ERR_ROFS",
+      "value": 30
+    },
+    {
+      "name": "GK_ERR_MLINK",
+      "value": 31
+    },
+    {
+      "name": "GK_ERR_PIPE",
+      "value": 32
+    },
+    {
+      "name": "GK_ERR_RANGE",
+      "value": 34
+    },
+    {
+      "name": "GK_ERR_NOSYS",
+      "value": 38
+    },
+    {
+      "name": "GK_ERR_NOTEMPTY",
+      "value": 39
+    },
+    {
+      "name": "GK_ERR_PROTO",
+      "value": 71
+    },
+    {
+      "name": "GK_ERR_NOTSOCK",
+      "value": 88
+    },
+    {
+      "name": "GK_ERR_UNSUPPORTED",
+      "value": 95
+    },
+    {
+      "name": "GK_ERR_AFNOSUPPORT",
+      "value": 97
+    },
+    {
+      "name": "GK_ERR_ADDRINUSE",
+      "value": 98
+    },
+    {
+      "name": "GK_ERR_NETUNREACH",
+      "value": 101
+    },
+    {
+      "name": "GK_ERR_CONNRESET",
+      "value": 104
+    },
+    {
+      "name": "GK_ERR_NOBUFS",
+      "value": 105
+    },
+    {
+      "name": "GK_ERR_NOTCONN",
+      "value": 107
+    },
+    {
+      "name": "GK_ERR_TIMEDOUT",
+      "value": 110
+    },
+    {
+      "name": "GK_ERR_CONNREFUSED",
+      "value": 111
+    },
+    {
+      "name": "GK_ERR_HOSTUNREACH",
+      "value": 113
+    },
+    {
+      "name": "GK_ERR_INPROGRESS",
+      "value": 115
+    }
+  ],
+  "capabilities": [
+    {
+      "name": "GK_CAP_GUI_CORE",
+      "bit": 0
+    },
+    {
+      "name": "GK_CAP_GUI_BLIT",
+      "bit": 1
+    },
+    {
+      "name": "GK_CAP_GUI_READBACK",
+      "bit": 2
+    },
+    {
+      "name": "GK_CAP_GUI_WINDOW_STATE",
+      "bit": 3
+    },
+    {
+      "name": "GK_CAP_FILE_IO",
+      "bit": 4
+    },
+    {
+      "name": "GK_CAP_FILE_METADATA",
+      "bit": 5
+    },
+    {
+      "name": "GK_CAP_PRIVATE_STORAGE",
+      "bit": 6
+    },
+    {
+      "name": "GK_CAP_NET_TCP_CLIENT",
+      "bit": 7
+    },
+    {
+      "name": "GK_CAP_NET_TCP_SERVER",
+      "bit": 8
+    },
+    {
+      "name": "GK_CAP_NET_UDP",
+      "bit": 9
+    },
+    {
+      "name": "GK_CAP_NET_TLS",
+      "bit": 10
+    },
+    {
+      "name": "GK_CAP_PROCESS_SPAWN",
+      "bit": 11
+    },
+    {
+      "name": "GK_CAP_PROCESS_THREADS",
+      "bit": 12
+    },
+    {
+      "name": "GK_CAP_DEBUG",
+      "bit": 13
+    },
+    {
+      "name": "GK_CAP_RTC",
+      "bit": 14
+    },
+    {
+      "name": "GK_CAP_INPUT_MOUSE_EXTENDED",
+      "bit": 15
+    },
+    {
+      "name": "GK_CAP_AUDIO_BEEP",
+      "bit": 16
+    },
+    {
+      "name": "GK_CAP_PROCESS_LIST",
+      "bit": 17
+    },
+    {
+      "name": "GK_CAP_FILE_TRUNCATE",
+      "bit": 18
+    },
+    {
+      "name": "GK_CAP_SHELL_PIPES",
+      "bit": 19
+    }
+  ]
+}

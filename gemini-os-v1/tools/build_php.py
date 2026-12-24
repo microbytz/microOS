@@ -20,7 +20,7 @@ os.makedirs(BUILD, exist_ok=True)
 # extension set (dependency order: deps before dependents)
 # ------------------------------------------------------------------
 EXTS = ['pcre', 'standard', 'json', 'hash', 'random', 'reflection',
-        'date', 'ctype', 'filter', 'spl']
+        'date', 'ctype', 'filter', 'spl', 'gemini']
 
 # ------------------------------------------------------------------
 # generate main/internal_functions.c from internal_functions.c.in
@@ -193,7 +193,8 @@ HDRS = ([os.path.join(PHP, 'main', 'php_config.h'),
         glob.glob(os.path.join(LIBC, 'sys', '*.h')) +
         glob.glob(os.path.join(LIBC, 'netinet', '*.h')) +
         glob.glob(os.path.join(LIBC, 'arpa', '*.h')) +
-        glob.glob(os.path.join(PORT, '*.h')))
+        glob.glob(os.path.join(PORT, '*.h')) +
+        glob.glob(os.path.join(ROOT, 'sdk', 'include', 'gemini', '*.h')))
 HDR_MT = {}
 HDR_MAX = [0.0]
 def hdr_newest():
@@ -310,7 +311,7 @@ def main():
         print(r.stderr[:8000])
         sys.exit(2)
     elf = os.path.join(ROOT, 'posix', 'PHP.ELF')
-    r = subprocess.run(['objcopy', '-O', 'elf32-i386', pe, elf],
+    r = subprocess.run(['objcopy', '--strip-all', '-O', 'elf32-i386', pe, elf],
                        capture_output=True, text=True)
     if r.returncode:
         print('objcopy failed:', r.stderr[:500]); sys.exit(2)

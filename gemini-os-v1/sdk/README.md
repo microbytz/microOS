@@ -1,0 +1,166 @@
+# Gemini SDK 1.3
+
+The SDK provides a header-only C interface to Gemini OS system calls. Include
+`<gemini/gemini.h>` for windows, drawing, input, sound, timing, files, process
+services, capability discovery and IPv4 networking. Individual headers are
+available under `include/gemini/`. The target is 32-bit x86 Gemini OS with
+GCC-compatible inline assembly.
+
+## Build and run
+
+Put the MinGW 32-bit toolchain, NASM and Python on your PATH. Place a C source
+file in `posix/` and include the SDK header. The existing `build.bat` builds it
+as an ELF and adds it to `/APPS` in the disk image. Run `build.bat`, then
+`run.bat`, and launch the app from the desktop or shell.
+
+For a quick compile of the included example from the repository root, run
+
+```bat
+python -c "import sys; sys.path.insert(0, 'tools'); import build_posix; build_posix.build_app('posix/sdkdemo.c')"
+```
+
+This produces `posix/SDKDEMO.ELF`. Rebuild the image to include it. The demo
+checks the ABI/version capabilities, writes and reads `/APPDATA/SDKDEMO.TXT`,
+attempts a TCP socket (accepting an explicit permission denial), draws and
+reads back window pixels, and exits after roughly three seconds or on a key
+press. It prints `SDKDEMO:passed` or `SDKDEMO:FAIL` to the console and serial
+output.
+
+## Example
+
+```c
+#include <gemini/gemini.h>
+
+int main(void) {
+    if (!gk_has_capability(GK_CAP_GUI_CORE)) return 1;
+    gk_win_t win = gk_win_create_content(80, 80, 320, 160, "Hello");
+    if (!win) return 1;
+    gk_fill_rect(win, 0, 0, 320, 160, 0x20344a);
+    gk_draw_string(win, 12, 20, "Hello, Gemini!", 0xffffff);
+    for (uint32_t start = gk_ticks(); (uint32_t)(gk_ticks() - start) < 55;) {
+        gk_event_t event;
+        if (gk_poll_event(win, &event) > 0 && event.type == GK_EVT_KEY) break;
+        gk_sleep_ms(50);
+    }
+    return 0;
+}
+```
+
+## SDK 1.3 additions
+
+- `sdk/abi/gemini-abi.json` is the machine-readable ABI source of truth. It
+  records syscall numbers, public syscall names, event ids, open flags, errno
+  values and capability bits. `tools/generate_abi.py` generates
+  `include/gemini/abi.h`; use `--check` in regression tests.
+- `gk_abi_version()` returns `(major << 16) | minor`. `gk_capabilities(word)`
+  returns feature words, and `gk_has_capability(mask)` checks word zero. Use
+  these before depending on newer services.
+- `gemini/errors.h` provides the typed `gk_error_t` enum plus
+  `gk_error_code()`, `gk_error_result()`, `gk_error_name()` and
+  `gk_is_error()` helpers. Raw syscalls still return negative errno values.
+- `gemini/system.h` wraps process and system services: spawn/wait/execve,
+  threads, process listing, signals, terminal local flags, RTC/time, cwd
+  helpers and `isatty`. `gemini/appstore.h` exposes the existing package
+  installation, repository and busy-status operations.
+- `gemini/files.h` now covers the existing kernel file ABI: stat/fstat,
+  mkdir/rmdir/unlink/rename, truncate/ftruncate, dup/dup2, pipes, getdents,
+  getcwd/chdir and private-directory lookup.
+- GUI wrappers now include window titles, minimize/maximize/restore/hide/
+  geometry, and bulk pixel readback with `gk_read_pixels`. All kernel
+  mouse event types are public: down, up, move and double-click in addition to
+  key, click and resize. New content-sized helpers avoid title-bar arithmetic:
+  `gk_win_create_content` and `gk_win_set_content_geometry`.
+- The kernel implements `SYS_ABI_VERSION` (88) and `SYS_CAPABILITIES` (89).
+  The kernel itself consumes the generated ABI constants, so applications and
+  the dispatcher cannot drift by editing independent numeric tables.
+
+
+## Language parity bindings
+
+The SDK 1.3 GUI surface is available beyond C/C++:
+
+- Rust: `posix/rust/gemini/` exposes `gemini::gui::Window`, events, blit and
+  pixel readback. ABI constants are generated into `abi_generated.rs`.
+- WebAssembly: `posix/wasm.c` implements the language-neutral `gemini` host
+  import namespace. `posix/wasmgo/gemini/` is the TinyGo binding package and
+  `gogfx` is the shared demo.
+- Nim: `posix/nim/gemini.nim` and generated `gemini_abi.nim` wrap the small C
+  runtime shim in `gemini_nim_runtime.c`.
+- Embedded Swift: `posix/swift/Gemini.swift` wraps the C shim in
+  `posix/swift/runtime.c`.
+- Lua: `LUA.ELF` installs a global `gemini` table with window, drawing,
+  blit/readback, title/state, timing and speaker functions.
+- PHP: `PHP.ELF` includes the native `gemini` extension with the same small
+  function surface.
+
+`posix/rust/rustgfx.rs`, `posix/nim/nimgfx.nim`,
+`posix/swift/swiftgfx.swift`, `posix/wasmgo/gogfx/main.go`,
+`posix/luagfx.lua` and `posix/phpgfx.php` implement the same window/drawing/
+blit/readback smoke test. `python tools/test_language_parity.py` boots them
+together in a disposable QEMU image and checks their serial markers.
+
+## API notes
+
+- Window handles are opaque. For historical compatibility,
+  `gk_win_create(x, y, width, height, title)` and `gk_win_set_geometry` use
+  OUTER window dimensions. The drawable content surface is smaller by two
+  border pixels horizontally and by `GK_WIN_TITLE_BAR_HEIGHT + 2` pixels
+  vertically. Prefer `gk_win_create_content` and
+  `gk_win_set_content_geometry`, whose width/height describe the drawable
+  surface directly. Drawing coordinates, resize events and mouse events are
+  content-relative. `gk_blit` accepts tightly packed 32-bit ARGB pixels.
+  Windows are cleaned up when their owning process exits.
+- `gk_poll_event` returns 1 for an event, 0 when none is pending, or a negative
+  error. `gk_beep(0)` stops a tone.
+- `SYS_PROCESS_SLEEP` consumes native kernel ticks. Use `gk_sleep_ms(ms)` or
+  the `gk_sleep(ms)` alias for millisecond sleeps; use `gk_sleep_ticks()` only
+  when raw tick control is intentional. Timing uses the kernel's approximately
+  18 Hz timer.
+- File functions return negative error codes directly. Reads and writes return
+  byte counts and may be short. Shared `/APPDATA` and the app's private directory
+  are writable. `gk_private_dir` writes a path of the form
+  `/APPPRIVATE/<32 uppercase hex digits>` with no trailing slash; append `/`
+  yourself before a file name. Close descriptors with `gk_close`.
+- `gk_ipv4(0x7f000001, 80)` constructs an address for 127.0.0.1:80. TCP
+  `gk_connect` and `gk_recv` can return `-GK_EAGAIN`. Sleep and retry with a
+  timeout. `gk_recv` returns 0 at EOF. Handle short sends. DNS resolution also
+  requires retries and uses a shared kernel resolver, so concurrent lookups
+  can interfere. Networking needs a configured network interface. Capability
+  bits report kernel feature support, not per-process permission: untrusted
+  applications can still receive `-GK_ERR_PERM` from socket operations until
+  the user or launcher grants network access. Datagram send/receive, server
+  sockets and TLS are exposed in `gemini/sockets.h`. See `gemini/cpp.h` for
+  C++ descriptor wrappers.
+- `gemini/debug.h` provides `GK_BREAK` and `GK_DEBUG_POINT` for explicit source
+  checkpoints and integer values. See [PLATFORM_GUIDE.md](../PLATFORM_GUIDE.md).
+- `GEMINI_SDK_VERSION_MAJOR` and `GEMINI_SDK_VERSION_MINOR` identify this API
+  release. Existing `posix/gemkit.h` includes the shared graphics header for
+  compatibility with existing ports. The Rust `gemini` crate in
+  `posix/rust/gemini/` supplies separate Rust file and network wrappers.
+
+## Host conformance testing
+
+`GEMKIT_HOST` now routes SDK calls into `sdk/hostmock.c` instead of no-op
+stubs. The mock records every syscall and implements the documented argument
+packing, window backing stores, event queues, an in-memory file system, pipes,
+basic socket state, time, capability and version queries. Because the target
+ABI is 32-bit, the host mock registers 64-bit host pointers and exchanges
+small synthetic tokens through the 32-bit syscall arguments.
+
+Run the host regression suite from the repository root:
+
+```bat
+python tools/test_sdk_conformance.py
+```
+
+The script checks that generated `abi.h` is current, builds the mock and
+conformance test with warnings as errors, runs it, and compiles
+`posix/sdkdemo.c` as a freestanding i386 object. This is the fast pre-QEMU
+regression test; QEMU remains the final integration test.
+
+## QEMU regression test
+
+After building the example, run `python tools/test_elf_permissions.py --sdk`.
+The test builds a disposable QEMU image and checks the SDK demo's serial marker
+alongside ELF protection and continued execution. Set the `QEMU` environment
+variable if QEMU is installed outside the default Windows location.

@@ -554,6 +554,174 @@ pub mod net {
 }
 
 // ---------------------------------------------------------------------------
+// gui — thin no_std window/canvas wrappers over the Gemini syscall ABI
+// ---------------------------------------------------------------------------
+#[allow(dead_code)]
+pub mod abi {
+    include!("abi_generated.rs");
+}
+
+pub mod gui {
+    use super::{cstr, Errno};
+    use super::abi;
+    use core::arch::asm;
+
+    pub use super::abi::{EVT_KEY, EVT_MOUSE_CLICK, EVT_RESIZE, EVT_MOUSE_DOWN,
+                         EVT_MOUSE_UP, EVT_MOUSE_MOVE, EVT_MOUSE_DBLCLK};
+    pub use super::abi::{WIN_MINIMIZE, WIN_MAXIMIZE, WIN_RESTORE,
+                         WIN_SET_GEOMETRY, WIN_HIDE};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Event {
+        pub kind: u32,
+        pub d0: u32,
+        pub d1: u32,
+        pub d2: u32,
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Window {
+        raw: u32,
+    }
+
+    fn syscall5(num: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
+        let ret: u32;
+        unsafe {
+            asm!(
+                "push esi",
+                "push edi",
+                "push eax",
+                "mov eax, {a5}",
+                "push eax",
+                "mov eax, {a4}",
+                "mov esi, eax",
+                "pop edi",
+                "pop eax",
+                "int 0x80",
+                "pop edi",
+                "pop esi",
+                a4 = in(reg) a4,
+                a5 = in(reg) a5,
+                inlateout("eax") num => ret,
+                in("ebx") a1,
+                in("ecx") a2,
+                in("edx") a3,
+            );
+        }
+        ret
+    }
+
+    fn ptr32<T>(ptr: *const T) -> u32 { ptr as usize as u32 }
+    fn ptr32_mut<T>(ptr: *mut T) -> u32 { ptr as usize as u32 }
+    fn pack_wh(width: u32, height: u32) -> u32 {
+        ((width & 0xffff) << 16) | (height & 0xffff)
+    }
+    fn status(code: u32) -> Result<(), Errno> {
+        let signed = code as i32;
+        if signed < 0 { Err(Errno(-signed)) } else { Ok(()) }
+    }
+
+    impl Window {
+        /// Create using the kernel-compatible outer window dimensions.
+        pub fn create(x: i32, y: i32, width: u32, height: u32, title: &str) -> Result<Window, Errno> {
+            let title = cstr(title)?;
+            let raw = syscall5(abi::SYS_GUI_WIN_CREATE, x as u32, y as u32,
+                               pack_wh(width, height), ptr32(title.as_ptr()), 0);
+            if raw == 0 { Err(Errno(Errno::INVAL)) } else { Ok(Window { raw }) }
+        }
+
+        /// Create a window whose drawable content area is width x height.
+        pub fn create_content(x: i32, y: i32, width: u32, height: u32,
+                              title: &str) -> Result<Window, Errno> {
+            let outer_w = width.checked_add(2 * abi::WIN_BORDER_THICKNESS)
+                .ok_or(Errno(Errno::INVAL))?;
+            let outer_h = height.checked_add(abi::WIN_TITLE_BAR_HEIGHT + 2 * abi::WIN_BORDER_THICKNESS)
+                .ok_or(Errno(Errno::INVAL))?;
+            Window::create(x, y, outer_w, outer_h, title)
+        }
+
+        pub fn raw(self) -> u32 { self.raw }
+
+        pub fn fill_rect(self, x: i32, y: i32, width: u32, height: u32,
+                         color: u32) -> Result<(), Errno> {
+            status(syscall5(abi::SYS_GUI_FILL_RECT, self.raw, x as u32, y as u32,
+                            pack_wh(width, height), color))
+        }
+
+        pub fn draw_string(self, x: i32, y: i32, text: &str, color: u32) -> Result<(), Errno> {
+            let text = cstr(text)?;
+            status(syscall5(abi::SYS_GUI_DRAW_STRING, self.raw, x as u32, y as u32,
+                            ptr32(text.as_ptr()), color))
+        }
+
+        pub fn set_pixel(self, x: i32, y: i32, color: u32) -> Result<(), Errno> {
+            status(syscall5(abi::SYS_GUI_SET_PIXEL, self.raw, x as u32, y as u32,
+                            0, color))
+        }
+
+        pub fn blit(self, x: i32, y: i32, width: u32, height: u32,
+                    pixels: &[u32]) -> Result<(), Errno> {
+            let needed = (width as usize).checked_mul(height as usize)
+                .ok_or(Errno(Errno::INVAL))?;
+            if pixels.len() < needed { return Err(Errno(Errno::INVAL)); }
+            status(syscall5(abi::SYS_GUI_BLIT, self.raw, x as u32, y as u32,
+                            pack_wh(width, height), ptr32(pixels.as_ptr())))
+        }
+
+        pub fn read_pixels(self, x: i32, y: i32, width: u32, height: u32,
+                           pixels: &mut [u32]) -> Result<(), Errno> {
+            let needed = (width as usize).checked_mul(height as usize)
+                .ok_or(Errno(Errno::INVAL))?;
+            if pixels.len() < needed { return Err(Errno(Errno::INVAL)); }
+            status(syscall5(abi::SYS_GUI_READ, self.raw, x as u32, y as u32,
+                            pack_wh(width, height), ptr32_mut(pixels.as_mut_ptr())))
+        }
+
+        pub fn poll_event(self) -> Result<Option<Event>, Errno> {
+            let mut ev = Event::default();
+            let rc = syscall5(abi::SYS_INPUT_POLL, self.raw, ptr32_mut(&mut ev), 0, 0, 0) as i32;
+            if rc < 0 { return Err(Errno(-rc)); }
+            Ok(if rc == 1 { Some(ev) } else { None })
+        }
+
+        pub fn set_title(self, title: &str) -> Result<(), Errno> {
+            let title = cstr(title)?;
+            status(syscall5(abi::SYS_GUI_SET_TITLE, self.raw, ptr32(title.as_ptr()), 0, 0, 0))
+        }
+
+        pub fn state(self, operation: u32) -> Result<(), Errno> {
+            status(syscall5(abi::SYS_GUI_WIN_STATE, self.raw, operation, 0, 0, 0))
+        }
+
+        pub fn set_geometry(self, x: i32, y: i32, width: u32, height: u32) -> Result<(), Errno> {
+            let xy = (((y as u16) as u32) << 16) | ((x as u16) as u32);
+            status(syscall5(abi::SYS_GUI_WIN_STATE, self.raw, abi::WIN_SET_GEOMETRY,
+                            xy, pack_wh(width, height), 0))
+        }
+
+        pub fn set_content_geometry(self, x: i32, y: i32, width: u32, height: u32) -> Result<(), Errno> {
+            let outer_w = width.checked_add(2 * abi::WIN_BORDER_THICKNESS)
+                .ok_or(Errno(Errno::INVAL))?;
+            let outer_h = height.checked_add(abi::WIN_TITLE_BAR_HEIGHT + 2 * abi::WIN_BORDER_THICKNESS)
+                .ok_or(Errno(Errno::INVAL))?;
+            self.set_geometry(x, y, outer_w, outer_h)
+        }
+
+        pub fn minimize(self) -> Result<(), Errno> { self.state(abi::WIN_MINIMIZE) }
+        pub fn maximize(self) -> Result<(), Errno> { self.state(abi::WIN_MAXIMIZE) }
+        pub fn restore(self) -> Result<(), Errno> { self.state(abi::WIN_RESTORE) }
+        pub fn hide(self) -> Result<(), Errno> { self.state(abi::WIN_HIDE) }
+    }
+
+    pub fn ticks() -> u32 { syscall5(abi::SYS_GET_TICKS, 0, 0, 0, 0, 0) }
+
+    pub fn beep(freq_hz: u32) -> Result<(), Errno> {
+        status(syscall5(abi::SYS_SPEAKER_BEEP, freq_hz, 0, 0, 0, 0))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // freestanding glue — linked into every app via the rlib
 // ---------------------------------------------------------------------------
 use core::alloc::{GlobalAlloc, Layout};

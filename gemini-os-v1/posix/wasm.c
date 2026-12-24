@@ -1,4 +1,4 @@
-// wasm.c — Gemini OS WebAssembly driver, built on wasm3.
+// wasm.c - Gemini OS WebAssembly driver, built on wasm3.
 //   wasm                     -> run embedded test module (fib)
 //   wasm file.wasm [args..]  -> run a WASI program (calls _start/main)
 //   wasm file.wasm fn a...   -> call exported function (non-WASI modules only)
@@ -20,6 +20,8 @@
 
 #include "wasm3.h"
 #include "m3_env.h"
+#include "gemkit.h"
+#include "gemini/system.h"
 
 // ---- WASI preview1 errno -------------------------------------------------
 enum {
@@ -61,7 +63,7 @@ static uint32_t we(int e) {
 }
 
 // ---- WASI preview1 constants ---------------------------------------------
-// rights bits (u64) we consult — the rest are recorded but not enforced.
+// rights bits (u64) we consult - the rest are recorded but not enforced.
 #define WR_FD_READ   (1ull << 1)
 #define WR_FD_WRITE  (1ull << 6)
 // path_open oflags
@@ -130,7 +132,7 @@ static void wasi_fd_init(void) {
         g_fds[i].rights_base = ~0ull;
     }
     // Preopen "/" -> host "/". Open the dir fd so getdents works; if the
-    // open fails keep the slot — path_open still resolves through path.
+    // open fails keep the slot - path_open still resolves through path.
     wasi_fd_t* e = &g_fds[3];
     e->used = 1;
     e->kind = K_PREOPEN;
@@ -203,7 +205,7 @@ static void write_filestat(uint8_t* buf, uint32_t ino, uint8_t ft, uint64_t size
     buf[16] = ft;
     v = 1;                    memcpy(buf + 24, &v, 8);  // nlink
     v = size;                 memcpy(buf + 32, &v, 8);
-    // timestamps stay 0 — FS has no mtime
+    // timestamps stay 0 - FS has no mtime
 }
 
 static uint8_t kind_filetype(uint8_t kind) {
@@ -606,7 +608,7 @@ m3ApiRawFunction(wasi_fd_prestat_dir_name) {
 m3ApiRawFunction(wasi_path_open) {
     m3ApiReturnType(uint32_t);
     m3ApiGetArg(uint32_t, dirfd);
-    m3ApiGetArg(uint32_t, dirflags);        // LOOKUP_SYMLINK_FOLLOW — no links
+    m3ApiGetArg(uint32_t, dirflags);        // LOOKUP_SYMLINK_FOLLOW - no links
     m3ApiGetArgMem(uint8_t*, path);
     m3ApiGetArg(uint32_t, path_len);
     m3ApiGetArg(uint32_t, oflags);
@@ -661,7 +663,7 @@ m3ApiRawFunction(wasi_path_open) {
 m3ApiRawFunction(wasi_path_filestat_get) {
     m3ApiReturnType(uint32_t);
     m3ApiGetArg(uint32_t, fd);
-    m3ApiGetArg(uint32_t, flags);           // lookupflags — no links
+    m3ApiGetArg(uint32_t, flags);           // lookupflags - no links
     m3ApiGetArgMem(uint8_t*, path);
     m3ApiGetArg(uint32_t, path_len);
     m3ApiGetArgMem(uint8_t*, buf);
@@ -824,7 +826,7 @@ m3ApiRawFunction(wasi_environ_get) {
     m3ApiReturn(WASI_OK);
 }
 
-// random_get — seeds Go's map hashing; timer+PID+LCG is plenty for a guest.
+// random_get - seeds Go's map hashing; timer+PID+LCG is plenty for a guest.
 m3ApiRawFunction(wasi_random_get) {
     m3ApiReturnType(uint32_t);
     m3ApiGetArgMem(uint8_t*, buf);
@@ -839,7 +841,7 @@ m3ApiRawFunction(wasi_random_get) {
     m3ApiReturn(WASI_OK);
 }
 
-// clock_time_get — nanoseconds; our tick granularity is ~ms, fine for Go.
+// clock_time_get - nanoseconds; our tick granularity is ~ms, fine for Go.
 m3ApiRawFunction(wasi_clock_time_get) {
     m3ApiReturnType(uint32_t);
     m3ApiGetArg(uint32_t, clockid);
@@ -870,7 +872,7 @@ m3ApiRawFunction(wasi_sched_yield) {
     m3ApiReturn(WASI_OK);
 }
 
-// poll_oneoff — clock subscriptions sleep; fd subscriptions report ready
+// poll_oneoff - clock subscriptions sleep; fd subscriptions report ready
 // immediately (spurious readiness is spec-legal; host read() blocks as usual).
 m3ApiRawFunction(wasi_poll_oneoff) {
     m3ApiReturnType(uint32_t);
@@ -922,6 +924,192 @@ m3ApiRawFunction(wasi_proc_raise) {
     m3ApiReturnType(uint32_t);
     m3ApiGetArg(uint32_t, sig);
     m3ApiReturn(kill(getpid(), (int)sig) < 0 ? we(errno) : WASI_OK);
+}
+
+
+// ---- Gemini host imports ---------------------------------------------------
+// These imports are deliberately small and language-neutral: pointers are
+// guest linear-memory offsets and strings carry explicit lengths. TinyGo,
+// Rust/AssemblyScript/C-to-WASM, and handwritten WASM can all bind the same
+// namespace without depending on libc or WASI.
+
+static void gemini_copy_string(void* ptr, uint32_t len, char* out, uint32_t cap) {
+    if (len >= cap) len = cap - 1;
+    memcpy(out, ptr, len);
+    out[len] = 0;
+}
+
+m3ApiRawFunction(gemini_window_create) {
+    m3ApiReturnType(uint32_t);
+    m3ApiGetArg(uint32_t, x);
+    m3ApiGetArg(uint32_t, y);
+    m3ApiGetArg(uint32_t, width);
+    m3ApiGetArg(uint32_t, height);
+    m3ApiGetArgMem(void*, title_ptr);
+    m3ApiGetArg(uint32_t, title_len);
+    if (title_len) m3ApiCheckMem(title_ptr, title_len);
+    char title[96];
+    gemini_copy_string(title_ptr, title_len, title, sizeof(title));
+    m3ApiReturn((uint32_t)(uintptr_t)gk_win_create((int)x, (int)y,
+        (int)width, (int)height, title));
+}
+
+m3ApiRawFunction(gemini_window_create_content) {
+    m3ApiReturnType(uint32_t);
+    m3ApiGetArg(uint32_t, x);
+    m3ApiGetArg(uint32_t, y);
+    m3ApiGetArg(uint32_t, width);
+    m3ApiGetArg(uint32_t, height);
+    m3ApiGetArgMem(void*, title_ptr);
+    m3ApiGetArg(uint32_t, title_len);
+    if (title_len) m3ApiCheckMem(title_ptr, title_len);
+    char title[96];
+    gemini_copy_string(title_ptr, title_len, title, sizeof(title));
+    m3ApiReturn((uint32_t)(uintptr_t)gk_win_create_content((int)x, (int)y,
+        (int)width, (int)height, title));
+}
+
+m3ApiRawFunction(gemini_fill_rect) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, win);
+    m3ApiGetArg(uint32_t, x);
+    m3ApiGetArg(uint32_t, y);
+    m3ApiGetArg(uint32_t, width);
+    m3ApiGetArg(uint32_t, height);
+    m3ApiGetArg(uint32_t, color);
+    m3ApiReturn(gk_fill_rect((gk_win_t)(uintptr_t)win, (int)x, (int)y,
+        width, height, color));
+}
+
+m3ApiRawFunction(gemini_draw_string) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, win);
+    m3ApiGetArg(uint32_t, x);
+    m3ApiGetArg(uint32_t, y);
+    m3ApiGetArgMem(void*, text_ptr);
+    m3ApiGetArg(uint32_t, text_len);
+    m3ApiGetArg(uint32_t, color);
+    if (text_len) m3ApiCheckMem(text_ptr, text_len);
+    char text[256];
+    gemini_copy_string(text_ptr, text_len, text, sizeof(text));
+    m3ApiReturn(gk_draw_string((gk_win_t)(uintptr_t)win, (int)x, (int)y,
+        text, color));
+}
+
+m3ApiRawFunction(gemini_set_pixel) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, win);
+    m3ApiGetArg(uint32_t, x);
+    m3ApiGetArg(uint32_t, y);
+    m3ApiGetArg(uint32_t, color);
+    m3ApiReturn(gk_set_pixel((gk_win_t)(uintptr_t)win, (int)x, (int)y, color));
+}
+
+m3ApiRawFunction(gemini_blit) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, win);
+    m3ApiGetArg(uint32_t, x);
+    m3ApiGetArg(uint32_t, y);
+    m3ApiGetArg(uint32_t, width);
+    m3ApiGetArg(uint32_t, height);
+    m3ApiGetArgMem(uint32_t*, pixels);
+    uint64_t bytes = (uint64_t)width * (uint64_t)height * 4u;
+    if (bytes > 16u * 1024u * 1024u) m3ApiReturn(-GK_ERR_INVAL);
+    if (bytes) m3ApiCheckMem(pixels, (uint32_t)bytes);
+    m3ApiReturn(gk_blit((gk_win_t)(uintptr_t)win, (int)x, (int)y,
+        width, height, pixels));
+}
+
+m3ApiRawFunction(gemini_read_pixels) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, win);
+    m3ApiGetArg(uint32_t, x);
+    m3ApiGetArg(uint32_t, y);
+    m3ApiGetArg(uint32_t, width);
+    m3ApiGetArg(uint32_t, height);
+    m3ApiGetArgMem(uint32_t*, pixels);
+    uint64_t bytes = (uint64_t)width * (uint64_t)height * 4u;
+    if (bytes > 16u * 1024u * 1024u) m3ApiReturn(-GK_ERR_INVAL);
+    if (bytes) m3ApiCheckMem(pixels, (uint32_t)bytes);
+    m3ApiReturn(gk_read_pixels((gk_win_t)(uintptr_t)win, (int)x, (int)y,
+        width, height, pixels));
+}
+
+m3ApiRawFunction(gemini_poll_event) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, win);
+    m3ApiGetArgMem(gk_event_t*, ev);
+    m3ApiCheckMem(ev, sizeof(gk_event_t));
+    m3ApiReturn(gk_poll_event((gk_win_t)(uintptr_t)win, ev));
+}
+
+m3ApiRawFunction(gemini_set_title) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, win);
+    m3ApiGetArgMem(void*, title_ptr);
+    m3ApiGetArg(uint32_t, title_len);
+    if (title_len) m3ApiCheckMem(title_ptr, title_len);
+    char title[96];
+    gemini_copy_string(title_ptr, title_len, title, sizeof(title));
+    m3ApiReturn(gk_win_set_title((gk_win_t)(uintptr_t)win, title));
+}
+
+m3ApiRawFunction(gemini_window_state) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, win);
+    m3ApiGetArg(uint32_t, operation);
+    m3ApiGetArg(uint32_t, a);
+    m3ApiGetArg(uint32_t, b);
+    if (operation == GK_WIN_STATE_GEOMETRY) {
+        m3ApiReturn((int32_t)gk_syscall5(GK_SYS_GUI_WIN_STATE, win, operation, a, b, 0));
+    }
+    m3ApiReturn(gk_win_state((gk_win_t)(uintptr_t)win, operation));
+}
+
+m3ApiRawFunction(gemini_ticks) {
+    m3ApiReturnType(uint32_t);
+    m3ApiReturn(gk_ticks());
+}
+
+m3ApiRawFunction(gemini_sleep_ms) {
+    m3ApiGetArg(uint32_t, ms);
+    gk_sleep_ms(ms);
+    m3ApiSuccess();
+}
+
+m3ApiRawFunction(gemini_beep) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, freq_hz);
+    m3ApiReturn(gk_beep(freq_hz));
+}
+
+m3ApiRawFunction(gemini_abi_version) {
+    m3ApiReturnType(uint32_t);
+    m3ApiReturn(gk_abi_version());
+}
+
+m3ApiRawFunction(gemini_capabilities) {
+    m3ApiReturnType(uint32_t);
+    m3ApiGetArg(uint32_t, word);
+    m3ApiReturn(gk_capabilities(word));
+}
+
+static void link_gemini(IM3Module mod) {
+    m3_LinkRawFunction(mod, "gemini", "window_create",         "i(iiii*i)", &gemini_window_create);
+    m3_LinkRawFunction(mod, "gemini", "window_create_content", "i(iiii*i)", &gemini_window_create_content);
+    m3_LinkRawFunction(mod, "gemini", "fill_rect",             "i(iiiiii)", &gemini_fill_rect);
+    m3_LinkRawFunction(mod, "gemini", "draw_string",           "i(iii*ii)", &gemini_draw_string);
+    m3_LinkRawFunction(mod, "gemini", "set_pixel",             "i(iiii)",   &gemini_set_pixel);
+    m3_LinkRawFunction(mod, "gemini", "blit",                  "i(iiiii*)", &gemini_blit);
+    m3_LinkRawFunction(mod, "gemini", "read_pixels",           "i(iiiii*)", &gemini_read_pixels);
+    m3_LinkRawFunction(mod, "gemini", "poll_event",            "i(i*)",     &gemini_poll_event);
+    m3_LinkRawFunction(mod, "gemini", "set_title",             "i(i*i)",    &gemini_set_title);
+    m3_LinkRawFunction(mod, "gemini", "window_state",          "i(iiii)",   &gemini_window_state);
+    m3_LinkRawFunction(mod, "gemini", "ticks",                 "i()",       &gemini_ticks);
+    m3_LinkRawFunction(mod, "gemini", "sleep_ms",              "v(i)",      &gemini_sleep_ms);
+    m3_LinkRawFunction(mod, "gemini", "beep",                  "i(i)",      &gemini_beep);
+    m3_LinkRawFunction(mod, "gemini", "abi_version",           "i()",       &gemini_abi_version);
+    m3_LinkRawFunction(mod, "gemini", "capabilities",          "i(i)",      &gemini_capabilities);
 }
 
 static void link_wasi_lite(IM3Module mod) {
@@ -1011,7 +1199,7 @@ static IM3Runtime load_module(const uint8_t* bytes, uint32_t len, M3Result* err)
     if (!env) { *err = "env alloc failed"; return 0; }
     IM3Runtime rt = m3_NewRuntime(env, 256 * 1024, NULL);
     if (!rt) { m3_FreeEnvironment(env); *err = "runtime alloc failed"; return 0; }
-    // Guest linear memory shares the 32MB user heap with wasm3 + libc —
+    // Guest linear memory shares the 32MB user heap with wasm3 + libc -
     // cap it at 20MB so structures/dirent caches keep headroom.
     rt->memoryLimit = 20u * 1024 * 1024;
     IM3Module mod = 0;
@@ -1020,6 +1208,7 @@ static IM3Runtime load_module(const uint8_t* bytes, uint32_t len, M3Result* err)
     *err = m3_LoadModule(rt, mod);
     if (*err) { m3_FreeRuntime(rt); m3_FreeEnvironment(env); return 0; }
     link_wasi_lite(mod);   // best-effort: pure-compute modules need nothing
+    link_gemini(mod);      // Gemini GUI/time/audio host imports
     return rt;
 }
 
@@ -1075,7 +1264,7 @@ int main(int argc, char** argv) {
 
     int rc = 0;
     if (embedded) {
-        // Self-test: fib(24) = 46368 — exercises call+recursive dispatch.
+        // Self-test: fib(24) = 46368 - exercises call+recursive dispatch.
         char* a[] = { "24" };
         printf("fib(24) = ");
         fflush(stdout);

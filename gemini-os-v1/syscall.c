@@ -607,6 +607,24 @@ static uint32_t stat_mode_for(fs_node_t* n) {
     return base | 0666;
 }
 
+static uint32_t syscall_capability_word(uint32_t index) {
+    if (index == 0) {
+        uint32_t caps = GK_CAP_GUI_CORE | GK_CAP_GUI_BLIT |
+            GK_CAP_GUI_READBACK | GK_CAP_GUI_WINDOW_STATE |
+            GK_CAP_FILE_IO | GK_CAP_FILE_METADATA | GK_CAP_FILE_TRUNCATE |
+            GK_CAP_PROCESS_SPAWN | GK_CAP_PROCESS_THREADS |
+            GK_CAP_PROCESS_LIST | GK_CAP_SHELL_PIPES |
+            GK_CAP_RTC | GK_CAP_INPUT_MOUSE_EXTENDED | GK_CAP_AUDIO_BEEP;
+#ifdef NETWORK_ENABLED
+        caps |= GK_CAP_NET_TCP_CLIENT | GK_CAP_NET_TCP_SERVER |
+            GK_CAP_NET_UDP | GK_CAP_NET_TLS;
+#endif
+        return caps;
+    }
+    if (index == 1) return 0;
+    return (uint32_t)-GK_ERR_INVAL;
+}
+
 uint32_t syscall_dispatcher(registers_t* regs) {
     // Linux guests share int 0x80 but use the Linux i386 syscall ABI.
     // linux_dispatch() either handles the call (returns nonzero esp) or
@@ -633,6 +651,12 @@ uint32_t syscall_dispatcher(registers_t* regs) {
     switch (num) {
         case SYS_GET_TICKS:
             ret = timer_ticks;
+            break;
+        case SYS_ABI_VERSION:
+            ret = GEMINI_ABI_VERSION;
+            break;
+        case SYS_CAPABILITIES:
+            ret = syscall_capability_word(arg1);
             break;
         case SYS_PMM_ALLOC:
             // Kernel-only: an unguarded raw-PMM alloc is a ring-3 DoS vector

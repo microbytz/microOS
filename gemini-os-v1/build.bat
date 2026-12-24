@@ -91,6 +91,24 @@ if exist tools\build_bash.py (
     )
 )
 
+REM Compile Embedded Swift when its toolchain is available.
+if exist tools\build_swift.py (
+    python tools\build_swift.py
+    if !errorlevel! neq 0 (
+        echo Error building Swift programs
+        exit /b !errorlevel!
+    )
+)
+
+REM Compile Nim programs into posix/*.ELF before packaging /APPS.
+if exist tools\build_nim.py (
+    python tools\build_nim.py
+    if !errorlevel! neq 0 (
+        echo Error building Nim programs
+        exit /b !errorlevel!
+    )
+)
+
 REM Build third-party apps (.GEXE) and generate fs_snapshot.c for /APPS
 if exist tools\build_apps.py (
     python tools\build_apps.py

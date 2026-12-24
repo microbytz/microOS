@@ -20,6 +20,7 @@ TEXT_BASE = 0x08040000   # inside the user image region, above .GEXE base
 CFLAGS = ['-m32', '-ffreestanding', '-nostdlib', '-fno-builtin',
           '-fno-stack-protector', '-fno-stack-check',
           '-mno-stack-arg-probe', '-Os', '-I' + LIBC]
+CFLAGS += ['-I' + os.path.join(ROOT, 'sdk', 'include')]
 LIBCXX = os.path.join(ROOT, 'libcxx')
 # C++ apps: exceptions ON (async unwind tables give every function an FDE),
 # no RTTI flag — catch matching needs typeinfo objects anyway.
@@ -100,6 +101,7 @@ def build_app(src, extra_cflags=None, extra_objs=None):
     # Local #include "x.h" headers resolve relative to the source file's
     # directory; treat the ones that exist as inputs so header edits (e.g.
     # posix/gemkit.h) rebuild dependent apps.
+    src_text = ''
     try:
         src_text = io.open(src, encoding='utf-8', errors='replace').read()
         for m in re.finditer(r'#include "([^"]+)"', src_text):
@@ -108,6 +110,9 @@ def build_app(src, extra_cflags=None, extra_objs=None):
                 inputs.append(hdr)
     except OSError:
         pass
+    # SDK headers are shared by the public API and the legacy gemkit shim.
+    if 'gemkit.h' in src_text or 'gemini/' in src_text:
+        inputs += glob.glob(os.path.join(ROOT, 'sdk', 'include', 'gemini', '*.h'))
     if is_cpp:
         inputs += [CPP_SUPPORT, EH_CPP, EH_ASM, EH_BEGIN, EH_END]
     if not stale(elf, inputs):
@@ -144,7 +149,7 @@ def build_app(src, extra_cflags=None, extra_objs=None):
     run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', LDSCRIPT] +
         objs + ['-o', pe])
     elf = os.path.join(POSIX_DIR, name.upper() + '.ELF')
-    run(['objcopy', '-O', 'elf32-i386', pe, elf])
+    run(['objcopy', '--strip-all', '-O', 'elf32-i386', pe, elf])
     # sanity: read back the ELF header
     d = open(elf, 'rb').read()
     assert d[:4] == b'\x7fELF', 'objcopy did not produce ELF'
@@ -163,9 +168,11 @@ def build_gemini_rlib():
     Provides println!/fs/net/process plus the freestanding glue (global
     allocator, panic handler, unwind/probestack stubs)."""
     src = os.path.join(POSIX_DIR, 'rust', 'gemini', 'lib.rs')
+    abi = os.path.join(POSIX_DIR, 'rust', 'gemini', 'abi_generated.rs')
     out = os.path.join(BUILD, 'libgemini.rlib')
     if not os.path.exists(out) or \
-       os.path.getmtime(src) > os.path.getmtime(out):
+       os.path.getmtime(src) > os.path.getmtime(out) or \
+       os.path.getmtime(abi) > os.path.getmtime(out):
         run(['rustc', '--crate-name', 'gemini', '--crate-type', 'rlib',
              '--target', 'i686-pc-windows-gnu', '--edition', '2021',
              '-C', 'panic=abort', '-C', 'relocation-model=static', '-O',
@@ -181,7 +188,8 @@ def build_rust_app(src, gemini_rlib):
     name = os.path.splitext(os.path.basename(src))[0]
     ar_out = os.path.join(BUILD, 'lib' + name + '.a')
     if not os.path.exists(ar_out) or \
-       os.path.getmtime(src) > os.path.getmtime(ar_out):
+       os.path.getmtime(src) > os.path.getmtime(ar_out) or \
+       os.path.getmtime(gemini_rlib) > os.path.getmtime(ar_out):
         run(['rustc', '--crate-type', 'staticlib',
              '--target', 'i686-pc-windows-gnu', '--edition', '2021',
              '-C', 'panic=abort', '-C', 'relocation-model=static', '-O',
@@ -197,7 +205,7 @@ def build_rust_app(src, gemini_rlib):
     run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', LDSCRIPT,
          crt0_o, libc_o, setjmp_o, ar_out, '-o', pe])
     elf = os.path.join(POSIX_DIR, name.upper() + '.ELF')
-    run(['objcopy', '-O', 'elf32-i386', pe, elf])
+    run(['objcopy', '--strip-all', '-O', 'elf32-i386', pe, elf])
     d = open(elf, 'rb').read()
     assert d[:4] == b'\x7fELF', 'objcopy did not produce ELF'
     print(f'[rust] {name}: {len(d)} bytes -> {os.path.basename(elf)}')
@@ -294,6 +302,36 @@ def build_go_app(src):
     return elf
 
 
+def build_wasmgo_app(package, name):
+    """TinyGo module-backed WASM GUI app. posix/wasmgo contains the reusable
+    gemini host-import package plus one subdirectory per application."""
+    modroot = os.path.join(POSIX_DIR, 'wasmgo')
+    out_wasm = os.path.join(POSIX_DIR, name.upper() + '.WASM')
+    deps = [os.path.abspath(__file__)]
+    for base, _dirs, files in os.walk(modroot):
+        for fn in files:
+            if fn.endswith('.go') or fn == 'go.mod':
+                deps.append(os.path.join(base, fn))
+    if os.path.exists(out_wasm) and not stale(out_wasm, deps):
+        return out_wasm
+    tinygo, path_extra = find_tinygo()
+    tmp = os.path.join(BUILD, name + '.tmp.wasm')
+    env = dict(os.environ)
+    if path_extra:
+        pkey = next((k for k in env if k.lower() == 'path'), 'PATH')
+        env[pkey] = os.pathsep.join(path_extra + [env.get(pkey, '')])
+    cmd = [tinygo, 'build', '-target=wasi', '-o', tmp, './' + package]
+    print('+', ' '.join(cmd))
+    if subprocess.call(cmd, cwd=modroot, env=env) != 0:
+        sys.exit('command failed')
+    with open(tmp, 'rb') as f:
+        data = f.read()
+    with open(out_wasm, 'wb') as f:
+        f.write(data)
+    print(f'[tinygo] {name}: {len(data)} bytes -> {os.path.basename(out_wasm)}')
+    return out_wasm
+
+
 def find_zig():
     """zig launcher: $ZIG, <workspace>/zig/zig.exe, or PATH."""
     env = os.environ.get('ZIG')
@@ -333,7 +371,7 @@ def build_zig_app(src, zig):
     pe = os.path.join(BUILD, name + '.tmp.exe')
     run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', LDSCRIPT,
          crt0_o, libc_o, setjmp_o, app_o, '-o', pe])
-    run(['objcopy', '-O', 'elf32-i386', pe, elf])
+    run(['objcopy', '--strip-all', '-O', 'elf32-i386', pe, elf])
     d = open(elf, 'rb').read()
     assert d[:4] == b'\x7fELF', 'objcopy did not produce ELF'
     print(f'[zig] {name}: {len(d)} bytes -> {os.path.basename(elf)}')
@@ -366,7 +404,7 @@ def build_asm_app(src):
     pe = os.path.join(BUILD, name + '.tmp.exe')
     run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', LDSCRIPT,
          crt0_o, libc_o, setjmp_o, app_o, '-o', pe])
-    run(['objcopy', '-O', 'elf32-i386', pe, elf])
+    run(['objcopy', '--strip-all', '-O', 'elf32-i386', pe, elf])
     d = open(elf, 'rb').read()
     assert d[:4] == b'\x7fELF', 'objcopy did not produce ELF'
     print(f'[asm] {name}: {len(d)} bytes -> {os.path.basename(elf)}')
@@ -797,7 +835,7 @@ def main():
         if os.path.basename(src) == 'lua.c':
             # Our Lua driver needs the vendor headers and the lua.a archive.
             ecflags = ['-U_WIN32', '-UWIN32', '-U__WIN32', '-U__WIN32__',
-                       '-I', lua_src]
+                       '-DLUA_USE_C89', '-I', lua_src]
             extra = [os.path.join(BUILD, 'lua.a')] if lua_objs else []
         if os.path.basename(src) == 'qjs.c':
             ecflags = ['-U_WIN32', '-UWIN32', '-U__WIN32', '-U__WIN32__',
@@ -892,6 +930,11 @@ def main():
     if os.path.isdir(go_dir):
         for src in sorted(glob.glob(os.path.join(go_dir, '*.go'))):
             build_go_app(src)
+
+    # Module-backed TinyGo apps use the reusable gemini host-import package
+    # in posix/wasmgo/gemini; plain posix/go apps remain single-file WASI demos.
+    if os.path.isdir(os.path.join(POSIX_DIR, 'wasmgo', 'gogfx')):
+        build_wasmgo_app('gogfx', 'gogfx')
 
     # Zig apps — each .zig under posix/zig/ becomes a native COFF object
     # linked into a .ELF like the C apps (zig -> ld -mi386pe -> objcopy).

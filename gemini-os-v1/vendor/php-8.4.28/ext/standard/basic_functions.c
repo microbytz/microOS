@@ -31,7 +31,7 @@
 #include "php_getopt.h"
 #include "php_ext_syslog.h"
 #include "ext/standard/info.h"
-#include "ext/session/php_session.h"
+/* Session extension is excluded from the Gemini build. */
 #include "zend_exceptions.h"
 #include "zend_attributes.h"
 #include "zend_enum.h"
