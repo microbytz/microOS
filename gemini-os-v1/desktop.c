@@ -613,7 +613,7 @@ void gui_request_taskbar_redraw(void) {
 // Damage rectangles use screen coordinates. Full repaint is reserved for
 // initialization, wallpaper changes and unclassified legacy requests.
 #define GUI_MAX_DAMAGE 32
-typedef struct { uint32_t x, y, w, h; } gui_damage_t;
+typedef comp_damage_rect_t gui_damage_t;
 static gui_damage_t damage[GUI_MAX_DAMAGE];
 static int damage_count;
 
@@ -622,26 +622,11 @@ void gui_request_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!w || !h || x >= sw || y >= sh) return;
     if (w > sw - x) w = sw - x;
     if (h > sh - y) h = sh - y;
-    // Merge intersecting regions to avoid presenting the same pixels twice.
-    for (int i = 0; i < damage_count; i++) {
-        gui_damage_t *r = &damage[i];
-        if (x < r->x + r->w && r->x < x + w &&
-            y < r->y + r->h && r->y < y + h) {
-            uint32_t right = x + w > r->x + r->w ? x + w : r->x + r->w;
-            uint32_t bottom = y + h > r->y + r->h ? y + h : r->y + r->h;
-            if (x < r->x) r->x = x;
-            if (y < r->y) r->y = y;
-            r->w = right - r->x; r->h = bottom - r->y;
-            extern volatile uint8_t gui_redraw_requested;
-            gui_redraw_requested = 1;
-            return;
-        }
-    }
-    if (damage_count == GUI_MAX_DAMAGE) {
-        gui_full_redraw = 1;
-    } else {
-        damage[damage_count++] = (gui_damage_t){x, y, w, h};
-    }
+    uint8_t full = gui_full_redraw;
+    damage_count = (int)comp_damage_add(damage, (uint32_t)damage_count,
+                                        GUI_MAX_DAMAGE, sw, sh,
+                                        x, y, w, h, &full);
+    if (full) gui_full_redraw = 1;
     extern volatile uint8_t gui_redraw_requested;
     gui_redraw_requested = 1;
 }

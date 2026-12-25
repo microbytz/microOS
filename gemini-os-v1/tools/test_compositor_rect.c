@@ -22,6 +22,40 @@ int main(void) {
             assert(hits == (contains(a,x,y) && !contains(cover,x,y)));
         }
     }
+
+    comp_damage_rect_t regions[4];
+    uint8_t full = 0;
+    uint32_t count = 0;
+    count = comp_damage_add(regions, count, 4, 100, 100, 0, 0, 10, 10, &full);
+    count = comp_damage_add(regions, count, 4, 100, 100, 20, 0, 10, 10, &full);
+    count = comp_damage_add(regions, count, 4, 100, 100, 8, 0, 15, 10, &full);
+    assert(count == 1 && !full);
+    assert(regions[0].x == 0 && regions[0].y == 0);
+    assert(regions[0].w == 30 && regions[0].h == 10);
+    uint32_t merged_area = regions[0].w * regions[0].h;
+    uint32_t one_pass_area = 23u * 10u + 10u * 10u;
+    assert(merged_area == 300 && one_pass_area == 330);
+    printf("Damage bridge coalescing: %u -> %u composed pixels\n",
+           one_pass_area, merged_area);
+
+    count = comp_damage_add(regions, count, 4, 100, 100, 90, 90, 20, 20, &full);
+    assert(count == 2 && regions[1].x == 90 && regions[1].y == 90);
+    assert(regions[1].w == 10 && regions[1].h == 10);
+
+    count = 0;
+    full = 0;
+    count = comp_damage_add(regions, count, 4, 100, 100, 0, 0, 20, 2, &full);
+    count = comp_damage_add(regions, count, 4, 100, 100, 18, 1, 2, 20, &full);
+    assert(count == 2 && !full);
+
+    comp_damage_rect_t small[2];
+    count = 0;
+    full = 0;
+    count = comp_damage_add(small, count, 2, 100, 100, 0, 0, 10, 10, &full);
+    count = comp_damage_add(small, count, 2, 100, 100, 20, 0, 10, 10, &full);
+    count = comp_damage_add(small, count, 2, 100, 100, 40, 0, 10, 10, &full);
+    assert(count == 2 && full);
+
     puts("Compositor rectangle tests passed");
     return 0;
 }
