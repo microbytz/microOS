@@ -358,7 +358,7 @@ uint32_t process_create_user(const char* name, void* binary_data, uint32_t binar
 // Create a new user-mode process with explicit entry offset and stack size
 uint32_t process_create_user_ex(const char* name, void* binary_data, uint32_t binary_size,
                                 uint32_t entry_offset, uint32_t stack_pages, uint32_t priority) {
-    user_seg_t seg = { USER_BASE_ADDR, (const uint8_t*)binary_data, binary_size, binary_size };
+    user_seg_t seg = { USER_BASE_ADDR, (const uint8_t*)binary_data, binary_size, binary_size, 1 };
     return process_create_user_segments(name, &seg, 1, USER_BASE_ADDR + entry_offset,
                                         stack_pages, priority, 0, 0);
 }
@@ -395,8 +395,11 @@ static int user_image_map(process_t* proc, const user_seg_t* segs, uint32_t nseg
             }
             uint32_t phys = (uint32_t)pmm_alloc_page();
             if (!phys) return -1;
-            map_page_for_directory((uint32_t*)proc->page_directory, va, phys,
-                                   PAGE_RW | PAGE_USER);
+            if (map_page_for_directory((uint32_t*)proc->page_directory, va, phys,
+                                       PAGE_RW | PAGE_USER) < 0) {
+                pmm_free_page((void*)phys);
+                return -1;
+            }
             memset((void*)va, 0, PAGE_SIZE);
         }
         // Copy file bytes into the mapped region (kernel VA == user VA here
@@ -404,6 +407,32 @@ static int user_image_map(process_t* proc, const user_seg_t* segs, uint32_t nseg
         if (seg->filesz && seg->data)
             memcpy((void*)seg->vaddr, seg->data, seg->filesz);
     }
+    // Apply permissions after copying. Shared boundary pages must be writable
+    // when any segment occupying the page requests write access.
+    uint32_t* directory = (uint32_t*)proc->page_directory;
+    for (uint32_t s = 0; s < nsegs; s++) {
+        const user_seg_t* seg = &segs[s];
+        if (!seg->memsz || seg->writable) continue;
+        uint32_t lo = seg->vaddr & ~(PAGE_SIZE - 1);
+        uint32_t hi = (seg->vaddr + seg->memsz + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+        for (uint32_t va = lo; va < hi; va += PAGE_SIZE) {
+            int writable = 0;
+            for (uint32_t t = 0; t < nsegs; t++) {
+                const user_seg_t* other = &segs[t];
+                if (other->writable && other->memsz &&
+                    other->vaddr < va + PAGE_SIZE && other->vaddr + other->memsz > va) {
+                    writable = 1;
+                    break;
+                }
+            }
+            if (!writable) {
+                uint32_t* pt = (uint32_t*)(directory[va >> 22] & 0xFFFFF000);
+                pt[(va >> 12) & 0x3FF] &= ~PAGE_RW;
+            }
+        }
+    }
+    // Discard cached writable translations in the active directory.
+    paging_load_directory(directory);
     return 0;
 }
 
@@ -414,9 +443,12 @@ static uint32_t user_stack_map(process_t* proc, uint32_t stack_pages) {
     for (uint32_t i = 0; i < stack_pages; i++) {
         uint32_t phys = (uint32_t)pmm_alloc_page();
         if (!phys) return 0;
-        map_page_for_directory((uint32_t*)proc->page_directory,
-                               USER_STACK_ADDR + i * PAGE_SIZE, phys,
-                               PAGE_RW | PAGE_USER);
+        if (map_page_for_directory((uint32_t*)proc->page_directory,
+                                  USER_STACK_ADDR + i * PAGE_SIZE, phys,
+                                  PAGE_RW | PAGE_USER) < 0) {
+            pmm_free_page((void*)phys);
+            return 0;
+        }
         if (i == 0) stack_phys_base = phys;
     }
     return stack_phys_base;
@@ -463,6 +495,9 @@ uint32_t process_create_user_segments_ex(const char* name, const user_seg_t* seg
     proc->priority = priority;
     proc->sleep_ticks = 0;
     proc->is_user = 1;
+    proc->capabilities = 0;
+    proc->app_id_valid = 0;
+    proc->debug_owner = 0; proc->debug_stopped = proc->debug_step = 0;
     // Ring-3 selectors must carry RPL=3 or iret treats the frame as ring-0.
     proc->user_cs = CODE_USER_SEG | 3;
     proc->user_ss = DATA_USER_SEG | 3;
@@ -966,6 +1001,14 @@ static void process_terminate_proc(process_t* proc) {
         }
     }
 
+    // Release children stopped in the debugger if their owner exits.
+    for (int i = 1; i < MAX_PROCESSES; ++i) {
+        process_t* p = &processes[i];
+        if (p->debug_owner == proc->pid) {
+            p->debug_owner = 0; p->debug_step = 0;
+            if (p->debug_stopped) { p->debug_stopped = 0; p->state = PROCESS_STATE_READY; }
+        }
+    }
     // Mark as terminated. Cleanup is deferred for the current process
     // until after the scheduler has switched away from it.
     proc->state = PROCESS_STATE_TERMINATED;
@@ -1191,6 +1234,9 @@ static process_t* process_alloc_slot(uint32_t parent_pid, int is_thread) {
     proc->state = PROCESS_STATE_READY;
     proc->sleep_ticks = 0;
     proc->is_user = 1;
+    proc->capabilities = 0;
+    proc->app_id_valid = 0;
+    proc->debug_owner = 0; proc->debug_stopped = proc->debug_step = 0;
     proc->is_thread = (uint8_t)is_thread;
     proc->shared_pd_owner = 0;
     proc->user_cs = CODE_USER_SEG | 3;
@@ -1263,8 +1309,15 @@ uint32_t process_fork(registers_t* regs) {
                 return (uint32_t)-12;                   // -ENOMEM
             }
             memcpy((void*)np, (const void*)va, PAGE_SIZE);
-            map_page_for_directory((uint32_t*)child->page_directory,
-                                   va, np, pte & 0xFFF);
+            if (map_page_for_directory((uint32_t*)child->page_directory,
+                                       va, np, pte & 0xFFF) < 0) {
+                pmm_free_page((void*)np);
+                paging_destroy_address_space((uint32_t*)child->page_directory);
+                child->page_directory = 0;
+                child->state = PROCESS_STATE_TERMINATED;
+                child->pid = 0;
+                return (uint32_t)-12;
+            }
             copied++;
         }
     }
@@ -1293,6 +1346,9 @@ uint32_t process_fork(registers_t* regs) {
     child->user_entry = parent->user_entry;
     child->user_stack = parent->user_stack;
     child->heap_next_va = parent->heap_next_va;
+    child->capabilities = parent->capabilities;
+    memcpy(child->app_id, parent->app_id, sizeof(child->app_id));
+    child->app_id_valid = parent->app_id_valid;
     child->cwd = parent->cwd;
     child->console_win = parent->console_win;
     child->stdin_eof = parent->stdin_eof;
@@ -1333,6 +1389,9 @@ uint32_t process_thread_create(uint32_t entry_va, uint32_t arg, uint32_t ustack_
 
     process_t* th = process_alloc_slot(parent->pid, 1);
     if (!th) return (uint32_t)-11;
+    th->capabilities = parent->capabilities;
+    memcpy(th->app_id, parent->app_id, sizeof(th->app_id));
+    th->app_id_valid = parent->app_id_valid;
     th->shared_pd_owner = parent->pid;
     th->page_directory = parent->page_directory;        // shared, not owned
     th->user_cs = parent->user_cs;
@@ -1414,6 +1473,9 @@ uint32_t process_clone_thread(registers_t* regs, uint32_t flags,
     if (!parent || !parent->is_user) return (uint32_t)-1;
     process_t* th = process_alloc_slot(parent->pid, 1);
     if (!th) return (uint32_t)-11;
+    th->capabilities = parent->capabilities;
+    memcpy(th->app_id, parent->app_id, sizeof(th->app_id));
+    th->app_id_valid = parent->app_id_valid;
     th->shared_pd_owner = parent->pid;
     th->page_directory = parent->page_directory;        // CLONE_VM: shared
     th->user_cs = parent->user_cs;

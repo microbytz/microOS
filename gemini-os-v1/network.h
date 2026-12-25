@@ -17,6 +17,8 @@ typedef struct {
     uint32_t netmask;
 } network_config_t;
 
+uint8_t* network_nic_mac(void);
+void network_nic_send(const uint8_t* data, uint16_t len);
 int  network_init(void);
 void network_poll(void);
 int  network_is_ready(void);
@@ -38,5 +40,9 @@ void network_clear_ping_status(void);
 #define NET_PING_WAITING  1
 #define NET_PING_SUCCESS  2
 #define NET_PING_TIMEOUT  3
+
+uint32_t network_ping_elapsed(void);
+int network_ping_diagnostic(uint32_t dest_ip);
+int network_ping_is_diagnostic(void);
 
 #endif

@@ -26,6 +26,7 @@ extern "C" {
 typedef int sig_atomic_t;
 void (*signal(int sig, void (*handler)(int)))(int);
 int raise(int sig);
+int kill(int pid, int sig);
 #ifdef __cplusplus
 }
 #endif

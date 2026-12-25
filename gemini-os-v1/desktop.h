@@ -38,6 +38,7 @@ void redraw_taskbar_only();
 void draw_desktop_icon(int index);
 void clear_start_menu();
 void draw_desktop_icons();
+void desktop_effects_tick(uint32_t now, uint32_t x, uint32_t y);
 void draw_taskbar();
 void update_games();
 void desktop_network_tick(void);

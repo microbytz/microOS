@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "dhcp.h"
 #include "gui.h"
 #include "pmm.h"
 #include "fs.h"
@@ -10,6 +11,8 @@
 #include "udp.h"
 #include "dns.h"
 #include "network.h"
+#include "ethernet.h"
+#include "sdk/include/gemini/netdiag.h"
 #include "vesa.h"
 #include "tls.h"
 #include "signal.h"
@@ -17,6 +20,45 @@
 #endif
 
 extern uint32_t timer_ticks;
+
+static void app_id_name(const process_t* p, char name[33]) {
+    static const char hex[] = "0123456789ABCDEF";
+    for (unsigned i = 0; i < 16; ++i) {
+        name[i * 2] = hex[p->app_id[i] >> 4];
+        name[i * 2 + 1] = hex[p->app_id[i] & 15];
+    }
+    name[32] = 0;
+}
+
+// Check both paths and handles, including inherited descriptors.
+int user_fs_access(process_t* cur, fs_node_t* node) {
+    if (!node) return 0;
+    if (!cur || !cur->is_user) return 1;
+    fs_node_t* root = fs_get_root();
+    fs_node_t* priv = root ? fs_find_child(root, "APPPRIVATE") : 0;
+    if (!priv || !fs_node_under(node, priv)) return 1;
+    if (!cur->app_id_valid || node == priv) return 0;
+    char name[33]; app_id_name(cur, name);
+    fs_node_t* own = fs_find_child(priv, name);
+    return own && fs_node_under(node, own);
+}
+fs_node_t* user_fs_node_from_handle(uint32_t handle) {
+    fs_node_t* n = fs_node_from_handle(handle);
+    return user_fs_access(process_get_current(), n) ? n : 0;
+}
+int user_fs_can_write(process_t* cur, fs_node_t* n) {
+    if (!user_fs_access(cur, n)) return 0;
+    fs_node_t* appdata = fs_get_appdata();
+    if (appdata && fs_node_under(n, appdata)) return 1;
+    fs_node_t* root = fs_get_root();
+    fs_node_t* priv = root ? fs_find_child(root, "APPPRIVATE") : 0;
+    return cur && cur->app_id_valid && priv && n != priv && fs_node_under(n, priv);
+}
+int user_fs_protected_root(fs_node_t* n) {
+    fs_node_t* root = fs_get_root();
+    fs_node_t* priv = root ? fs_find_child(root, "APPPRIVATE") : 0;
+    return n == fs_get_appdata() || n == priv || (priv && n && n->parent == fs_get_index(priv));
+}
 
 typedef void* (*syscall_handler_t)(uint32_t, uint32_t, uint32_t, uint32_t);
 
@@ -88,14 +130,14 @@ fs_node_t* resolve_user_path(process_t* cur, const char* path) {
         }
         node = hit;
     }
-    return node;
+    return user_fs_access(cur, node) ? node : 0;
 }
 
 // Resolve the parent dir of `path` (cwd-relative) and split the leaf name
 // into leaf_out. Returns NULL on failure.
 fs_node_t* resolve_user_parent(process_t* cur, const char* path,
                                char* leaf_out, int leaf_max) {
-    // Find the last '/' — everything before it is the parent path.
+    // Find the last '/' - everything before it is the parent path.
     const char* last = path;
     for (const char* p = path; *p; p++) if (*p == '/') last = p + 1;
     int leaf_len = 0;
@@ -144,6 +186,7 @@ static kpipe_t pipes[MAX_PIPES];
 // The SYS_SOCK_DNS caller retries until state != 1.
 static volatile uint8_t sock_dns_state = 0;   // 0 idle, 1 querying, 2 done, 3 failed
 static uint32_t sock_dns_result_ip = 0;
+static int32_t diag_ping_owner = -1;
 static uint32_t sock_dns_start = 0;
 static void sock_dns_cb(uint32_t ip, const char* hostname) {
     (void)hostname;
@@ -216,7 +259,7 @@ static void tsock_on_plain(const uint8_t* data, uint16_t length, void* user) {
     (void)user;
     for (uint16_t i = 0; i < length; i++) {
         uint16_t next = (uint16_t)((tsock.tail + 1) % TLS_SOCK_RX);
-        if (next == tsock.head) {           // ring full — app must drain
+        if (next == tsock.head) {           // ring full - app must drain
             serial_write_string("TLS: sock rx ring full, dropping\r\n");
             return;
         }
@@ -241,7 +284,7 @@ static void tsock_release(proc_fd_t* fd) {
     fd->is_tls = 0;
 }
 
-// UDP datagram sockets — each slot owns one bound port and a small ring of
+// UDP datagram sockets - each slot owns one bound port and a small ring of
 // received datagrams queued by the UDP dispatch handler.
 #define SOCK_UDP_MAX   4
 #define SOCK_UDP_QLEN  4
@@ -284,7 +327,7 @@ static void sock_udp_release(int slot) {
 static uint32_t pipe_bytes(kpipe_t* p) { return p->head - p->tail; }
 static uint32_t pipe_space(kpipe_t* p) { return PIPE_BUFSZ - pipe_bytes(p); }
 
-// Release one fd entry — decrements pipe end-counts, frees empty pipes.
+// Release one fd entry - decrements pipe end-counts, frees empty pipes.
 // Mirror of posix_fd_release for copied fd tables (fork, thread create):
 // a copied entry must bump the pipe end counts it will later release.
 void posix_fd_dup(proc_fd_t* fd) {
@@ -318,7 +361,7 @@ void posix_fd_release(proc_fd_t* fd) {
         }
     }
 #endif
-    // Clear EVERY flag — a reused slot must not inherit stale
+    // Clear EVERY flag - a reused slot must not inherit stale
     // is_console/append/accmode state that would misroute later I/O.
     memset(fd, 0, sizeof(*fd));
 }
@@ -327,7 +370,7 @@ void posix_fd_release(proc_fd_t* fd) {
 // Extracted from the syscall cases below so the Linux int-0x80 personality
 // (linux.c) can reuse them verbatim.
 
-// Pipe helpers for the Linux personality (linux.c) — mirrors the SYS_PIPE
+// Pipe helpers for the Linux personality (linux.c) - mirrors the SYS_PIPE
 // case: allocate a kpipe, bump end refcounts on dup, wire up an fd entry.
 int posix_pipe_alloc(void) {
     for (int i = 0; i < MAX_PIPES; i++) {
@@ -394,7 +437,7 @@ int32_t sysimp_read(process_t* cur, uint32_t arg1, uint32_t arg2, uint32_t arg3)
         return i ? i : (uint32_t)-11;                         // -EAGAIN
     }
     if (fd->accmode == 1) return -9;                          // O_WRONLY -EBADF
-    fs_node_t* file = fs_node_from_handle(fd->node_handle);
+    fs_node_t* file = user_fs_node_from_handle(fd->node_handle);
     if (!file || file->type != FS_FILE) return -1;
     if (!file->data) return -1;
     if (!fs_check_permission(file, FS_PERM_READ)) return -1;
@@ -459,19 +502,19 @@ int32_t sysimp_write(process_t* cur, uint32_t arg1, uint32_t arg2, uint32_t arg3
     }
     // /dev/null swallows writes successfully.
     {
-        fs_node_t* wn = fs_node_from_handle(fd->node_handle);
+        fs_node_t* wn = user_fs_node_from_handle(fd->node_handle);
         if (wn && wn == fs_get_devnull()) return arg3;
     }
     if (fd->accmode == 0) return -9;                          // O_RDONLY -EBADF
-    fs_node_t* file = fs_node_from_handle(fd->node_handle);
+    fs_node_t* file = user_fs_node_from_handle(fd->node_handle);
     if (!file || file->type != FS_FILE) return -1;
-    if (!fs_node_under(file, fs_get_appdata())) return -1;
+    if (!user_fs_can_write(cur, file)) return -1;
     if (!fs_check_permission(file, FS_PERM_WRITE)) return -1;
     uint32_t offset = fd->append ? file->size : fd->offset;
     uint32_t len = arg3;
     if (offset + len < offset || offset + len > 16 * 1024 * 1024) return -1;
     if (fs_ensure_capacity(file, offset + len) != 0) return -1;
-    // A seek past EOF leaves a hole — zero it so stale PMM page
+    // A seek past EOF leaves a hole - zero it so stale PMM page
     // contents never leak into reads of the gap.
     if (offset > file->size)
         memset(file->data + file->size, 0, offset - file->size);
@@ -488,7 +531,7 @@ int32_t sysimp_lseek(process_t* cur, uint32_t arg1, int32_t arg2, uint32_t arg3)
     if (!cur || !cur->is_user || arg1 >= PROC_MAX_FDS) return -1;
     proc_fd_t* fd = &cur->fd_table[arg1];
     if (!fd->in_use || fd->is_console) return -1;
-    fs_node_t* file = fs_node_from_handle(fd->node_handle);
+    fs_node_t* file = user_fs_node_from_handle(fd->node_handle);
     if (!file) return -1;
     int64_t base = (arg3 == 0) ? 0 : (arg3 == 1) ? fd->offset
                : (arg3 == 2) ? file->size : -1;
@@ -515,11 +558,11 @@ int32_t sysimp_open(process_t* cur, const char* path, uint32_t arg2) {
     uint32_t accmode = arg2 & 3;
     uint32_t want_write = accmode || (arg2 & (O_CREAT | O_TRUNC | O_APPEND));
     if (!node && (arg2 & O_CREAT)) {
-        // Create under the resolved parent — sandboxed.
+        // Create under the resolved parent - sandboxed.
         char leaf[FS_MAX_NAME];
         fs_node_t* parent = resolve_user_parent(cur, path, leaf, sizeof(leaf));
         fs_node_t* appdata = fs_get_appdata();
-        if (!parent || !appdata || !fs_node_under(parent, appdata)) return -1;
+        if (!parent || !user_fs_can_write(cur, parent)) return -1;
         node = fs_create_file(parent, leaf, 0);
         if (!node) return -1;
     } else if (!node) {
@@ -533,7 +576,7 @@ int32_t sysimp_open(process_t* cur, const char* path, uint32_t arg2) {
     } else if (want_write) {
         fs_node_t* appdata = fs_get_appdata();
         if (node != fs_get_devnull() &&
-            (!appdata || !fs_node_under(node, appdata))) return -1;
+            !user_fs_can_write(cur, node)) return -1;
         if (!fs_check_permission(node, FS_PERM_WRITE)) return -1;
     } else {
         if (!fs_check_permission(node, FS_PERM_READ)) return -1;
@@ -557,7 +600,7 @@ int32_t sysimp_open(process_t* cur, const char* path, uint32_t arg2) {
 int32_t sysimp_sbrk(process_t* cur, int32_t incr) {
     // incr = signed increment for the program break. Returns the old
     // break. Grows by mapping pages; shrink is logical-only (pages
-    // stay mapped — malloc can grow back into them).
+    // stay mapped - malloc can grow back into them).
     if (!cur || !cur->is_user) return -1;
     uint32_t old = cur->heap_next_va;
     if (incr == 0) return (int32_t)old;
@@ -565,7 +608,7 @@ int32_t sysimp_sbrk(process_t* cur, int32_t incr) {
     if (nb < 0x40000000 || nb > 0x42000000) return -1;
     if (incr > 0) {
         // Map only the pages BEYOND the last already-mapped page:
-        // heap_next_va is byte-exact, so its page may be live heap —
+        // heap_next_va is byte-exact, so its page may be live heap -
         // remapping it would leak the phys page and zero app data.
         uint32_t map_from = (old + 4095u) & ~4095u;
         uint32_t map_to   = ((uint32_t)nb + 4095u) & ~4095u;
@@ -574,15 +617,20 @@ int32_t sysimp_sbrk(process_t* cur, int32_t incr) {
         for (va = map_from; va < map_to; va += 4096) {
             uint32_t phys = (uint32_t)pmm_alloc_page();
             if (!phys) break;
-            map_page_for_directory(pd, va, phys, PAGE_RW | PAGE_USER);
+            if (map_page_for_directory(pd, va, phys, PAGE_RW | PAGE_USER) < 0) {
+                pmm_free_page((void*)phys);
+                break;
+            }
             memset((void*)va, 0, 4096);
         }
         if (va < map_to) {
-            // Partial mapping: advance the break over what mapped so
-            // nothing is leaked, but report failure.
-            if (va > map_from) cur->heap_next_va = va;
+            paging_unmap_user_range(pd, map_from, va);
             return -1;
         }
+    } else {
+        uint32_t from = ((uint32_t)nb + 4095u) & ~4095u;
+        uint32_t to = (old + 4095u) & ~4095u;
+        paging_unmap_user_range((uint32_t*)process_get_page_directory(), from, to);
     }
     cur->heap_next_va = (uint32_t)nb;
     return (int32_t)old;
@@ -616,8 +664,9 @@ static uint32_t syscall_capability_word(uint32_t index) {
             GK_CAP_PROCESS_LIST | GK_CAP_SHELL_PIPES |
             GK_CAP_RTC | GK_CAP_INPUT_MOUSE_EXTENDED | GK_CAP_AUDIO_BEEP;
 #ifdef NETWORK_ENABLED
-        caps |= GK_CAP_NET_TCP_CLIENT | GK_CAP_NET_TCP_SERVER |
-            GK_CAP_NET_UDP | GK_CAP_NET_TLS;
+        caps |= GK_CAP_PRIVATE_STORAGE | GK_CAP_NET_TCP_CLIENT |
+            GK_CAP_NET_TCP_SERVER | GK_CAP_NET_UDP | GK_CAP_NET_TLS |
+            GK_CAP_DEBUG;
 #endif
         return caps;
     }
@@ -629,7 +678,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
     // Linux guests share int 0x80 but use the Linux i386 syscall ABI.
     // linux_dispatch() either handles the call (returns nonzero esp) or
     // rewrites regs to the equivalent Gemini syscall and returns 0 so the
-    // regular switch below handles it — the ABI and errno conventions are
+    // regular switch below handles it - the ABI and errno conventions are
     // identical.
     {
         process_t* _lc = process_get_current();
@@ -692,7 +741,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_GUI_BLIT: {
-            // Bulk blit: (win, x, y, w<<16|h, src_argb*) — one syscall for a
+            // Bulk blit: (win, x, y, w<<16|h, src_argb*) - one syscall for a
             // whole rectangle instead of a SET_PIXEL per pixel.
             window_t* w = gui_validate_window((void*)arg1);
             if (!w || !syscall_window_owned(regs, w)) { ret = (uint32_t)-1; break; }
@@ -708,13 +757,13 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_GUI_READ: {
-            // Bulk readback: (win, x, y, w<<16|h, dst_argb*) � inverse of BLIT.
+            // Bulk readback: (win, x, y, w<<16|h, dst_argb*) - inverse of BLIT.
             window_t* w = gui_validate_window((void*)arg1);
             if (!w || !syscall_window_owned(regs, w)) { ret = (uint32_t)-1; break; }
             uint32_t bw = (uint16_t)(arg4 >> 16), bh = (uint16_t)(arg4 & 0xFFFF);
             uint64_t need = (uint64_t)bw * bh * 4;
             if (!bw || !bh || need > 0x400000 ||
-                !user_mem_check((const void*)regs->edi, (uint32_t)need)) {
+                !user_mem_check_write((const void*)regs->edi, (uint32_t)need)) {
                 ret = (uint32_t)-14; break;
             }
             win_read_pixels(w, (int32_t)arg2, (int32_t)arg3, bw, bh,
@@ -750,8 +799,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 int i;
                 for (i = 0; i < 31 && title[i]; i++) w->title[i] = title[i];
                 w->title[i] = '\0';
-                w->dirty = 1;
-                gui_request_full_redraw();
+                gui_request_window_redraw(w);
             }
             ret = 0;
             break;
@@ -759,6 +807,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         case SYS_GUI_WIN_STATE: {
             window_t* w = gui_validate_window((void*)arg1);
             if (!w || !syscall_window_owned(regs, w)) { ret = (uint32_t)-1; break; }
+            gui_request_damage(w->x, w->y, w->width, w->height);
             switch (arg2) {
             case 0:                                   // minimize
                 w->visible = 0; w->minimized = 1; w->focused = 0;
@@ -803,8 +852,9 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 gui_refocus_topmost(w);
                 break;
             }
-            w->dirty = 1;
-            gui_request_full_redraw();
+            if (w->visible) gui_request_window_redraw(w);
+            gui_request_damage(w->x, w->y, w->width, w->height);
+            gui_request_taskbar_redraw();
             ret = 0;
             break;
         }
@@ -812,10 +862,10 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             // arg1 = parent dir handle, arg2 = name, arg3 = size
             // Ring-3 callers may only create inside /APPDATA.
             {
-                fs_node_t* parent = fs_node_from_handle(arg1);
+                fs_node_t* parent = user_fs_node_from_handle(arg1);
                 if (!parent || parent->type != FS_DIRECTORY) { ret = 0; break; }
                 fs_node_t* appdata = fs_get_appdata();
-                if ((regs->cs & 3) == 3 && !fs_node_under(parent, appdata)) { ret = 0; break; }
+                if ((regs->cs & 3) == 3 && !user_fs_can_write(process_get_current(), parent)) { ret = 0; break; }
                 char fname[128];
                 if (copy_string_from_user(fname, (const char*)arg2, sizeof(fname)) < 0) { ret = 0; break; }
                 ret = (uint32_t)fs_node_handle(fs_create_file(parent, fname, arg3));
@@ -826,6 +876,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             char path[96];
             if (copy_string_from_user(path, (const char*)arg1, sizeof(path)) < 0) { ret = 0; break; }
             fs_node_t* node = fs_resolve_path(path);
+            if (node && !user_fs_access(process_get_current(), node)) { ret = 0; break; }
             if (!node && (arg2 & 1)) {
                 // Materialize /APPDATA before resolving so an app can always
                 // create its own data dir contents.
@@ -836,7 +887,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 if (parent && (regs->cs & 3) == 3 && !fs_node_under(parent, appdata)) parent = 0;
                 if (parent) node = fs_create_file(parent, leaf, arg3 ? arg3 : 4096);
                 if (node) {
-                    // arg3 is buffer capacity — a new file starts logically
+                    // arg3 is buffer capacity - a new file starts logically
                     // empty (size 0) so reads see EOF, not zero-padding.
                     node->size = 0;
                     fs_sync();
@@ -847,7 +898,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         }
         case SYS_FS_READ: {
             // arg1 = fs_node handle, arg2 = user buffer, arg3 = len, arg4 = offset
-            fs_node_t* file = fs_node_from_handle(arg1);
+            fs_node_t* file = user_fs_node_from_handle(arg1);
             if (!file || file->type != FS_FILE || !file->data) { ret = 0; break; }
             if (!fs_check_permission(file, FS_PERM_READ)) { ret = 0; break; }
             uint32_t offset = arg4;
@@ -862,16 +913,17 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         }
         case SYS_FS_LIST: {
             // arg1 = fs_node handle, arg2 = user buffer (char*), arg3 = buffer size
-            fs_node_t* dir = fs_node_from_handle(arg1);
+            fs_node_t* dir = user_fs_node_from_handle(arg1);
             if (!dir || dir->type != FS_DIRECTORY) { ret = 0; break; }
             if (!fs_check_permission(dir, FS_PERM_READ)) { ret = 0; break; }
             char* user_buf = (char*)arg2;
             uint32_t buf_size = arg3;
-            if (buf_size == 0) { ret = 0; break; }
+            if (buf_size == 0 || buf_size > 0xFFFFFFFFu - arg2) { ret = 0; break; }
             fs_node_t* children[FS_MAX_CHILDREN];
             int count = fs_list_dir(dir, children, FS_MAX_CHILDREN);
             uint32_t written = 0;
             for (int i = 0; i < count; i++) {
+                if (!user_fs_access(process_get_current(), children[i])) continue;
                 const char* name = children[i]->name;
                 uint32_t name_len = (uint32_t)util_strlen(name);
                 if (written + name_len + 1 > buf_size) break;
@@ -927,32 +979,27 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (!cur || !cur->heap_next_va || arg1 == 0) { ret = 0; break; }
             uint32_t bytes = (arg1 + 4095) & ~4095u;
             if (bytes == 0) { ret = 0; break; }   // arg1 wrapped around 4GB
-            // heap_next_va is byte-exact (SYS_SBRK) — round the base UP so
+            // heap_next_va is byte-exact (SYS_SBRK) - round the base UP so
             // we never remap the live page containing the current break.
             uint32_t base = (cur->heap_next_va + 4095u) & ~4095u;
             // Cap the user heap region at 32MB (0x40000000-0x42000000).
-            // Compare as a difference — base + bytes wraps for huge arg1.
+            // Compare as a difference - base + bytes wraps for huge arg1.
             if (base >= 0x42000000 || bytes > 0x42000000 - base) { ret = 0; break; }
             uint32_t* pd = (uint32_t*)process_get_page_directory();
             uint32_t mapped = 0;
             for (uint32_t off = 0; off < bytes; off += 4096) {
                 uint32_t phys = (uint32_t)pmm_alloc_page();
                 if (!phys) {
-                    // Roll back the pages we just mapped — leaving them live
+                    // Roll back the pages we just mapped - leaving them live
                     // but unreachable leaks both the VA range and the frames.
-                    for (uint32_t o = 0; o < mapped; o += 4096) {
-                        uint32_t va = base + o;
-                        uint32_t pde = pd[va >> 22];
-                        if (pde & PAGE_PRESENT) {
-                            uint32_t* pt = (uint32_t*)(pde & 0xFFFFF000);
-                            uint32_t frame = pt[(va >> 12) & 0x3FF];
-                            pt[(va >> 12) & 0x3FF] = 0;
-                            if (frame & PAGE_PRESENT) pmm_free_page((void*)(frame & 0xFFFFF000));
-                        }
-                    }
+                    paging_unmap_user_range(pd, base, base + mapped);
                     ret = 0; base = 0; break;
                 }
-                map_page_for_directory(pd, base + off, phys, PAGE_RW | PAGE_USER);
+                if (map_page_for_directory(pd, base + off, phys, PAGE_RW | PAGE_USER) < 0) {
+                    pmm_free_page((void*)phys);
+                    paging_unmap_user_range(pd, base, base + mapped);
+                    ret = 0; base = 0; break;
+                }
                 memset((void*)(base + off), 0, 4096);  // runs under caller's pd
                 mapped += 4096;
             }
@@ -965,9 +1012,9 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         case SYS_FS_WRITE: {
             // arg1 = node handle, arg2 = user buffer, arg3 = len, arg4 = offset
             // Ring-3 callers may only write inside /APPDATA.
-            fs_node_t* file = fs_node_from_handle(arg1);
+            fs_node_t* file = user_fs_node_from_handle(arg1);
             if (!file || file->type != FS_FILE) { ret = 0; break; }
-            if ((regs->cs & 3) == 3 && !fs_node_under(file, fs_get_appdata())) { ret = 0; break; }
+            if ((regs->cs & 3) == 3 && !user_fs_can_write(process_get_current(), file)) { ret = 0; break; }
             if (!fs_check_permission(file, FS_PERM_WRITE)) { ret = 0; break; }
             uint32_t offset = arg4, len = arg3;
             if (len == 0) { ret = 0; break; }
@@ -985,18 +1032,18 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         }
         case SYS_FS_SIZE: {
             // arg1 = node handle -> file size in bytes
-            fs_node_t* file = fs_node_from_handle(arg1);
+            fs_node_t* file = user_fs_node_from_handle(arg1);
             ret = (file && file->type == FS_FILE) ? file->size : (uint32_t)-1;
             break;
         }
         case SYS_FS_DELETE: {
             // arg1 = node handle (file or empty dir)
             // Ring-3 callers may only delete inside /APPDATA.
-            fs_node_t* node = fs_node_from_handle(arg1);
+            fs_node_t* node = user_fs_node_from_handle(arg1);
             if (!node) { ret = (uint32_t)-1; break; }
             fs_node_t* appdata = fs_get_appdata();
             if ((regs->cs & 3) == 3 &&
-                (node == appdata || !fs_node_under(node, appdata))) { ret = (uint32_t)-1; break; }
+                (user_fs_protected_root(node) || !user_fs_can_write(process_get_current(), node))) { ret = (uint32_t)-1; break; }
             if (!fs_check_permission(node, FS_PERM_WRITE)) { ret = (uint32_t)-1; break; }
             ret = (fs_delete_permanent(node) == 0) ? 0 : (uint32_t)-1;
             fs_sync();
@@ -1064,7 +1111,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_PIPE: {
-            // arg1 = user int[2] — allocates an anonymous pipe: fds[0] read,
+            // arg1 = user int[2] - allocates an anonymous pipe: fds[0] read,
             // fds[1] write.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
@@ -1091,7 +1138,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             cur->fd_table[fw].node_handle = (uint32_t)pi;
             uint32_t out[2] = { (uint32_t)fr, (uint32_t)fw };
             ret = copy_to_user((void*)arg1, out, sizeof(out)) ? 0 : (uint32_t)-1;
-            if ((int)ret < 0) {   // copy failed — roll back
+            if ((int)ret < 0) {   // copy failed - roll back
                 posix_fd_release(&cur->fd_table[fr]);
                 posix_fd_release(&cur->fd_table[fw]);
             }
@@ -1104,11 +1151,11 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (!cur || !cur->is_user || arg1 >= PROC_MAX_FDS) { ret = (uint32_t)-1; break; }
             proc_fd_t* fd = &cur->fd_table[arg1];
             if (!fd->in_use || fd->is_console || fd->is_pipe) { ret = (uint32_t)-9; break; }
-            fs_node_t* n = fs_node_from_handle(fd->node_handle);
+            fs_node_t* n = user_fs_node_from_handle(fd->node_handle);
             if (!n || n->type != FS_FILE) { ret = (uint32_t)-1; break; }
             if ((int32_t)arg2 < 0) { ret = (uint32_t)-22; break; }
             fs_node_t* appdata = fs_get_appdata();
-            if (!appdata || !fs_node_under(n, appdata)) { ret = (uint32_t)-1; break; }
+            if (!user_fs_can_write(process_get_current(), n)) { ret = (uint32_t)-1; break; }
             if (arg2 > n->allocated_size) { ret = (uint32_t)-27; break; } // -EFBIG
             if (arg2 > n->size && n->data)
                 memset(n->data + n->size, 0, arg2 - n->size);
@@ -1130,7 +1177,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (n->type != FS_FILE) { ret = (uint32_t)-21; break; } // -EISDIR
             if ((int32_t)arg2 < 0) { ret = (uint32_t)-22; break; }
             fs_node_t* appdata = fs_get_appdata();
-            if (!appdata || !fs_node_under(n, appdata)) { ret = (uint32_t)-1; break; }
+            if (!user_fs_can_write(process_get_current(), n)) { ret = (uint32_t)-1; break; }
             if (arg2 > n->allocated_size) { ret = (uint32_t)-27; break; }
             if (arg2 > n->size && n->data)
                 memset(n->data + n->size, 0, arg2 - n->size);
@@ -1172,14 +1219,14 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (!cur || !cur->is_user || arg1 >= PROC_MAX_FDS) { ret = (uint32_t)-1; break; }
             proc_fd_t* fd = &cur->fd_table[arg1];
             if (!fd->in_use || fd->is_console || fd->is_pipe) { ret = (uint32_t)-1; break; }
-            fs_node_t* dir = fs_node_from_handle(fd->node_handle);
+            fs_node_t* dir = user_fs_node_from_handle(fd->node_handle);
             if (!dir || dir->type != FS_DIRECTORY) { ret = (uint32_t)-20; break; } // -ENOTDIR
             uint32_t written = 0;
             uint32_t i = fd->offset;
             while (i < (uint32_t)dir->child_count) {
                 fs_node_t* c = fs_get_node(dir->children[i]);
                 i++;
-                if (!c || !c->in_use) continue;
+                if (!c || !c->in_use || !user_fs_access(cur, c)) continue;
                 uint32_t nl = util_strlen(c->name);
                 uint32_t reclen = (4 + 2 + 1 + nl + 1 + 3) & ~3u;
                 if (written + reclen > arg3) { i--; break; }
@@ -1209,7 +1256,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 kstat[1] = 0;
                 kstat[2] = 0;
             } else {
-                fs_node_t* n = fs_node_from_handle(fd->node_handle);
+                fs_node_t* n = user_fs_node_from_handle(fd->node_handle);
                 if (!n) { ret = (uint32_t)-1; break; }
                 kstat[0] = stat_mode_for(n);
                 kstat[1] = n->size;
@@ -1237,7 +1284,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_UNLINK: {
-            // arg1 = user path — files only, and only inside /APPDATA.
+            // arg1 = user path - files only, and only inside /APPDATA.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
             char path[128];
@@ -1246,14 +1293,13 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             }
             fs_node_t* n = resolve_user_path(cur, path);
             fs_node_t* appdata = fs_get_appdata();
-            if (!n || n->type != FS_FILE || !appdata || !fs_node_under(n, appdata)
-                || n == appdata) { ret = (uint32_t)-1; break; }
+            if (!n || n->type != FS_FILE || user_fs_protected_root(n) || !user_fs_can_write(cur, n)) { ret = (uint32_t)-1; break; }
             // POSIX unlink = permanent removal, not a recycle-bin move.
             ret = fs_delete_permanent(n) == 0 ? 0 : (uint32_t)-1;
             break;
         }
         case SYS_RMDIR: {
-            // arg1 = user path — removes an EMPTY dir under /APPDATA only.
+            // arg1 = user path - removes an EMPTY dir under /APPDATA only.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
             char path[128];
@@ -1264,7 +1310,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             fs_node_t* appdata = fs_get_appdata();
             if (!n) { ret = (uint32_t)-2; break; }                  // -ENOENT
             if (n->type != FS_DIRECTORY) { ret = (uint32_t)-20; break; } // -ENOTDIR
-            if (!appdata || !fs_node_under(n, appdata) || n == appdata) {
+            if (user_fs_protected_root(n) || !user_fs_can_write(cur, n)) {
                 ret = (uint32_t)-1; break;                        // sandbox
             }
             if (n->child_count > 0) { ret = (uint32_t)-39; break; } // -ENOTEMPTY
@@ -1272,7 +1318,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_MKDIR: {
-            // arg1 = user path — creates a dir under /APPDATA only.
+            // arg1 = user path - creates a dir under /APPDATA only.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
             char path[128];
@@ -1283,14 +1329,14 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             char leaf[FS_MAX_NAME];
             fs_node_t* parent = resolve_user_parent(cur, path, leaf, sizeof(leaf));
             fs_node_t* appdata = fs_get_appdata();
-            if (!parent || !appdata || !fs_node_under(parent, appdata)) {
+            if (!parent || !user_fs_can_write(cur, parent)) {
                 ret = (uint32_t)-1; break;
             }
             ret = fs_create_dir(parent, leaf) ? 0 : (uint32_t)-1;
             break;
         }
         case SYS_RENAME: {
-            // arg1 = old path, arg2 = new path — files/dirs under /APPDATA.
+            // arg1 = old path, arg2 = new path - files/dirs under /APPDATA.
             // POSIX semantics: a plain-file destination is replaced; an empty
             // dir destination is replaced; anything else is an error.
             process_t* cur = process_get_current();
@@ -1303,12 +1349,12 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             fs_node_t* src = resolve_user_path(cur, oldp);
             fs_node_t* appdata = fs_get_appdata();
             if (!src) { ret = (uint32_t)-2; break; }           // -ENOENT
-            if (!appdata || !fs_node_under(src, appdata) || src == appdata) {
+            if (user_fs_protected_root(src) || !user_fs_can_write(cur, src)) {
                 ret = (uint32_t)-1; break;                    // sandbox
             }
             char leaf[FS_MAX_NAME];
             fs_node_t* dparent = resolve_user_parent(cur, newp, leaf, sizeof(leaf));
-            if (!dparent || !fs_node_under(dparent, appdata)) {
+            if (!dparent || !user_fs_can_write(cur, dparent)) {
                 ret = (uint32_t)-1; break;
             }
             fs_node_t* dst = fs_find_child(dparent, leaf);
@@ -1334,7 +1380,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_GETCWD: {
-            // arg1 = user buf, arg2 = len — writes the cwd's absolute path.
+            // arg1 = user buf, arg2 = len - writes the cwd's absolute path.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
             fs_node_t* n = cur->cwd ? cur->cwd : fs_get_appdata();
@@ -1349,7 +1395,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 n = fs_get_node(n->parent);
             }
             char out[256];                 // 12 levels of 63-char names won't
-            uint32_t pos = 0;              // fit in 128 — truncate, never overrun
+            uint32_t pos = 0;              // fit in 128 - truncate, never overrun
             if (depth == 0) {
                 out[pos++] = '/';
             } else {
@@ -1364,7 +1410,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_CHDIR: {
-            // arg1 = user path — must resolve to a directory.
+            // arg1 = user path - must resolve to a directory.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
             char path[128];
@@ -1378,10 +1424,10 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_TIMES: {
-            // arg1 = user struct tms {utime,stime,cutime,cstime} — we don't
+            // arg1 = user struct tms {utime,stime,cutime,cstime} - we don't
             // account per-process CPU time, so report elapsed ticks since
             // boot in utime as well as in the return value (clock() reads
-            // the struct fields — leaving them zero froze GUI timers).
+            // the struct fields - leaving them zero froze GUI timers).
             uint32_t tms[4] = { timer_ticks, 0, 0, 0 };
             if (arg1 && !copy_to_user((void*)arg1, tms, sizeof(tms))) {
                 ret = (uint32_t)-1; break;
@@ -1390,7 +1436,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_GETTIMEOFDAY: {
-            // arg1 = user struct timeval {sec,usec} — wall clock from RTC.
+            // arg1 = user struct timeval {sec,usec} - wall clock from RTC.
             if (!arg1) { ret = (uint32_t)-1; break; }
             rtc_time_t t;
             rtc_now(&t);
@@ -1405,6 +1451,14 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             // relied on before signals existed.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
+            process_t* target = process_find_by_pid(arg1);
+            if (!target || !target->is_user || target->state == PROCESS_STATE_TERMINATED) {
+                ret = (uint32_t)-3; break;
+            }
+            if (target->pid != cur->pid && target->parent_pid != cur->pid &&
+                target->shared_pd_owner != cur->pid && !(cur->capabilities & PROCESS_CAP_CONTROL)) {
+                ret = (uint32_t)-1; break;
+            }
             if (arg2 > 0) {
                 if (arg2 >= NSIG) { ret = (uint32_t)-22; break; }
                 if (arg2 == SIGKILL) {
@@ -1431,7 +1485,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             }
             if (!victim || !victim->is_user) { ret = (uint32_t)-3; break; }  // -ESRCH
             if (arg1 == cur->pid) {
-                // kill(self) must not return to a now-dead process — switch
+                // kill(self) must not return to a now-dead process - switch
                 // away exactly like SYS_PROCESS_EXIT.
                 cur->exit_code = (int32_t)(0x40000000u | 9u);      // SIGKILL-encoded
                 process_kill_current();
@@ -1453,7 +1507,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             sargs[0] = 0;
             if (arg2) {
                 int san = copy_string_from_user(sargs, (const char*)arg2, sizeof(sargs));
-                // A full buffer means the arg line was silently truncated —
+                // A full buffer means the arg line was silently truncated -
                 // reject it rather than run the app on garbled argv.
                 if (san < 0 || san >= (int)sizeof(sargs) - 1) { ret = (uint32_t)-14; break; }
             }
@@ -1462,6 +1516,10 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (f) {
                 extern int gemini_exe_load_args(fs_node_t*, const char*);
                 pid = gemini_exe_load_args(f, sargs[0] ? sargs : 0);
+                if (pid > 0) {
+                    process_t* child = process_find_by_pid((uint32_t)pid);
+                    if (child) child->capabilities &= cur->capabilities;
+                }
             }
             if (pid > 0) {
                 process_t* child = process_find_by_pid((uint32_t)pid);
@@ -1476,11 +1534,12 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_SPAWN2:
-        case SYS_SPAWN3: {
+        case SYS_SPAWN3:
+        case SYS_SPAWN_DEBUG: {
             // SYS_SPAWN + fd grafting: arg3/arg4 are parent's fd numbers to
             // plant as the child's stdin/stdout (0xFFFFFFFF = keep console).
             // SYS_SPAWN3 additionally reads regs->edi as the child's stderr
-            // fd (slot 2) — a separate number because prebuilt spawn2
+            // fd (slot 2) - a separate number because prebuilt spawn2
             // binaries leave garbage in edi, so SPAWN2 must never read it.
             // This is what makes shell pipelines/redirects work.
             process_t* cur = process_get_current();
@@ -1494,7 +1553,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 if (san < 0 || san >= (int)sizeof(sargs) - 1) { ret = (uint32_t)-14; break; }
             }
             uint32_t in_fd = arg3, out_fd = arg4;
-            uint32_t err_fd = (num == SYS_SPAWN3) ? regs->edi : 0xFFFFFFFF;
+            uint32_t err_fd = (num == SYS_SPAWN3 || num == SYS_SPAWN_DEBUG) ? regs->edi : 0xFFFFFFFF;
             if (in_fd != 0xFFFFFFFF &&
                 (in_fd >= PROC_MAX_FDS || !cur->fd_table[in_fd].in_use)) { ret = (uint32_t)-9; break; }
             if (out_fd != 0xFFFFFFFF &&
@@ -1506,12 +1565,17 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (f) {
                 extern int gemini_exe_load_args(fs_node_t*, const char*);
                 pid = gemini_exe_load_args(f, sargs[0] ? sargs : 0);
+                if (pid > 0) {
+                    process_t* child = process_find_by_pid((uint32_t)pid);
+                    if (child) child->capabilities &= cur->capabilities;
+                }
             }
             if (pid <= 0) { ret = (uint32_t)-1; break; }
             process_t* child = process_find_by_pid((uint32_t)pid);
             if (!child) { ret = (uint32_t)pid; break; }
             child->parent_pid = cur->pid;
             child->console_win = cur->console_win;
+            if (num == SYS_SPAWN_DEBUG) { child->debug_owner = cur->pid; child->debug_step = 1; }
             const uint32_t graft[3] = {in_fd, out_fd, err_fd};
             for (int slot = 0; slot < 3; slot++) {
                 uint32_t src = graft[slot];
@@ -1569,7 +1633,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         case SYS_EXECVE: {
             // execve(path, argv, envp): copy path+argv out of the doomed
             // user image, resolve (cwd-relative, .ELF-implicit), and rebuild
-            // the process image in place. envp is currently ignored — the
+            // the process image in place. envp is currently ignored - the
             // fixed environment applies (documented elf_execve behavior).
             process_t* xcur = process_get_current();
             if (!xcur || !xcur->is_user) { ret = (uint32_t)-1; break; }
@@ -1601,7 +1665,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         }
         case SYS_MAP_LOW_PAGE: {
             // winebox: map one zeroed user-writable page at a fixed low VA
-            // (below USER_BASE) for the fake TEB/PEB — flat-fs makes fs:[x]
+            // (below USER_BASE) for the fake TEB/PEB - flat-fs makes fs:[x]
             // land there. arg1 = VA (must be page-aligned, < 16MB).
             process_t* cur2 = process_get_current();
             if (!cur2 || !cur2->is_user) { ret = (uint32_t)-1; break; }
@@ -1609,12 +1673,20 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             // above 16MB would be written into the SHARED identity page
             // tables and corrupt the kernel physical map (same failure class
             // as the sendfile scratch-page bug).
-            if (arg1 & (PAGE_SIZE - 1) || arg1 >= 0x01000000u) { ret = (uint32_t)-22; break; }
+            // Only the TEB and PEB pages may replace low identity mappings.
+            if (arg1 != 0 && arg1 != PAGE_SIZE) { ret = (uint32_t)-22; break; }
             uint32_t* pd = (uint32_t*)process_get_page_directory();
+            uint32_t pde = pd[arg1 >> 22];
+            if (pde & PAGE_PRESENT) {
+                uint32_t* pt = (uint32_t*)(pde & 0xFFFFF000u);
+                if (pt[(arg1 >> 12) & 0x3FF] & PAGE_USER) {
+                    ret = (uint32_t)-17; break;
+                }
+            }
             uint32_t phys = (uint32_t)pmm_alloc_page();
             if (!phys) { ret = (uint32_t)-12; break; }
             // These low VAs sit under PDEs 0-3, which are supervisor-flagged
-            // private clones of the kernel identity page tables — promote the PDE to
+            // private clones of the kernel identity page tables - promote the PDE to
             // PAGE_USER (per-PTE U/S still gates; only the mapped page
             // becomes ring-3 reachable).
             pd[arg1 >> 22] |= PAGE_USER;
@@ -1650,18 +1722,117 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_RTC_TIME: {
-            // arg1 = user rtc_time_t* — wall clock + epoch seconds.
+            // arg1 = user rtc_time_t* - wall clock + epoch seconds.
             rtc_time_t t;
             rtc_now(&t);
             ret = copy_to_user((void*)arg1, &t, sizeof(t)) ? 0 : (uint32_t)-1;
             break;
         }
 #ifdef NETWORK_ENABLED
+        case SYS_DEBUG: {
+            process_t* cur = process_get_current();
+            if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
+            if (arg1 == 0) {
+                // Cooperative checkpoint. Stop at explicit breakpoints or in step mode.
+                process_t* owner = process_find_by_pid(cur->debug_owner);
+                if (!cur->debug_owner || !owner || owner->state == PROCESS_STATE_TERMINATED ||
+                    (!cur->debug_step && !regs->edi)) { ret = 0; break; }
+                char name[32];
+                int n = copy_string_from_user(name, (const char*)arg2, sizeof(name));
+                if (n < 0 || n >= (int)sizeof(name) - 1) { ret = (uint32_t)-14; break; }
+                memset(cur->debug_name, 0, sizeof(cur->debug_name));
+                memcpy(cur->debug_name, name, n + 1);
+                cur->debug_value = (int32_t)arg3; cur->debug_line = arg4;
+                cur->debug_stopped = 1; cur->state = PROCESS_STATE_STOPPED;
+                regs->eax = 0;
+                return signal_on_return((registers_t*)process_switch(regs));
+            }
+            process_t* target = process_find_by_pid(arg2);
+            if (!target || target->debug_owner != cur->pid || target->parent_pid != cur->pid ||
+                target->state == PROCESS_STATE_TERMINATED) { ret = (uint32_t)-3; break; }
+            if (arg1 == 1) {
+                struct { uint32_t stopped, line; int32_t value; char name[32]; } info;
+                info.stopped = target->debug_stopped; info.line = target->debug_line;
+                info.value = target->debug_value;
+                memcpy(info.name, target->debug_name, sizeof(info.name));
+                ret = copy_to_user((void*)arg3, &info, sizeof(info)) ? 0 : (uint32_t)-14;
+            } else if (arg1 == 2 && target->debug_stopped) {
+                target->debug_step = arg3 != 0; target->debug_stopped = 0;
+                target->state = PROCESS_STATE_READY; ret = 0;
+            } else ret = (uint32_t)-22;
+            break;
+        }
+        case SYS_PRIVATE_DIR: {
+            process_t* cur = process_get_current();
+            char path[45] = "/APPPRIVATE/";
+            if (!cur || !cur->is_user || !cur->app_id_valid) { ret = (uint32_t)-1; break; }
+            if (arg2 < sizeof(path) || !user_mem_check_write((void*)arg1, sizeof(path))) {
+                ret = (uint32_t)-14; break;
+            }
+            char name[33]; app_id_name(cur, name);
+            fs_node_t* root = fs_get_root();
+            fs_node_t* priv = root ? fs_find_child(root, "APPPRIVATE") : 0;
+            if (!priv && root) priv = fs_create_dir(root, "APPPRIVATE");
+            if (!priv || priv->type != FS_DIRECTORY) { ret = (uint32_t)-12; break; }
+            fs_node_t* own = fs_find_child(priv, name);
+            if (!own) {
+                own = fs_create_dir(priv, name);
+                if (own) fs_sync();
+            }
+            if (!own || own->type != FS_DIRECTORY) { ret = (uint32_t)-12; break; }
+            memcpy(path + 12, name, sizeof(name));
+            ret = copy_to_user((void*)arg1, path, sizeof(path)) ? 0 : (uint32_t)-14;
+            break;
+        }
+        case SYS_NET_DIAG: {
+            process_t* cur = process_get_current();
+            if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
+            if (arg1 != GK_NET_STATUS && !(cur->capabilities & PROCESS_CAP_NETWORK)) {
+                ret = (uint32_t)-1; break;
+            }
+            if (arg1 >= 4 && !(cur->capabilities & PROCESS_CAP_CONTROL)) {
+                ret = (uint32_t)-1; break;
+            }
+            if (arg1 == GK_NET_STATUS) {
+                network_config_t cfg;
+                gk_net_status_t status;
+                network_get_config(&cfg);
+                status.ready = network_is_ready();
+                status.ip = cfg.ip; status.gateway = cfg.gateway;
+                status.dns = cfg.dns; status.netmask = cfg.netmask;
+                ethernet_get_counters(&status.rx_frames, &status.tx_frames,
+                                      &status.rx_bytes, &status.tx_bytes);
+                ret = copy_to_user((void*)arg2, &status, sizeof(status)) ? 0 : (uint32_t)-14;
+            } else if (arg1 == GK_NET_PING_START) {
+                if (!network_is_ready()) ret = (uint32_t)-19;
+                else if (network_ping_diagnostic(arg2) != 0) ret = (uint32_t)-16;
+                else { diag_ping_owner = cur->pid; ret = 0; }
+            } else if (arg1 == GK_NET_PING_STATUS) {
+                if (diag_ping_owner != cur->pid) { ret = (uint32_t)-1; break; }
+                gk_ping_status_t status = {(uint32_t)network_get_ping_status(), network_ping_elapsed()};
+                ret = copy_to_user((void*)arg2, &status, sizeof(status)) ? 0 : (uint32_t)-14;
+            } else if (arg1 == GK_NET_PING_CANCEL) {
+                if (diag_ping_owner != cur->pid) { ret = (uint32_t)-1; break; }
+                network_ping_clear(); diag_ping_owner = -1; ret = 0;
+            } else if (arg1 == 4) {
+                ret = dhcp_start() == 0 ? 0 : (uint32_t)-16;
+            } else if (arg1 == 5) {
+                ret = (uint32_t)dhcp_state();
+            } else if (arg1 == 6) {
+                dhcp_stop(); ret = 0;
+            } else if (arg1 == 7 || arg1 == 8) {
+                ret = dhcp_set_persistent(arg1 == 7) == 0 ? 0 : (uint32_t)-5;
+            } else if (arg1 == 9) {
+                ret = (uint32_t)dhcp_persistent_enabled();
+            } else ret = (uint32_t)-22;
+            break;
+        }
         case SYS_SOCK_SOCKET: {
-            // arg1 = af, arg2 = type — AF_INET(2) with SOCK_STREAM(1) or
+            // arg1 = af, arg2 = type - AF_INET(2) with SOCK_STREAM(1) or
             // SOCK_DGRAM(2).
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
+            if (!(cur->capabilities & PROCESS_CAP_NETWORK)) { ret = (uint32_t)-1; break; }
             if (arg1 != 2 || (arg2 != 1 && arg2 != 2)) { ret = (uint32_t)-97; break; }
             int fdno = proc_fd_alloc(cur);
             if (fdno < 0) { ret = (uint32_t)-24; break; }              // -EMFILE
@@ -1675,7 +1846,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_SOCK_BIND: {
-            // arg1 = fd, arg2 = user sockaddr_in — only the port matters on
+            // arg1 = fd, arg2 = user sockaddr_in - only the port matters on
             // a single-homed stack; addr must be INADDR_ANY or our IP.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user || arg1 >= PROC_MAX_FDS) { ret = (uint32_t)-1; break; }
@@ -1717,7 +1888,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_SOCK_LISTEN: {
-            // arg1 = fd, arg2 = backlog (ignored — pending queue is fixed).
+            // arg1 = fd, arg2 = backlog (ignored - pending queue is fixed).
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user || arg1 >= PROC_MAX_FDS) { ret = (uint32_t)-1; break; }
             proc_fd_t* fd = &cur->fd_table[arg1];
@@ -1743,7 +1914,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_SOCK_ACCEPT: {
-            // arg1 = fd — listener socket → new connected fd.
+            // arg1 = fd - listener socket -> new connected fd.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user || arg1 >= PROC_MAX_FDS) { ret = (uint32_t)-1; break; }
             proc_fd_t* fd = &cur->fd_table[arg1];
@@ -1855,7 +2026,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_SOCK_SHUTDOWN: {
-            // arg1 = fd, arg2 = how — full close only; SHUT_RD is a no-op
+            // arg1 = fd, arg2 = how - full close only; SHUT_RD is a no-op
             // since reads already return EOF when the conn dies.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user || arg1 >= PROC_MAX_FDS) { ret = (uint32_t)-1; break; }
@@ -1887,7 +2058,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 }
                 host[sizeof(host) - 1] = 0;
                 // Any plaintext the peer pushed before the handshake would be
-                // fed to BearSSL as ciphertext — discard it first.
+                // fed to BearSSL as ciphertext - discard it first.
                 uint8_t drop[256];
                 while (tcp_recv(cid, drop, (uint16_t)sizeof(drop)) > 0) { }
                 uint32_t ip = 0; uint16_t port = 0;
@@ -1904,10 +2075,10 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                     ret = (uint32_t)-71;      // -EPROTO: handshake failed at start
                     break;
                 }
-                ret = (uint32_t)-11;          // -EAGAIN — handshake in flight
+                ret = (uint32_t)-11;          // -EAGAIN - handshake in flight
                 break;
             }
-            // Polling path — packets arrive via the cipher callback; these
+            // Polling path - packets arrive via the cipher callback; these
             // drive retransmits and engine state between them.
             tcp_poll();
             tls_poll();
@@ -1918,7 +2089,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
         }
         case SYS_SOCK_SELECT: {
             // arg1 = nfds (<=16), arg2 = user read-mask*, arg3 = user write-mask*.
-            // Poll-only readiness — the runtime retries around sleeps.
+            // Poll-only readiness - the runtime retries around sleeps.
             process_t* cur = process_get_current();
             if (!cur || !cur->is_user) { ret = (uint32_t)-1; break; }
             uint32_t nfd = (arg1 > PROC_MAX_FDS) ? PROC_MAX_FDS : arg1;
@@ -1930,7 +2101,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             for (uint32_t i = 0; i < nfd; i++) {
                 proc_fd_t* fd = &cur->fd_table[i];
                 int rd = 0, wr = 0;
-                if (!fd->in_use) { rd = wr = 1; }              // bad fd → report
+                if (!fd->in_use) { rd = wr = 1; }              // bad fd -> report
                 else if (fd->is_socket && fd->socket_listener) {
                     int slot = (int)fd->node_handle - 1;
                     rd = (slot >= 0 && slot < SOCK_MAX_LISTEN &&
@@ -1991,7 +2162,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 int cid = tcp_connect(ip, port, NULL, NULL, NULL);
                 if (cid < 0) { ret = (uint32_t)-105; break; }   // -ENOBUFS
                 fd->node_handle = tcp_conn_tag(cid);
-                ret = (uint32_t)-11;   // -EAGAIN — handshake in flight
+                ret = (uint32_t)-11;   // -EAGAIN - handshake in flight
                 break;
             }
             int cid = tcp_conn_from_tag(fd->node_handle);
@@ -2020,7 +2191,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 break;
             }
             int r = tcp_send(cid, sbuf, (uint16_t)n);
-            // POSIX send() returns payload bytes — tcp_send's return is the
+            // POSIX send() returns payload bytes - tcp_send's return is the
             // whole segment (hdr+data), so report n on success.
             if (r < 0) sig_send(cur->pid, SIGPIPE);
             ret = (r >= 0) ? n : (uint32_t)-32;
@@ -2037,7 +2208,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (fd->is_tls) {
                 // Plaintext may outlive the transport: a peer's FIN kills the
                 // conn tag but data already decrypted into the ring must
-                // still be readable — drain before consulting conn state.
+                // still be readable - drain before consulting conn state.
                 tcp_poll();
                 tls_poll();
                 uint32_t got = 0;
@@ -2054,7 +2225,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 break;
             }
             int cid = tcp_conn_from_tag(fd->node_handle);
-            if (cid < 0) { ret = 0; break; }                    // conn died → EOF
+            if (cid < 0) { ret = 0; break; }                    // conn died -> EOF
             int r = tcp_recv(cid, rbuf, (uint16_t)n);
             if (r > 0) {
                 if (!copy_to_user((void*)arg2, rbuf, (uint32_t)r)) { ret = (uint32_t)-14; break; }
@@ -2066,8 +2237,12 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             break;
         }
         case SYS_SOCK_DNS: {
+            if (!process_get_current() ||
+                !(process_get_current()->capabilities & PROCESS_CAP_NETWORK)) {
+                ret = (uint32_t)-1; break;
+            }
             // arg1 = user name*, arg2 = user uint32* (host byte order ip).
-            if (sock_dns_state == 1 && (timer_ticks - sock_dns_start) > 600000)
+            if (sock_dns_state == 1 && (uint32_t)(timer_ticks - sock_dns_start) >= 90u)
                 sock_dns_state = 3;
             if (sock_dns_state == 0) {
                 char name[64];
@@ -2168,10 +2343,10 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             serial_write_string("Unknown syscall: ");
             serial_write_hex(num);
             serial_write_string("\r\n");
-            ret = (uint32_t)-38;   // -ENOSYS — callers must not see "success"
+            ret = (uint32_t)-38;   // -ENOSYS - callers must not see "success"
             break;
         case SYS_SIGACTION: {
-            // sigaction(sig, handler, oldout*) — handler is SIG_DFL(0),
+            // sigaction(sig, handler, oldout*) - handler is SIG_DFL(0),
             // SIG_IGN(1), or a user-space function address.
             process_t* p = process_get_current();
             if (!p || arg1 == 0 || arg1 >= NSIG) { ret = (uint32_t)-22; break; }
@@ -2209,23 +2384,10 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             ret = 0;
             break;
         }
-        case SYS_KBD_INJECT: {
-            // arg1 = user buf, arg2 = len — push bytes into the keyboard ring
-            // exactly as if typed; the kernel key router applies ownership,
-            // echo and ISIG handling. Test/automation hook, harmless otherwise.
-            char ib[64];
-            uint32_t total = 0;
-            while (total < arg2) {
-                uint32_t chunk = arg2 - total;
-                if (chunk > sizeof(ib)) chunk = sizeof(ib);
-                if (!copy_from_user(ib, (const void*)(arg1 + total), chunk)) break;
-                extern void kbd_push_char(char ch);
-                for (uint32_t k = 0; k < chunk; k++) kbd_push_char(ib[k]);
-                total += chunk;
-            }
-            ret = (int32_t)total;
+        case SYS_KBD_INJECT:
+            // User programs cannot synthesize global keyboard input.
+            ret = (uint32_t)-1;
             break;
-        }
         case SYS_PAUSE: {
             process_t* p = process_get_current();
             uint32_t del = p ? (p->sig_pending & ~p->sig_mask) |

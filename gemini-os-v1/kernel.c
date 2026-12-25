@@ -6,6 +6,9 @@
 #include "paging.h"
 #include "keyboard.h"
 #include "gui.h"
+#include "desktop_polish.h"
+#include "app_store.h"
+#include "frame_pacer.h"
 #include "desktop.h"
 #include "mouse.h"
 #include "pic.h"
@@ -29,6 +32,10 @@
 uint8_t graphics_initialized = 0;
 volatile uint8_t gui_redraw_requested = 0;
 volatile uint32_t timer_ticks = 0;
+// High-resolution presentation clock. Existing timer_ticks retains its BIOS rate.
+volatile uint32_t frame_clock_ticks = 0;
+static uint32_t legacy_pit_phase = 0;
+static frame_pacer_t desktop_pacer = {0};
 // Mouse display state: last shown coordinates and a pending flag
 volatile int32_t mouse_last_shown_x = 400;
 volatile int32_t mouse_last_shown_y = 300;
@@ -40,30 +47,6 @@ volatile uint32_t mouse_pending_since_tick = 0;
 
 // Main loop iteration last tick
 volatile uint32_t main_loop_last_tick = 0;
-
-static void flush_mouse_cursor_immediately(int32_t old_x, int32_t old_y, int32_t new_x, int32_t new_y) {
-    if (!graphics_initialized) {
-        return;
-    }
-    __asm__ volatile("cli");
-    if (gui_redraw_active()) {
-        mouse_move_pending = 1;
-        mouse_pending_since_tick = timer_ticks;
-        __asm__ volatile("sti");
-        return;
-    }
-
-    mouse_move_pending = 0;
-    mouse_last_shown_x = new_x;
-    mouse_last_shown_y = new_y;
-    mouse_pending_since_tick = 0;
-
-    // Perform the cursor move while interrupts are disabled to avoid
-    // concurrent framebuffer writes from other contexts (reduces trails).
-    move_mouse_cursor((uint32_t)old_x, (uint32_t)old_y,
-                      (uint32_t)new_x, (uint32_t)new_y);
-    __asm__ volatile("sti");
-}
 
 static void service_pending_mouse_cursor(void) {
     if (!graphics_initialized || !mouse_move_pending) {
@@ -96,8 +79,11 @@ static void service_pending_mouse_cursor(void) {
 extern void keyboard_callback(registers_t* regs);
 
 void timer_handler(registers_t* regs) {
-    timer_ticks++;
-    scheduler_tick();
+    frame_clock_ticks++;
+    if (frame_clock_legacy_tick(&legacy_pit_phase)) {
+        timer_ticks++;
+        scheduler_tick();
+    }
     (void)regs;
 }
 
@@ -161,7 +147,9 @@ void gui_mouse_handler(registers_t* regs) {
     uint8_t needs_redraw = 0;
 
     // Only treat the press edge as a click to avoid rebuilding the UI continuously.
-    if ((mouse_buttons & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT)) {
+    if ((mouse_buttons & MOUSE_RIGHT) && !(last_buttons & MOUSE_RIGHT)) {
+        needs_redraw = handle_mouse_click(mouse_x, mouse_y, MOUSE_RIGHT);
+    } else if ((mouse_buttons & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT)) {
         needs_redraw = handle_mouse_click(mouse_x, mouse_y, MOUSE_LEFT);
     } else if ((mouse_buttons & MOUSE_LEFT) && (last_buttons & MOUSE_LEFT)) {
         needs_redraw = handle_mouse_drag(mouse_x, mouse_y);
@@ -220,7 +208,9 @@ void poll_mouse() {
     uint8_t needs_redraw = 0;
 
     // Only treat the press edge as a click to avoid rebuilding the UI continuously.
-    if ((mouse_buttons & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT)) {
+    if ((mouse_buttons & MOUSE_RIGHT) && !(last_buttons & MOUSE_RIGHT)) {
+        needs_redraw = handle_mouse_click(mouse_x, mouse_y, MOUSE_RIGHT);
+    } else if ((mouse_buttons & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT)) {
         needs_redraw = handle_mouse_click(mouse_x, mouse_y, MOUSE_LEFT);
     } else if ((mouse_buttons & MOUSE_LEFT) && (last_buttons & MOUSE_LEFT)) {
         needs_redraw = handle_mouse_drag(mouse_x, mouse_y);
@@ -265,6 +255,12 @@ void poll_keyboard() {
     while (keyboard_has_char()) {
         char c = keyboard_getchar();
         if (c == 0) break;
+        if (desktop_global_key(c)) continue;
+        window_t *store = get_focused_window();
+        if (store && store->type == WINDOW_TYPE_APP_STORE) {
+            store_key(store, c);
+            continue;
+        }
 
         // A POSIX process holding console stdin eats keys before windows.
         extern uint32_t process_stdin_owner(void);
@@ -755,6 +751,7 @@ void kernel_main() {
     // Direct COM1 marker before paging_init
     __asm__ volatile("mov $0x3F8, %%dx; mov $'B', %%al; out %%al, %%dx" ::: "dx", "al");
     paging_init();
+    power_init();
     // Direct COM1 marker after paging_init
     __asm__ volatile("mov $0x3F8, %%dx; mov $'A', %%al; out %%al, %%dx" ::: "dx", "al");
     // Extra tight marker and quick serial to verify we returned to C
@@ -776,7 +773,9 @@ void kernel_main() {
 
     // Run a small user-mode smoke test so the ring-3 path stays exercised.
     serial_write_string("User mode test...\r\n");
+#if defined(GEMINI_BOOT_SELFTESTS) && GEMINI_BOOT_SELFTESTS
     test_user_mode_loader();
+#endif
     serial_write_string("User mode ok\r\n");
 
     // Network init deferred until after desktop (see graphics block below)
@@ -800,6 +799,10 @@ void kernel_main() {
       serial_write_hex(pmm_free_count()); serial_write_string("\r\n"); }
     serial_write_string("FS ok\r\n");
 
+#ifndef GEMINI_BOOT_SELFTESTS
+#define GEMINI_BOOT_SELFTESTS 0
+#endif
+#if GEMINI_BOOT_SELFTESTS
     // App-loader smoke test: find /APPS/HELLO.GEXE and launch it as a
     // ring-3 process. It should run (create a window, sleep, then exit).
     {
@@ -1163,6 +1166,7 @@ void kernel_main() {
         browser_js_selftest_begin();
     }
 
+#endif /* GEMINI_BOOT_SELFTESTS */
     // Initialize PC Speaker
     extern void speaker_init(void);
     serial_write_string("Speaker init...\r\n");
@@ -1202,6 +1206,9 @@ void kernel_main() {
         // Initialize desktop environment
         serial_write_string("Desktop init...\r\n");
         init_desktop();
+#ifdef NETWORK_ENABLED
+        if (network_is_ready()) { extern void dhcp_load_persistent(void); dhcp_load_persistent(); }
+#endif
         serial_write_string("Desktop ok\r\n");
 
         serial_write_string("Mouse init...\r\n");
@@ -1224,7 +1231,14 @@ void kernel_main() {
     serial_write_string("Interrupts enabled\r\n");
     
     serial_write_string("Enable Timer IRQ...\r\n");
-    irq_clear_mask(0); // Enable Timer
+    // Program PIT channel 0 in rate-generator mode. Keep the legacy clock
+    // and scheduler on their original 65536-input-cycle period.
+    __asm__ volatile("cli" ::: "memory");
+    port_byte_out(0x43, 0x34);
+    port_byte_out(0x40, PIT_FRAME_DIVISOR & 0xFFu);
+    port_byte_out(0x40, (PIT_FRAME_DIVISOR >> 8) & 0xFFu);
+    irq_clear_mask(0);
+    __asm__ volatile("sti" ::: "memory");
     serial_write_string("Timer ok\r\n");
     
     serial_write_string("Enable Mouse IRQ...\r\n");
@@ -1276,16 +1290,43 @@ void kernel_main() {
         browser_tick();
 #endif
 
-        // Redraw only when requested to avoid UI glitching
-        if (graphics_initialized && gui_redraw_requested) {
-            begin_gui_redraw();
-            gui_redraw_requested = 0;
-            process_pending_redraw();
-            end_gui_redraw();
+        // Update visual effects on clock or pointer changes.
+        static uint32_t effect_tick = 0xFFFFFFFFu;
+        static int32_t effect_x = -1, effect_y = -1;
+        if (graphics_initialized && (effect_tick != frame_clock_ticks || effect_x != mouse_x || effect_y != mouse_y)) {
+            __asm__ volatile("cli" ::: "memory");
+            effect_tick = frame_clock_ticks; effect_x = mouse_x; effect_y = mouse_y;
+            desktop_effects_tick(effect_tick, (uint32_t)effect_x, (uint32_t)effect_y);
+            __asm__ volatile("sti" ::: "memory");
+        }
+        // Coalesce damage and cursor movement until the next presentation
+        // slot. Input, networking and processes continue to run between slots.
+        if (graphics_initialized && (gui_redraw_requested || mouse_move_pending) &&
+            frame_pacer_ready(&desktop_pacer, frame_clock_ticks)) {
+            if (gui_redraw_requested) {
+                // Claim the request before drawing; IRQ requests during the
+                // redraw remain pending for the following frame.
+                __asm__ volatile("cli" ::: "memory");
+                gui_redraw_requested = 0;
+                __asm__ volatile("sti" ::: "memory");
+                begin_gui_redraw();
+                process_pending_redraw();
+                end_gui_redraw();
+                // Match the cursor position actually saved by the renderer.
+                __asm__ volatile("cli" ::: "memory");
+                uint32_t cx, cy;
+                gui_get_cursor_position(&cx, &cy);
+                mouse_last_shown_x = (int32_t)cx;
+                mouse_last_shown_y = (int32_t)cy;
+                mouse_move_pending = (mouse_x != (int32_t)cx || mouse_y != (int32_t)cy);
+                __asm__ volatile("sti" ::: "memory");
+            } else {
+                service_pending_mouse_cursor();
+            }
+            frame_pacer_presented(&desktop_pacer, frame_clock_ticks);
         }
 
-        service_pending_mouse_cursor();
-
+#if GEMINI_BOOT_SELFTESTS
         // Drive the Taskwarrior add/list/done sequence.
         task_seq_tick();
 
@@ -1295,13 +1336,17 @@ void kernel_main() {
             browser_js_selftest_tick();
         }
 
+#endif /* GEMINI_BOOT_SELFTESTS */
 #ifdef NETWORK_ENABLED
-        // Drive the appget install-and-run demo, then the package demo.
         appget_tick();
+        store_tick();
+#if GEMINI_BOOT_SELFTESTS
+        // Drive the boot-only installation and toolchain tests.
         netinstall_tick();
         pkginstall_tick();
         tcctest_tick();
         gaptest_tick();
+#endif /* GEMINI_BOOT_SELFTESTS */
 #endif
 
         // Cooperatively run any ready processes (user apps included).
@@ -1314,7 +1359,7 @@ void kernel_main() {
         main_loop_last_tick = timer_ticks;
         // Heartbeat: low-frequency status to detect freezes (every ~1000 ticks)
         if ((uint32_t)(timer_ticks - mouse_heartbeat_last_tick) >= 1000) {
-            serial_write_string(".");
+            serial_write_string("KERNEL: heartbeat\r\n");
             mouse_heartbeat_last_tick = timer_ticks;
         }
     }

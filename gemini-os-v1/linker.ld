@@ -6,9 +6,10 @@ SECTIONS
     .text : AT(0x200000) {
         *(.text.kernel_main)
         *(.text*)
-        *(.rodata*)
+        /* Large embedded snapshots go last in the loadable section. */
         *(.rdata*)
         *(.data*)
+        *(.rodata*)
     }
 
     .bss : { 

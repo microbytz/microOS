@@ -4,10 +4,9 @@ pushd "%~dp0"
 echo Building Gemini OS...
 echo Build CWD: %CD%
 
-taskkill /IM qemu-system-x86_64.exe /F >nul 2>&1
-
 set PATH=%PATH%;C:\mingw64\bin
 set CFLAGS=-m32 -ffreestanding -mgeneral-regs-only -mno-80387 -DNETWORK_ENABLED
+if "%GEMINI_BOOT_SELFTESTS%"=="1" set CFLAGS=%CFLAGS% -DGEMINI_BOOT_SELFTESTS=1
 
 REM Build POSIX/runtime apps (.ELF) — vendored runtimes (lua/qjs/wasm3/dna/
 REM uJ/sqlite/micropython) plus the posix/*.c apps. Must run before
@@ -151,6 +150,7 @@ gcc %CFLAGS% -c arp.c -o arp.o || goto :compile_error
 gcc %CFLAGS% -c ip.c -o ip.o || goto :compile_error
 gcc %CFLAGS% -c icmp.c -o icmp.o || goto :compile_error
 gcc %CFLAGS% -c udp.c -o udp.o || goto :compile_error
+gcc %CFLAGS% -c dhcp.c -o dhcp.o || goto :compile_error
 gcc %CFLAGS% -c tcp.c -o tcp.o || goto :compile_error
 gcc %CFLAGS% -c dns.c -o dns.o || goto :compile_error
 gcc %CFLAGS% -c http.c -o http.o || goto :compile_error
@@ -184,7 +184,7 @@ if "!BEARSSL_NEEDS_BUILD!"=="1" (
 )
 gcc %CFLAGS% -c gemini_exe.c -o gemini_exe.o || goto :compile_error
 gcc %CFLAGS% -c elf.c -o elf.o || goto :compile_error
-gcc %CFLAGS% -c appget.c -o appget.o || goto :compile_error
+gcc %CFLAGS% -Ivendor\bearssl-0.6\inc -c appget.c -o appget.o || goto :compile_error
 if exist fs_snapshot.c (
     python tools\compile_if_stale.py fs_snapshot.o fs_snapshot.c
 ) else (
@@ -211,7 +211,7 @@ if %errorlevel% neq 0 (
 
 copy /y interrupt.o interrupt_alias.o >nul 2>&1
 
-ld -m i386pe -T linker.ld kernel.o util.o idt.o pmm.o paging.o interrupt.o pic.o isr.o keyboard.o vesa.o gui.o desktop.o mouse.o fs.o ata.o syscall.o process.o tss.o speaker.o user_profile.o network.o pci.o rtl8139.o ethernet.o arp.o ip.o icmp.o udp.o tcp.o dns.o http.o browser.o signal.o linux.o tls.o trust_anchors.generated.o gemini_exe.o elf.o appget.o fs_snapshot.o apps_snapshot.o apps_snapshot_blob.o bearssl_obj\bearssl.lib -o kernel.tmp --image-base=0
+ld -m i386pe -T linker.ld kernel.o util.o idt.o pmm.o paging.o interrupt.o pic.o isr.o keyboard.o vesa.o gui.o desktop.o mouse.o fs.o ata.o syscall.o process.o tss.o speaker.o user_profile.o network.o pci.o rtl8139.o ethernet.o arp.o ip.o icmp.o udp.o dhcp.o tcp.o dns.o http.o browser.o signal.o linux.o tls.o trust_anchors.generated.o gemini_exe.o elf.o appget.o fs_snapshot.o apps_snapshot.o apps_snapshot_blob.o bearssl_obj\bearssl.lib -o kernel.tmp --image-base=0
 if %errorlevel% neq 0 (
     echo Error linking kernel
     exit /b %errorlevel%
@@ -222,6 +222,8 @@ if %errorlevel% neq 0 (
     echo Error creating kernel.bin with objcopy
     exit /b %errorlevel%
 )
+
+python tools\verify_kernel_image.py || exit /b 1
 
 for /f %%S in ('powershell -NoProfile -Command "[int][Math]::Ceiling((Get-Item 'kernel.bin').Length / 512.0)"') do set KERNEL_SECTORS=%%S
 
@@ -269,18 +271,18 @@ if %errorlevel% neq 0 (
 
 if exist padding.bin del /f /q padding.bin >nul 2>&1
 
-powershell -Command "$size = (Get-Item 'os-image.bin').length; $padSize = 50331648 - $size; if ($padSize -lt 0) { Write-Error 'Kernel too large for target image size'; exit 1 }; $zero_array = New-Object byte[] $padSize; [IO.File]::WriteAllBytes('padding.bin', $zero_array); cmd /c 'copy /b os-image.bin+padding.bin os-image.img /y >nul'"
+powershell -Command "$size = (Get-Item 'os-image.bin').length; $padSize = 50331648 - $size; if ($padSize -lt 0) { Write-Error 'Kernel too large for target image size'; exit 1 }; $zero_array = New-Object byte[] $padSize; [IO.File]::WriteAllBytes('padding.bin', $zero_array); cmd /c 'copy /b os-image.bin+padding.bin gemini-os-v8.img /y >nul'"
 if %errorlevel% neq 0 (
-    echo Error creating os-image.img
+    echo Error creating gemini-os-v8.img
     exit /b %errorlevel%
 )
 
 REM The El Torito u16 sector-count field caps boot images at 32MB; the raw
-REM os-image.img is now 48MB, so only emit the ISO while the image fits.
-powershell -Command "if ((Get-Item 'os-image.img').Length -gt 33553920) { exit 1 } else { exit 0 }"
+REM gemini-os-v8.img is now 48MB, so only emit the ISO while the image fits.
+powershell -Command "if ((Get-Item 'gemini-os-v8.img').Length -gt 33553920) { exit 1 } else { exit 0 }"
 if %errorlevel% equ 0 (
     if exist gemini-os.iso del /f /q gemini-os.iso >nul 2>&1
-    node "%~dp0tools\make_iso.mjs" "%~dp0os-image.img" "%~dp0gemini-os.iso"
+    node "%~dp0tools\make_iso.mjs" "%~dp0gemini-os-v8.img" "%~dp0gemini-os.iso"
     if %errorlevel% neq 0 (
         echo Error creating gemini-os.iso
         exit /b %errorlevel%
@@ -292,8 +294,8 @@ if %errorlevel% equ 0 (
 
 echo.
 echo Build successful!
-echo   Raw disk image: os-image.img
-echo   Bootable ISO   : gemini-os.iso
+echo   Raw disk image: gemini-os-v8.img
+if exist gemini-os.iso echo   Bootable ISO   : gemini-os.iso
 echo You can run it by typing '.\run.bat'
 goto :build_done
 
@@ -305,3 +307,4 @@ exit /b 1
 :build_done
 popd
 endlocal
+exit /b 0

@@ -22,7 +22,7 @@ extern "C" int  __cxa_atexit(void*, void*, void*)  { return 0; }
 extern "C" int  __cxa_guard_acquire(void*)          { return 1; }
 extern "C" void __cxa_guard_release(void*)          {}
 extern "C" void __cxa_guard_abort(void*)            {}
-extern "C" void* __dso_handle = 0;
+extern "C" { void* __dso_handle = 0; }
 extern "C" void abort(void);               // provided by libc.c
 extern "C" void __cxa_throw_bad_array_new_length() { abort(); }
 extern "C" int printf(const char*, ...);

@@ -292,6 +292,17 @@ int fs_inject_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32
     return 1;
 }
 
+// Embedded files without a disk allocation are recreated at boot. Edits make
+// them persistent through fs_mark_dirty.
+int fs_inject_embedded_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32_t size) {
+    if (!fs_inject_file(dir,name,data,size)) return 0;
+    fs_node_t* file=fs_find_child(dir,name);
+    if (!file) return 0;
+    file->dirty=0;
+    if (file->lba_start == 0xFFFFFFFFu) file->permissions |= FS_EMBEDDED;
+    return 1;
+}
+
 // Find a child by name
 fs_node_t* fs_find_child(fs_node_t* parent, const char* name) {
     if (!parent || parent->type != FS_DIRECTORY) return 0;
@@ -510,6 +521,7 @@ void fs_init(void) {
     // The app sandbox should always exist — POSIX apps default cwd here.
     fs_get_appdata();
 
+    #if defined(GEMINI_BOOT_SELFTESTS) && GEMINI_BOOT_SELFTESTS
     // Automated test helper: create a small autottest file on first boot and persist it
     fs_node_t* autot = fs_create_file(root, "AUTOTEST.TXT", 64);
     if (autot && autot->data) {
@@ -520,6 +532,7 @@ void fs_init(void) {
         if (fs_sync() == 0) serial_write_string("AUTOTEST_CREATED\r\n");
         else serial_write_string("AUTOTEST_CREATE_FAIL\r\n");
     }
+    #endif
 }
 
 // Export filesystem over serial in a simple line-oriented format.
@@ -850,7 +863,10 @@ int fs_load_from_disk(void) {
 }
 
 void fs_mark_dirty(fs_node_t* file) {
+    extern void gui_wallpaper_file_changed(const void *file);
+    gui_wallpaper_file_changed(file);
     if (!file) return;
+    file->permissions &= ~FS_EMBEDDED;
     file->dirty = 1;
 }
 
@@ -962,6 +978,7 @@ int fs_sync(void) {
     for (int i = 0; i < FS_MAX_NODES; i++) {
         if (!nodes[i].in_use) continue;
         fs_node_t* n = &nodes[i];
+        if (n->permissions & FS_EMBEDDED) continue;
         uint8_t* e = ptr + i * ENTRY_SIZE;
         e[0] = 1; // in_use
         e[1] = n->type;
@@ -1026,13 +1043,15 @@ int fs_sync(void) {
     }
 
     pmm_free_pages(meta, pages);
-    return 0;
+    return ata_flush_drive(0);
 }
 
 // Copy a file or directory
 int fs_copy(fs_node_t* src, fs_node_t* dest_parent, const char* new_name) {
     if (!src || !dest_parent || !new_name) return -1;
     if (dest_parent->type != FS_DIRECTORY) return -1;
+    if (!fs_check_permission(src, FS_PERM_READ) ||
+        !fs_check_permission(dest_parent, FS_PERM_WRITE)) return -1;
     
     // Check if destination already has a file with same name
     if (fs_find_child(dest_parent, new_name)) return -1;
@@ -1064,6 +1083,8 @@ int fs_copy(fs_node_t* src, fs_node_t* dest_parent, const char* new_name) {
         int count = fs_list_dir(src, children, FS_MAX_CHILDREN);
         for (int i = 0; i < count; i++) {
             if (fs_copy(children[i], dest, children[i]->name) != 0) {
+                // Remove the partial copy if a child could not be copied.
+                fs_delete_permanent(dest);
                 return -1;
             }
         }
@@ -1080,7 +1101,12 @@ int fs_move(fs_node_t* src, fs_node_t* dest_parent, const char* new_name) {
     // or one of its own descendants — that creates a parent cycle and makes
     // later recursive walks (copy/delete) loop unboundedly.
     if (src->parent < 0) return -1;
+    fs_node_t* source_parent = fs_get_node(src->parent);
+    if (!source_parent || !fs_check_permission(src, FS_PERM_WRITE) ||
+        !fs_check_permission(source_parent, FS_PERM_WRITE) ||
+        !fs_check_permission(dest_parent, FS_PERM_WRITE)) return -1;
     if (fs_node_under(dest_parent, src)) return -1;
+    if (dest_parent->child_count >= FS_MAX_CHILDREN) return -1;
 
     // Check if destination already has a file with same name
     if (fs_find_child(dest_parent, new_name)) return -1;
@@ -1251,7 +1277,7 @@ uint8_t fs_get_permissions(fs_node_t* node) {
 int fs_check_permission(fs_node_t* node, uint8_t permission) {
     if (!node) return 0;
     // Unset permissions mean full access (legacy nodes created before permission bits).
-    if (node->permissions == 0) return 1;
+    if ((node->permissions & (FS_PERM_READ | FS_PERM_WRITE)) == 0) return 1;
     return (node->permissions & permission) != 0;
 }
 

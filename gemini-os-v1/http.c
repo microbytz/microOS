@@ -4,6 +4,8 @@
 #include "network.h"
 #include "tls.h"
 #include "util.h"
+#include "net_time.h"
+extern volatile uint32_t timer_ticks;
 
 typedef struct {
     http_state_t state;
@@ -19,7 +21,8 @@ typedef struct {
     uint32_t body_len;
     uint32_t status_code;
     char status_msg[64];
-    uint32_t poll_ticks;
+    uint32_t stage_start;
+    uint32_t last_dns_retry;
     int32_t content_length;
     int8_t  chunked;         // -1 = unparsed, 0 = identity, 1 = chunked TE
     uint8_t dns_retries;
@@ -430,6 +433,7 @@ static void http_on_plain_data(const uint8_t* data, uint16_t length) {
     }
     memcpy(http_client.body + http_client.body_len, data, length);
     http_client.body_len += length;
+    if (length) http_client.stage_start = timer_ticks;
     http_try_finish_if_ready();
 }
 
@@ -466,7 +470,7 @@ static int http_send_request(void) {
                                    : tcp_send(http_client.conn_id, (const uint8_t*)request, (uint16_t)pos);
     if (sent < 0) return -1;
     http_client.state = HTTP_RECEIVING;
-    http_client.poll_ticks = 0;
+    http_client.stage_start = timer_ticks;
     http_set_status("Receiving...");
     return 0;
 }
@@ -550,7 +554,7 @@ static void http_start_tcp(uint32_t ip) {
         return;
     }
     http_client.state = HTTP_CONNECTING;
-    http_client.poll_ticks = 0;
+    http_client.stage_start = timer_ticks;
     http_set_status("Connecting...");
 }
 
@@ -588,16 +592,17 @@ int http_fetch(const char* url, http_callback_t callback, void* user_data) {
     }
 
     http_client.state = HTTP_DNS;
-    http_client.poll_ticks = 0;
+    http_client.stage_start = timer_ticks;
     http_client.dns_retries = 0;
+    http_client.last_dns_retry = timer_ticks;
     http_set_status("Resolving DNS...");
     dns_query(http_client.hostname, cfg.dns, http_dns_callback);
     return 0;
 }
 
-#define HTTP_TIMEOUT_TICKS 50000000u
-#define HTTP_DNS_RETRY_TICKS 40000u
-#define HTTP_DNS_MAX_RETRIES 6u
+#define HTTP_TIMEOUT_TICKS (30u * NET_TICKS_PER_SECOND)
+#define HTTP_DNS_RETRY_TICKS (2u * NET_TICKS_PER_SECOND)
+#define HTTP_DNS_MAX_RETRIES 3u
 
 void http_poll(void) {
     if (http_client.state == HTTP_IDLE || http_client.state == HTTP_DONE ||
@@ -605,18 +610,16 @@ void http_poll(void) {
         return;
     }
 
-    http_client.poll_ticks++;
-
     if (http_client.state == HTTP_DNS) {
-        if ((http_client.poll_ticks % HTTP_DNS_RETRY_TICKS) == 0 &&
-            http_client.poll_ticks > 0 &&
+        if (net_elapsed(timer_ticks, http_client.last_dns_retry, HTTP_DNS_RETRY_TICKS) &&
             http_client.dns_retries < HTTP_DNS_MAX_RETRIES) {
             network_config_t cfg;
             network_get_config(&cfg);
             http_client.dns_retries++;
+            http_client.last_dns_retry = timer_ticks;
             dns_query(http_client.hostname, cfg.dns, http_dns_callback);
         } else if (http_client.dns_retries >= HTTP_DNS_MAX_RETRIES &&
-                   http_client.poll_ticks > HTTP_DNS_RETRY_TICKS * HTTP_DNS_MAX_RETRIES) {
+                   net_elapsed(timer_ticks, http_client.last_dns_retry, HTTP_DNS_RETRY_TICKS)) {
             uint32_t fallback = http_known_host_ip(http_client.hostname);
             if (fallback) {
                 http_start_tcp(fallback);
@@ -641,12 +644,8 @@ void http_poll(void) {
         }
     }
 
-    if (http_client.poll_ticks < HTTP_TIMEOUT_TICKS) return;
-
-    if (http_client.state == HTTP_RECEIVING && http_client.body_len > 0) {
-        if (http_finish_response()) return;
-    }
-    http_fail("Timed out");
+    if (net_elapsed(timer_ticks, http_client.stage_start, HTTP_TIMEOUT_TICKS))
+        http_fail("Timed out");
 }
 
 void http_receive_packet(const uint8_t* data, uint16_t length, uint32_t source_ip, uint16_t source_port) {

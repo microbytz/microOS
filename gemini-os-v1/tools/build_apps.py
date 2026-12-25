@@ -127,7 +127,7 @@ def gen_snapshot(gexe_files, subdirs=None):
 {externs_src}
 
 static void inject(fs_node_t* dir, const char* name, const uint8_t* data, uint32_t size) {{
-    fs_inject_file(dir, name, data, size);
+    fs_inject_embedded_file(dir, name, data, size);
 }}
 
 void apps_restore_snapshot(void) {{
@@ -176,7 +176,7 @@ def main():
                path.upper().endswith(('.ELF', '.DLL', '.EXE', '.JS', '.WASM',
                                       '.PAK', '.COM', '.TXT', '.INI', '.VID',
                                       '.HLP', '.DAT', '.GLY', '.Z3', '.Z5',
-                                      '.SH', '.PY', '.BAS', '.LUA', '.TS', '.RB', '.PHP',
+                                      '.SH', '.PY', '.BAS', '.LUA', '.TS', '.RB', '.PS1', '.PHP',
                                       '.H', '.O', '.A')):
                 gexes.append(path)
             elif os.path.isdir(path):
@@ -193,6 +193,13 @@ def main():
     # ceiling and symtabs cost ~8-10% of every ELF payload.
     for path in gexes:
         if path.upper().endswith('.ELF'):
+            # Some prebuilt Linux-personality ELFs have no section table.
+            # They are already stripped and GNU strip rejects them.
+            with open(path, 'rb') as f:
+                header = f.read(52)
+            if (len(header) >= 52 and header[:6] == b'\x7fELF\x01\x01'
+                    and header[32:36] == bytes(4) and header[48:50] == bytes(2)):
+                continue
             r = subprocess.run(['strip', '--strip-all', path],
                                capture_output=True)
             if r.returncode != 0:

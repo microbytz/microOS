@@ -42,4 +42,6 @@ typedef void (*ethernet_protocol_handler)(const uint8_t* data, uint16_t length);
 
 void ethernet_register_handler(uint16_t ethertype, ethernet_protocol_handler handler);
 
+void ethernet_get_counters(uint32_t* rf, uint32_t* tf, uint32_t* rb, uint32_t* tb);
+
 #endif // ETHERNET_H

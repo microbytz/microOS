@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+// Flush the selected drive write cache. Returns 0 on success.
+int ata_flush_drive(uint8_t drive);
+
 // Write a single 512-byte sector (LBA28).
 // Returns 0 on success, -1 on failure.
 int ata_write_sector(uint32_t lba, const void* buf);

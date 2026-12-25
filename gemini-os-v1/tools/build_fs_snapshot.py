@@ -4,22 +4,20 @@ browser-test config into the runtime filesystem at fs_init time.
 
 fs_snapshot.c is gitignored-style generated output (like apps_snapshot.c):
 build.bat calls this before compiling fs_snapshot.o; if the script or
-shot.bmp is missing the build falls back to fs_snapshot_stub.c and the
+wallpaper.png is missing the build falls back to fs_snapshot_stub.c and the
 desktop shows the flat fallback gradient.
 
-Wallpaper source is shot.bmp (1024x768 24bpp, ~2.4MB). It is downscaled to
-256x192 (~147KB) because kernel.bin must stay below FS_META_LBA -- every
-byte of snapshot payload pushes the kernel image toward the on-disk FS
-region. gui.c's blit stretches any BMP size to the screen, so the quarter
-res image still fills the desktop (soft but faithful).
+Wallpaper source is wallpaper.png, a clean desktop background. It is embedded
+at 640x480 24bpp to retain detail while keeping kernel.bin below FS_META_LBA.
+The GUI stretches the bitmap to the display resolution.
 """
 import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, 'shot.bmp')
+SRC = os.path.join(ROOT, 'wallpaper.png')
 OUT = os.path.join(ROOT, 'fs_snapshot.c')
-WALL_W, WALL_H = 256, 192
+WALL_W, WALL_H = 640, 480
 
 
 def c_array(name, data, per_line=16):
@@ -32,7 +30,7 @@ def c_array(name, data, per_line=16):
 
 def main():
     if not os.path.exists(SRC):
-        print('[fs-snap] shot.bmp missing — leaving fs_snapshot.c absent (stub fallback)')
+        print('[fs-snap] wallpaper.png missing — leaving fs_snapshot.c absent (stub fallback)')
         return 0
     try:
         from PIL import Image
@@ -40,7 +38,7 @@ def main():
         print('[fs-snap] PIL not installed — cannot downscale wallpaper')
         return 1
 
-    img = Image.open(SRC).convert('RGB').resize((WALL_W, WALL_H), Image.LANCZOS)
+    img = Image.open(SRC).convert('RGB').resize((WALL_W, WALL_H), Image.Resampling.LANCZOS)
     # Save as uncompressed 24bpp BMP to a bytes buffer.
     import io
     buf = io.BytesIO()
@@ -56,7 +54,7 @@ def main():
 #include "util.h"
 #include <stdint.h>
 
-// Wallpaper: shot.bmp downscaled to {WALL_W}x{WALL_H} 24bpp (~{len(bmp)} bytes).
+// Wallpaper: wallpaper.png downscaled to {WALL_W}x{WALL_H} 24bpp (~{len(bmp)} bytes).
 // gui.c stretches it to the screen; kept small so kernel.bin stays under
 // FS_META_LBA. Regenerate by deleting this file and rebuilding.
 {c_array('wallpaper_bmp', bmp)}
@@ -75,7 +73,7 @@ void fs_restore_snapshot(void) {{
     fs_node_t* pics = fs_find_child(root, "PICTURES");
     if (!pics) pics = fs_create_dir(root, "PICTURES");
     if (!pics) return;
-    fs_inject_file(pics, "WALLPAPER.BMP", wallpaper_bmp, sizeof(wallpaper_bmp));
+    fs_inject_embedded_file(pics, "WALLPAPER.BMP", wallpaper_bmp, sizeof(wallpaper_bmp));
     serial_write_string("FS: wallpaper injected\\r\\n");
     fs_node_t* ad = fs_find_child(root, "APPDATA");
     if (!ad) ad = fs_create_dir(root, "APPDATA");

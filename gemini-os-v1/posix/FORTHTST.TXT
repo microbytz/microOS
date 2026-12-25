@@ -1,0 +1,16 @@
+\ Gemini Forth smoke test
+." FORTH:hello" CR
+: SQUARE DUP * ;
+." FORTH:square=" 7 SQUARE . CR
+: ABSVAL DUP 0 < IF 0 SWAP - ELSE 0 + THEN ;
+." FORTH:abs=" -12 ABSVAL . CR
+VARIABLE COUNTER
+0 COUNTER !
+: COUNTUP BEGIN COUNTER @ 1 + DUP COUNTER ! 5 = UNTIL ;
+COUNTUP
+." FORTH:counter=" COUNTER @ . CR
+: GFXTEST 200 100 WINDOW DUP IF 0 0 40 40 16711680 RECT ." FORTH:window=ok" ELSE DROP ." FORTH:window=failed" THEN CR ;
+GFXTEST
+440 BEEP
+." FORTH:beep=done" CR
+." FORTH:done" CR

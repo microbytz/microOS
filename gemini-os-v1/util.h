@@ -89,10 +89,12 @@ static inline void sti(void) {
 // Power management functions
 void power_shutdown(void);
 void power_restart(void);
+void power_init(void);
 
 // Validate a user-supplied pointer/length is mapped and user-accessible
 // Returns 1 if valid, 0 otherwise.
 int user_mem_check(const void* ptr, uint32_t len);
+int user_mem_check_write(const void* ptr, uint32_t len);
 // Copy helpers: copy from user-space into kernel buffer.
 // Returns 1 on success, 0 on failure.
 int copy_from_user(void* dst, const void* src, uint32_t len);

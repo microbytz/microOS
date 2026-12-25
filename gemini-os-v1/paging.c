@@ -5,7 +5,7 @@
 uint32_t* page_directory;
 static uint32_t* kernel_page_directory;
 
-static void map_page_in_directory(uint32_t* directory, uint32_t virt, uint32_t phys, uint32_t flags) {
+static int map_page_in_directory(uint32_t* directory, uint32_t virt, uint32_t phys, uint32_t flags) {
     uint32_t pd_index = virt >> 22;
     uint32_t pt_index = (virt >> 12) & 0x03FF;
 
@@ -31,7 +31,7 @@ static void map_page_in_directory(uint32_t* directory, uint32_t virt, uint32_t p
             serial_write_string("paging: OOM free_pages=");
             serial_write_hex(pmm_free_count());
             serial_write_string("\r\n");
-            kernel_panic("paging: out of memory while creating page table");
+            return -1;
         }
         memset(pt, 0, PAGE_SIZE);
         // Propagate PAGE_USER to the PDE so user pages under it are reachable
@@ -42,6 +42,7 @@ static void map_page_in_directory(uint32_t* directory, uint32_t virt, uint32_t p
     }
 
     pt[pt_index] = (phys & 0xFFFFF000) | (flags & 0xFFF) | PAGE_PRESENT;
+    return 0;
 }
 
 void paging_init() {
@@ -93,15 +94,49 @@ void paging_init() {
     serial_write_string("paging: init done\r\n");
 }
 
-void map_page(uint32_t virt, uint32_t phys, uint32_t flags) {
-    map_page_in_directory(page_directory, virt, phys, flags);
+int map_page(uint32_t virt, uint32_t phys, uint32_t flags) {
+    return map_page_in_directory(page_directory, virt, phys, flags);
 }
 
-void map_page_for_directory(uint32_t* directory, uint32_t virt, uint32_t phys, uint32_t flags) {
+int map_page_for_directory(uint32_t* directory, uint32_t virt, uint32_t phys, uint32_t flags) {
     if (!directory) {
         kernel_panic("paging: map_page_for_directory called with NULL directory");
     }
-    map_page_in_directory(directory, virt, phys, flags);
+    return map_page_in_directory(directory, virt, phys, flags);
+}
+
+void paging_unmap_user_range(uint32_t* directory, uint32_t start, uint32_t end) {
+    if (!directory || directory == kernel_page_directory || start >= end ||
+        ((start | end) & (PAGE_SIZE - 1))) return;
+    for (uint32_t va = start; va < end; va += PAGE_SIZE) {
+        uint32_t di = va >> 22;
+        uint32_t pde = directory[di];
+        if (!(pde & PAGE_PRESENT) ||
+            (pde & 0xFFFFF000u) == (kernel_page_directory[di] & 0xFFFFF000u))
+            continue;
+        uint32_t* pt = (uint32_t*)(pde & 0xFFFFF000u);
+        uint32_t ti = (va >> 12) & 0x3FF;
+        uint32_t pte = pt[ti];
+        if ((pte & (PAGE_PRESENT | PAGE_USER)) != (PAGE_PRESENT | PAGE_USER)) continue;
+        pt[ti] = 0;
+        if (directory == page_directory)
+            __asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
+        pmm_free_page((void*)(pte & 0xFFFFF000u));
+    }
+    // Reclaim private empty tables. Low tables are cloned identity maps.
+    for (uint32_t di = (start >> 22); di <= ((end - 1) >> 22); di++) {
+        uint32_t pde = directory[di];
+        if (di < 4 || !(pde & PAGE_PRESENT) ||
+            (pde & 0xFFFFF000u) == (kernel_page_directory[di] & 0xFFFFF000u))
+            continue;
+        uint32_t* pt = (uint32_t*)(pde & 0xFFFFF000u);
+        uint32_t i = 0;
+        while (i < 1024 && !(pt[i] & PAGE_PRESENT)) i++;
+        if (i != 1024) continue;
+        directory[di] = 0;
+        if (directory == page_directory) paging_load_directory(directory);
+        pmm_free_page(pt);
+    }
 }
 
 uint32_t* paging_get_kernel_directory(void) {

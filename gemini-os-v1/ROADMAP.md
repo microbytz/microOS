@@ -1,5 +1,23 @@
 # Gemini OS Roadmap
 
+## Agreed development order
+
+1. System stability. Verify process isolation, enforce ELF segment write permissions, test syscall pointer validation, and exercise crash recovery.
+2. Gemini SDK. Define stable APIs for graphics, files, sound, and networking, then provide language bindings and examples.
+3. Networking. Enable and test the NIC, IP configuration, DNS, and an end-to-end network application.
+4. Desktop polish. Improve window handling, keyboard navigation, and file workflows using existing desktop features.
+5. App store. Establish package manifests, installation and removal, and app discovery.
+6. Developer tools. Build Gemini Studio around the SDK, with editing, building, running, and debugging workflows.
+
+## SDK progress
+
+The C and C++ SDK lives in `sdk/include/gemini/` and exposes graphics, input,
+sound, timing, files and IPv4 client sockets. `SDKDEMO.ELF` exercises the
+interfaces in QEMU. See `sdk/README.md` for usage and limitations. C++ and Rust wrappers are available. The C SDK also exposes server,
+datagram and TLS calls. See [PLATFORM_GUIDE.md](PLATFORM_GUIDE.md) for limits.
+
+The process model includes separate page tables, user-mode fault handling and ELF segment write permissions. See the status section for completed work and remaining gaps.
+
 This roadmap focuses on the changes that will make Gemini OS feel closer to a real, usable operating system instead of a demo desktop.
 
 ## Current strengths
@@ -8,7 +26,7 @@ This roadmap focuses on the changes that will make Gemini OS feel closer to a re
 - GUI desktop with windows, taskbar, start menu, and app launchers.
 - Filesystem layer with persistence hooks.
 - Process and syscall infrastructure.
-- Early networking stack in the repository, even if currently disabled in the build path.
+- Active RTL8139 networking with DNS, HTTP, TLS and optional DHCP.
 
 ## P0: Usability foundation
 
@@ -196,35 +214,47 @@ Gemini OS is approaching real usability when all of these are true:
 
 ## Status
 
-### Completed
+### Implemented
 
-- P0 process and syscall scaffolding: user-mode process creation exists, syscall pointer checks are in place, and the ring-3 smoke test is enabled.
-- P0 persistence: settings save/load, user profile storage, and editor/notepad autosave are implemented.
-- P0 shell: history, tab completion, file navigation, app launching, and batch execution are implemented.
-- P0 crash visibility and recovery: panic handling, log viewing, task manager, terminate, and restart paths are present.
-- P1 settings center: mouse, sound, display, timezone, startup app, and volume controls are implemented.
-- P1 file workflow: explorer details view, file dialogs, file type associations, copy/move/delete, recycle-bin behavior, and explorer-to-explorer drag-and-drop are implemented.
-- P1 editor and notepad: undo/redo, search, save prompts, autosave, and clipboard shortcuts are implemented.
-- P1 clipboard and terminal: global clipboard support, terminal copy/paste shortcuts, file-dialog clipboard shortcuts, and calculator clipboard shortcuts are implemented.
-- P1 task manager: selected-window terminate and restart actions are implemented.
-- P1 calculator: mouse button input and a visible history list are implemented.
+- Process isolation, ELF write permissions, syscall validation and crash recovery.
+- Persistent settings, user profiles, autosave and shell history, completion and scripts.
+- Desktop settings, file dialogs, associations, clipboard, editor, calculator and task manager.
+- Window snapping, resizing, keyboard navigation and desktop preferences.
+- RTL8139 and Intel E1000 networking, IPv4, TCP, UDP, DNS, HTTP, TLS and diagnostics.
+- Optional DHCP leases with renewal, static fallback and a persistent boot policy.
+- App Store catalog, signed GPK install, removal and versioned updates.
+- SDK 1.2 C and C++ interfaces, plus existing Rust wrappers.
+- Network consent and kernel enforcement of network and process-control permissions.
+- Per-executable private storage with kernel access checks. Shared APPDATA remains writable for compatibility.
+- Overwrite confirmation, per-dialog deletion confirmation and protected file moves.
+- Gemini Studio editing, TCC builds, execution, output and cooperative debugging.
+- ATA PIO, AHCI and NVMe polling storage, bounded waits and cache flushing.
+- ACPI discovery for S5 shutdown and I/O reset, with legacy fallbacks.
 
-### Still Left
+### Remaining and limitations
 
-- Full hard process isolation and a complete CPL=3 app model.
-- Additional overwrite and destructive-operation confirmations beyond the existing delete flow.
-- Window snapping and resizing polish.
-- Minor UI cleanup and other future quality-of-life tweaks.
+- Fine-grained file permissions and per-file permission prompts remain open. Private
+  directories are keyed by executable content, so rebuilding an app changes its directory.
+- Studio supports explicit source checkpoints, stepping to the next checkpoint and
+  displaying a supplied integer value. Arbitrary breakpoints, instruction stepping
+  and automatic variable inspection remain open.
+- Storage and NIC drivers have QEMU coverage. Physical hardware testing, broader
+  device support and explicit selection on multi-controller systems remain open.
+- ACPI support covers a limited S5 AML pattern and I/O reset registers. General AML,
+  MMIO reset and broader firmware compatibility remain open.
+- Store updates stage and back up files. Power-loss recovery during an update remains
+  an area for further work.
+- Broader interactive regression testing of permission dialogs, Studio and package
+  installation remains useful.
 
-### How To Test
+See [PLATFORM_GUIDE.md](PLATFORM_GUIDE.md) for usage, limitations and tests.
 
-- Run `.\build.bat` and confirm it finishes successfully.
-- Run `.\run.bat` and confirm the OS boots to the desktop without panicking.
-- Open the terminal and test command history, tab completion, `run <file>`, and clipboard shortcuts.
-- Open Settings and change mouse speed, volume, timezone, startup app, and display resolution, then reboot and confirm the values persist.
-- Open Explorer, double-click text and BMP files, and confirm they open in the correct app.
-- Open two Explorer windows and drag a file from one window into the other, then confirm the file moves.
-- Open the file dialog from the Start menu, test navigation, open, save, filename typing, and clipboard paste.
-- Open Calculator, click the buttons with the mouse, and confirm the history list updates after calculations.
-- Open Notepad and Editor, test autosave, undo/redo, and clipboard copy/paste.
-- Open Task Manager, terminate a window, then restart a selected window.
+### How to test
+
+- Run `.\build.bat` and boot with `.\run.bat`.
+- Run `python tools/test_dhcp.py` for DHCP and process permission checks.
+- Run `python tools/test_package_sign.py` for signature acceptance and tamper rejection.
+- Run `python tools/test_elf_permissions.py --validation --crash` after building.
+- Run `python tools/test_dhcp.py --private`, `--update`, `--studio-debug`,
+  `--ahci`, `--nvme`, `--e1000`, `--ctor` and `--debug` individually.
+- Test desktop overwrite and delete confirmations and external-app network consent.

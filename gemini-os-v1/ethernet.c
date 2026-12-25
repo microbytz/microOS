@@ -1,5 +1,5 @@
 #include "ethernet.h"
-#include "rtl8139.h"
+#include "network.h"
 #include "util.h"
 
 #define ETH_MAX_HANDLERS 8
@@ -12,15 +12,20 @@ typedef struct {
 static mac_addr_t our_mac;
 static eth_handler_entry_t handlers[ETH_MAX_HANDLERS];
 static int handler_count;
+static uint32_t rx_frames, tx_frames, rx_bytes, tx_bytes;
+void ethernet_get_counters(uint32_t* rf, uint32_t* tf, uint32_t* rb, uint32_t* tb) {
+    *rf = rx_frames; *tf = tx_frames; *rb = rx_bytes; *tb = tx_bytes;
+}
 
 void ethernet_init(void) {
     handler_count = 0;
+    rx_frames = tx_frames = rx_bytes = tx_bytes = 0;
     for (int i = 0; i < ETH_MAX_HANDLERS; i++) {
         handlers[i].ethertype = 0;
         handlers[i].handler = NULL;
     }
 
-    uint8_t* rtl_mac = rtl8139_get_mac_address();
+    uint8_t* rtl_mac = network_nic_mac();
     if (rtl_mac) {
         for (int i = 0; i < 6; i++) {
             our_mac.bytes[i] = rtl_mac[i];
@@ -114,7 +119,9 @@ int ethernet_send_frame(const mac_addr_t* dst, uint16_t ethertype, const uint8_t
         total_length = 60;
     }
 
-    rtl8139_send_packet(frame, total_length);
+    network_nic_send(frame, total_length);
+    tx_frames++;
+    tx_bytes += total_length;
     return total_length;
 }
 
@@ -128,6 +135,8 @@ void ethernet_receive_frame(const uint8_t* frame, uint16_t length) {
         return;
     }
 
+    rx_frames++;
+    rx_bytes += length;
     uint16_t ethertype = util_ntohs(header->ethertype);
     ethernet_protocol_handler handler = ethernet_find_handler(ethertype);
     if (handler) {

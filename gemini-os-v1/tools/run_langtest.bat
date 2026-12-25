@@ -5,7 +5,7 @@ REM expect exactly these).
 setlocal
 set "QEMU_EXE=C:\Program Files\qemu\qemu-system-x86_64.exe"
 set "BASEDIR=%~dp0.."
-set "IMAGE=%BASEDIR%\os-image.img"
+set "IMAGE=%BASEDIR%\gemini-os-v8.img"
 set "SERIAL_LOG=%BASEDIR%\serial_drive.log"
 
 if exist "%SERIAL_LOG%" del /f /q "%SERIAL_LOG%"

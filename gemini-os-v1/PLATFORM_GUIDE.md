@@ -1,0 +1,122 @@
+# Platform development
+
+## Network configuration
+
+Static configuration remains the default. In the terminal run
+`NETDIAG dhcp start` to request a lease. Use `NETDIAG dhcp status` to inspect
+the state and `NETDIAG status` to see the address. `NETDIAG dhcp stop`
+restores the previous configuration. Leases are renewed by rediscovery at
+half their lifetime. An expired lease falls back to the previous configuration.
+Use `NETDIAG dhcp on` or `NETDIAG dhcp off` to save the boot policy.
+`NETDIAG dhcp policy` shows the saved selection. Start and stop remain temporary.
+
+## Application permissions
+
+Desktop launches of external native executables ask for network access.
+Choosing Yes grants network access for that process. Choosing No cancels
+the launch. Bundled applications receive network access automatically.
+Programs launched from the shell or built by Studio start without network
+access unless they are bundled and their parent has network access.
+Forked threads and processes inherit their parent's permissions. Executing a
+new image clears network access. External scripts run with network access disabled.
+
+The shared `/APPDATA` directory remains writable for compatibility. Use
+`gk_private_dir` to obtain an app's private directory under `/APPPRIVATE`.
+The kernel checks access using the executable's content hash, including for
+inherited file descriptors. Rebuilding or updating the executable changes its
+private directory. Identical executables share an identity. Fine-grained file
+permission prompts remain future work.
+
+## Signed packages
+
+The package signing tool requires Python's `cryptography` package. Keep private
+keys outside the repository. Provision one or more RSA public keys before
+building the OS:
+
+```bat
+python tools/package_sign.py trust --public-key publisher-public.pem --output package_keys.h
+python tools/package_sign.py pack --key publisher-private.pem --name HELLO --version 1.0 --output HELLO.GPK HELLO.ELF
+```
+
+The default trust file contains no publishers. Signed GPK packages use
+RSA PKCS#1 v1.5 with SHA-256. Add `--requires OTHER.ELF` to declare an
+existing dependency in `/APPS`. The manifest records the name, version and
+dependencies. The installer rejects unsigned archives, invalid signatures,
+missing dependencies and existing destination names.
+
+The App Store accepts signed GPK files containing one executable. Name the
+package after the executable stem, for example HELLO.GPK containing HELLO.ELF.
+Use Update in Browse or Ctrl+U to install a newer version. Versions contain
+one to four numeric components. Updates stage the new executable and keep a
+backup while replacing it. Downgrades are rejected. A sudden power loss may
+leave a backup requiring recovery.
+
+The local test server reads hello.gpk, keys.gpk and notes.gpk from
+`store_packages` or the directory supplied with `--directory`. Provision the
+publisher key in the OS build before installing. Set `GEMINI_STORE_PACKAGES`
+to that directory for the Store regression test.
+
+Direct executable downloads through APPGET retain the existing transport
+policy and do not receive package signature verification.
+
+## Gemini Studio
+
+Build the OS and run `STUDIO.ELF` from the terminal. Studio edits
+`/APPDATA/STUDIO.C` and builds it with `/APPS/TCC.ELF` into
+`/APPDATA/STUDIO.ELF`. It saves build and run output in `STBUILD.TXT` and
+`STRUN.TXT` under `/APPDATA`.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+S / Ctrl+O | Save / reload |
+| Ctrl+G / Ctrl+R | Build / run the last successful build |
+| Ctrl+D | Toggle source and output |
+| Ctrl+T | Start a debug run |
+| Ctrl+L | Step to the next checkpoint while paused |
+| Ctrl+X / Ctrl+Q | Resume or pause / stop the child |
+| Ctrl+A / Ctrl+E | Start / end of line |
+| Ctrl+B / Ctrl+F | Move backward / forward |
+| Ctrl+P / Ctrl+N | Previous / next line |
+
+Add `#include <gdebug.h>` and call `DEBUG_BREAK("value", value)` to stop at a
+source checkpoint and display an integer. Use `DEBUG_POINT` to mark a checkpoint
+that stops when stepping. SDK programs can use `gemini/debug.h` and
+`GK_BREAK` / `GK_DEBUG_POINT`. Debugging requires explicit checkpoints and
+values. Arbitrary breakpoints and automatic variable inspection are unavailable.
+
+## SDK and hardware
+
+SDK 1.2 includes debug and private-directory calls alongside TCP listener, UDP,
+socket selection and TLS wrappers in `gemini/sockets.h`. Calls use negative
+errno values and nonblocking retries. UDP must be bound to a nonzero port.
+TLS uses one shared kernel session and requires RDRAND and a valid RTC date.
+
+ATA PIO, AHCI and NVMe support 512-byte sector I/O. AHCI selects the first
+usable SATA port; NVMe uses namespace 1. The polling drivers have been tested
+in QEMU. Physical hardware and multi-controller selection remain unverified.
+RTL8139 and Intel E1000 are supported. ACPI discovers a limited S5 shutdown
+pattern and I/O reset register, with legacy fallbacks. General AML and MMIO
+reset are unsupported.
+
+## Tests
+
+```bat
+python tools/test_dhcp.py
+python tools/test_dhcp.py --studio
+python tools/test_dhcp.py --policy
+python tools/test_dhcp.py --store
+python tools/test_dhcp.py --private
+python tools/test_dhcp.py --update
+python tools/test_dhcp.py --studio-debug
+python tools/test_dhcp.py --ahci
+python tools/test_dhcp.py --nvme
+python tools/test_dhcp.py --e1000
+python tools/test_dhcp.py --ctor
+python tools/test_dhcp.py --debug
+python tools/test_package_sign.py
+```
+
+The QEMU tests build disposable images using the normal kernel objects. Set
+`QEMU` if the executable is installed elsewhere. The signing test uses
+temporary keys and compiles the BearSSL verifier with the host GCC. Store
+tests provision a temporary publisher in a disposable kernel.

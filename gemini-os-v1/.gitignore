@@ -22,6 +22,7 @@
 /tcout.bin
 /*.log
 /*.png
+!/wallpaper.png
 /*.ppm
 
 # ---- misc temp
@@ -36,3 +37,17 @@ serial.log
 /python_build/
 /php_build/
 /fs_snapshot.c
+
+/gemini-os-v2.img
+
+/gemini-os.img
+
+/gemini-os-v3.img
+
+/gemini-os-v4.img
+
+/gemini-os-v6.img
+
+/gemini-os-v7.img
+
+/gemini-os-v8.img

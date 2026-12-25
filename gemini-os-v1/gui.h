@@ -139,6 +139,7 @@ typedef struct log_viewer_state {
 typedef struct file_dialog_state {
     int mode; // 0=open, 1=save
     int selected_index;
+    uint32_t overwrite_handle; // zero until the user confirms an existing file
     char filename[32];
     char current_path[128];
     fs_node_t* current_dir;
@@ -147,6 +148,8 @@ typedef struct file_dialog_state {
 typedef struct confirm_dialog_state {
     char message[128];
     int result; // 0=pending, 1=yes, 2=no
+    uint32_t launch_handle; // nonzero for a network permission prompt
+    uint32_t delete_handle;
 } confirm_dialog_state_t;
 
 typedef struct properties_dialog_state {
@@ -195,8 +198,17 @@ void draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
 void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
 void draw_char(uint32_t x, uint32_t y, char c, uint32_t color);
 void draw_string(uint32_t x, uint32_t y, const char* str, uint32_t color);
+// Desktop chrome text uses an 8-pixel advance and 12-pixel height.
+void draw_ui_string(uint32_t x, uint32_t y, const char* str, uint32_t color, uint32_t max_width);
+void gui_prepare_window(window_t* win);
 void set_clip_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 void clear_clip_rect();
+// Screen-space clipping and buffered presentation for the desktop compositor.
+int gui_clip_bounds(uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y1);
+int gui_point_visible(uint32_t x, uint32_t y);
+uint8_t* gui_render_buffer(void);
+void gui_present_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+void gui_request_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 
 // Window functions
 window_t* create_window(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const char* title);
@@ -248,6 +260,12 @@ void draw_mouse();
 void move_mouse_cursor(uint32_t old_x, uint32_t old_y, uint32_t new_x, uint32_t new_y);
 void hide_mouse_cursor();
 void refresh_mouse_cursor();
+void gui_blend_black_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t alpha);
+void gui_draw_window_preview(const uint32_t *src, uint32_t sw, uint32_t sh,
+                             const char *title, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+void gui_request_window_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+int desktop_hover_matches(uint32_t x, uint32_t y);
+void gui_get_cursor_position(uint32_t *x, uint32_t *y);
 void begin_gui_redraw();
 void end_gui_redraw();
 uint8_t gui_redraw_active();

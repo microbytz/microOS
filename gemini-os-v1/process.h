@@ -10,6 +10,8 @@ struct fs_node;   // forward decl — process.h keeps fd/cwd pointers only
 #define PROCESS_NAME_LEN 32
 #define KERNEL_STACK_SIZE 16384
 #define PROC_MAX_FDS 16
+#define PROCESS_CAP_NETWORK 1u
+#define PROCESS_CAP_CONTROL 2u
 
 // Per-process open-file entry for the POSIX fd table. fd 0-2 = console.
 typedef struct {
@@ -120,6 +122,13 @@ typedef struct process {
     uint32_t futex_key;
     uint32_t futex_pd;
     uint32_t clear_child_tid;
+    uint32_t capabilities;
+    uint8_t app_id[16];
+    uint8_t app_id_valid;
+    uint32_t debug_owner, debug_line;
+    int32_t debug_value;
+    uint8_t debug_stopped, debug_step;
+    char debug_name[32];
 } process_t;
 
 // tty_lflag bits — mirror termios c_lflag (ISIG/ICANON/ECHO).
@@ -142,6 +151,7 @@ typedef struct {
     const uint8_t* data;        // kernel pointer to filesz bytes
     uint32_t filesz;            // bytes copied from data
     uint32_t memsz;             // total mapped size (BSS = memsz - filesz)
+    uint32_t writable;          // nonzero if the segment permits writes
 } user_seg_t;
 
 // Create a ring-3 process from mapped segments (ELF path). Builds a POSIX

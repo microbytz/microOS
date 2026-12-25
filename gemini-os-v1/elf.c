@@ -6,6 +6,7 @@
 #include "elf.h"
 #include "fs.h"
 #include "process.h"
+#include "app_identity.h"
 #include "util.h"
 
 #define ELF_MAGIC      0x464C457F   // 0x7F 'E' 'L' 'F'
@@ -91,6 +92,7 @@ static uint32_t elf_parse(fs_node_t* file, user_seg_t* segs, uint32_t* nsegs_out
         segs[nsegs].data   = base + ph->offset;
         segs[nsegs].filesz = ph->filesz;
         segs[nsegs].memsz  = ph->memsz;
+        segs[nsegs].writable = (ph->flags & 2u) != 0; // ELF PF_W
         nsegs++;
     }
     if (nsegs == 0) return 0;
@@ -166,6 +168,7 @@ int elf_load_args(fs_node_t* file, const char* argline) {
     // matches TERM so vendor termcap.c uses it without any /etc/termcap file.
     static const char* envp[] = {
         "HOME=/APPDATA", "PATH=/APPS", "TERM=gemini",
+        "PS1=gemini-os# ",
         "TERMCAP=gemini|gemini console:am:co#80:li#24:"
         "cr=^M:le=^H:nd=\E[C:up=\E[A:do=\E[B:"
         "ce=\E[K:cl=\E[H\E[2J:ho=\E[H:cm=\E[%i%d;%dH:",
@@ -180,6 +183,7 @@ int elf_load_args(fs_node_t* file, const char* argline) {
                                                    stack_pages, 1, argv_v, envp,
                                                    is_linux ? &aux : NULL);
     if (!pid) return -1;
+    app_identity_set(process_find_by_pid(pid), file);
 
     serial_write_string("ELF: launched ");
     serial_write_string(file->name);
@@ -212,11 +216,13 @@ int elf_execve(process_t* cur, fs_node_t* file, const char* const* argv_v,
     if (needs_interp) return -8;                          // ENOEXEC
     static const char* envp[] = {
         "HOME=/APPDATA", "PATH=/APPS", "TERM=gemini",
+        "PS1=gemini-os# ",
         "TERMCAP=gemini|gemini console:am:co#80:li#24:"
         "cr=^M:le=^H:nd=\E[C:up=\E[A:do=\E[B:"
         "ce=\E[K:cl=\E[H\E[2J:ho=\E[H:cm=\E[%i%d;%dH:",
         0
     };
+    cur->capabilities = 0;
     uint32_t sp = process_exec_replace(cur, segs, nsegs, entry,
                                        ELF_STACK_PAGES, argv_v, envp,
                                        is_linux ? &aux : NULL, file->name);
@@ -226,6 +232,7 @@ int elf_execve(process_t* cur, fs_node_t* file, const char* const* argv_v,
         return 0;
     }
     cur->is_linux = is_linux;
+    app_identity_set(cur, file);
     // Repoint the saved frame at the fresh image: iret lands at entry with
     // the new stack. EFLAGS keeps IF; segment selectors are unchanged.
     regs->eip = entry;

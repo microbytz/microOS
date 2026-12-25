@@ -14,7 +14,7 @@ int  app_install_busy(void);
 void appget_tick(void);   // kernel-loop poll: drives deferred package retries
 
 // Package repo: <repo>/INDEX maps "name file desc" lines to payloads.
-// A payload that is a USTAR archive (.GPK/.TAR) unpacks into /APPS.
+// Signed GPK1 packages contain a USTAR archive and install into /APPS.
 const char* app_get_repo(void);
 int  app_set_repo(const char* url);      // same http/https policy as installs
 int  app_pkg_list(window_t* term);       // fetch INDEX and print catalog

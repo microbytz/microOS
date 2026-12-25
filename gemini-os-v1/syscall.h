@@ -72,6 +72,10 @@ struct process;
 struct fs_node;
 int     fetch_user_path(char* dst, const char* src, uint32_t maxlen);
 struct fs_node* resolve_user_path(struct process* cur, const char* path);
+struct fs_node* user_fs_node_from_handle(uint32_t handle);
+int user_fs_can_write(struct process* cur, struct fs_node* node);
+int user_fs_protected_root(struct fs_node* node);
+int user_fs_access(struct process* cur, struct fs_node* node);
 struct fs_node* resolve_user_parent(struct process* cur, const char* path,
                                     char* leaf_out, int leaf_max);
 int32_t sysimp_read(struct process* cur, uint32_t fd, uint32_t buf, uint32_t len);

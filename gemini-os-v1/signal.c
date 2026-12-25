@@ -145,6 +145,9 @@ uint32_t signal_fault_deliver(registers_t* fr, int sig) {
     process_t* p = process_get_current();
     if (!p || !p->is_user || !fr) return 0;
     if ((fr->cs & 3) != 3) return 0;
+    // A synchronous fault while its signal is blocked cannot be deferred.
+    // Kill the process instead of recursively stacking fault handlers.
+    if (sig <= 0 || sig >= NSIG || (p->sig_mask & SIG_BIT(sig))) return 0;
     uint32_t h = p->sig_handlers[sig];
     if (h == SIG_DFL || h == SIG_IGN) return 0;         // caller defaults (kill)
     if (!sig_build_frame(fr, p, sig, h)) return 0;

@@ -245,6 +245,19 @@ void keyboard_callback(registers_t* regs) {
         return;
     }
 
+    if (shift && code == 0x44) {
+        extern int desktop_explorer_context(void);
+        if (desktop_explorer_context()) return;
+    }
+    if (ctrl && shift && code == 0x31) {
+        extern void desktop_toggle_notifications(void);
+        desktop_toggle_notifications(); return;
+    }
+    if (ctrl && code == 0x01) { extern void desktop_toggle_start(void); desktop_toggle_start(); return; }
+    if (ctrl && alt && (code==0x4B || code==0x4D || code==0x48)) {
+        extern void desktop_snap_focused(int);
+        desktop_snap_focused(code==0x4B ? 1 : code==0x4D ? 2 : 3); return;
+    }
     if (code == 0x2A || code == 0x36) { shift = 1; return; }
     if (code == 0x1D) { ctrl = 1; return; }
     if (code == 0x38) { alt = 1; return; }
@@ -275,6 +288,10 @@ void keyboard_callback(registers_t* regs) {
         return;
     }
 
+    if (code==0x48 || code==0x50) {
+        extern int desktop_start_move(int);
+        if (desktop_start_move(code==0x48 ? -1 : 1)) return;
+    }
     if (code == 0x48) {
         kbd_push_char('\x1B');
         kbd_push_char('[');
@@ -325,6 +342,7 @@ void keyboard_callback(registers_t* regs) {
     if (!out) {
         if (code == 0x1C) out = '\n';
         else if (code == 0x0E) out = '\b';
+        else if (code == 0x0F) out = '\t';
         else if (code == 0x01) out = 0x1B;
     }
 

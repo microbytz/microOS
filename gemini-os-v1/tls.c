@@ -63,35 +63,19 @@ static int tls_rdrand32(uint32_t* value) {
     return 1;
 }
 
-static uint32_t tls_rdtsc(void) {
-    uint32_t lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-    return lo ^ hi;
-}
-
+// TLS requires hardware entropy. Timing jitter alone is insufficient.
 static int tls_seed_rng(void) {
-    extern volatile uint32_t timer_ticks;
-    int have_rdrand = tls_cpu_has_rdrand();
-    for (int i = 0; i < 8; i++) {
+    if (!tls_cpu_has_rdrand()) return 0;
+    for (int i = 0; i < 8; ++i) {
         uint32_t value = 0;
-        if (have_rdrand) {
-            for (int tries = 0; tries < 8 && !tls_rdrand32(&value); tries++) {
-            }
-        }
-        uint32_t acc = tls_rdtsc() ^ timer_ticks;
-        for (int s = 0; s < 16; s++) {
-            volatile uint32_t spin = 1u + (acc & 0x1F);
-            while (spin--) { }
-            acc = (acc << 5) ^ (acc >> 7) ^ tls_rdtsc();
-        }
-        value ^= acc;
+        int ok = 0;
+        for (int tries = 0; tries < 16 && !ok; ++tries)
+            ok = tls_rdrand32(&value);
+        if (!ok) return 0;
         tls_session.seed[i * 4] = (uint8_t)(value >> 24);
         tls_session.seed[i * 4 + 1] = (uint8_t)(value >> 16);
         tls_session.seed[i * 4 + 2] = (uint8_t)(value >> 8);
         tls_session.seed[i * 4 + 3] = (uint8_t)value;
-    }
-    if (!have_rdrand) {
-        serial_write_string("TLS: RDRAND absent, seeding from timing jitter\r\n");
     }
     return 1;
 }
@@ -110,7 +94,7 @@ static uint32_t tls_days_since_epoch(uint32_t year, uint32_t month, uint32_t day
     return days + (day ? day - 1 : 0);
 }
 
-static void tls_set_current_time(void) {
+static int tls_set_current_time(void) {
     uint8_t day = 0, month = 0, year = 0;
     uint8_t hour = 0, minute = 0, second = 0, is_pm = 0;
     for (int tries = 0; tries < 4; tries++) {
@@ -128,12 +112,13 @@ static void tls_set_current_time(void) {
     serial_write_hex(full_year);
     serial_write_string("\r\n");
     if (month < 1 || month > 12 || day < 1 || day > 31 || full_year < 1970) {
-        serial_write_string("TLS: RTC date invalid, cert time check skipped\r\n");
-        return;
+        serial_write_string("TLS: RTC date invalid, refusing connection\r\n");
+        return 0;
     }
     br_x509_minimal_set_time(&tls_session.x509,
         tls_days_since_epoch(full_year, month, day) + 719528u,
         (uint32_t)hour * 3600u + (uint32_t)minute * 60u + second);
+    return 1;
 }
 
 static void tls_notify(int event) {
@@ -264,7 +249,10 @@ int tls_connect(const char* hostname, uint32_t ip, uint16_t port, int tcp_conn_i
     br_ssl_engine_set_versions(&tls_session.client.eng, BR_TLS12, BR_TLS12);
     br_ssl_engine_inject_entropy(&tls_session.client.eng,
                                  tls_session.seed, sizeof(tls_session.seed));
-    tls_set_current_time();
+    if (!tls_set_current_time()) {
+        tls_set_status("TLS requires a valid clock");
+        return -1;
+    }
     br_ssl_engine_set_buffer(&tls_session.client.eng, tls_session.io_buffer,
                              sizeof(tls_session.io_buffer), 1);
     if (!br_ssl_client_reset(&tls_session.client, hostname, 0)) {

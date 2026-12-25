@@ -100,7 +100,8 @@ int vbe_set_mode(uint16_t mode) {
         uint32_t i;
         uint32_t* kdir = paging_get_kernel_directory();
         for (i = 0; i < pages; i++) {
-            map_page_for_directory(kdir, page_start + i * PAGE_SIZE, page_start + i * PAGE_SIZE, PAGE_PRESENT | PAGE_RW);
+            if (map_page_for_directory(kdir, page_start + i * PAGE_SIZE, page_start + i * PAGE_SIZE, PAGE_PRESENT | PAGE_RW) < 0)
+                kernel_panic("gfx: cannot map framebuffer");
         }
     }
     
@@ -135,6 +136,13 @@ int vbe_set_mode(uint16_t mode) {
     outb(0x3D5, 0x20); // Bit 5 = 1 disables cursor
     
     return 0;
+}
+
+int vbe_is_bgr888(void) {
+    return (bpp == 24 || bpp == 32) &&
+        ((red_mask == 8 && green_mask == 8 && blue_mask == 8 &&
+          red_position == 16 && green_position == 8 && blue_position == 0) ||
+         (red_mask == 0 && green_mask == 0 && blue_mask == 0));
 }
 
 uint32_t vbe_pack_color(uint32_t rgb) {

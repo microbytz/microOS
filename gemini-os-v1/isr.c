@@ -102,6 +102,26 @@ uint32_t isr_handler(registers_t* r) {
         // posix wait contract: encode the fatal signal for the reaping
         // parent (bit 30 | signo) instead of leaving exit_code at -1,
         // which waitpid misread as an error and killed shells with.
+        // Keep a searchable record of unhandled user faults in the kernel log.
+        uint32_t fault_addr = r->eip;
+        if (r->int_no == 14) __asm__ volatile("mov %%cr2, %0" : "=r"(fault_addr));
+        serial_write_string("CRASH: pid=");
+        serial_write_hex(cp ? cp->pid : 0);
+        serial_write_string(" name=");
+        serial_write_string(cp ? cp->name : "?");
+        serial_write_string(" vector=");
+        serial_write_hex(r->int_no);
+        serial_write_string(" eip=");
+        serial_write_hex(r->eip);
+        serial_write_string(" addr=");
+        serial_write_hex(fault_addr);
+        serial_write_string(" error=");
+        serial_write_hex(r->err_code);
+        serial_write_string(" error=");
+        serial_write_hex(r->err_code);
+        serial_write_string(" signal=");
+        serial_write_hex((uint32_t)(sig ? sig : SIGSEGV));
+        serial_write_string("\r\n");
         if (cp && cp->is_user) cp->exit_code = (int32_t)(0x40000000u | (uint32_t)(sig ? sig : SIGSEGV));
         serial_write_string("ISR: killing faulting user process pid=");
         serial_write_hex(cp ? cp->pid : 0xFFFFFFFF);

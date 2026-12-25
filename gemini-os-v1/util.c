@@ -3,6 +3,7 @@
 #include "gui.h"
 #include "process.h"
 #include "paging.h"
+#include "acpi_power.h"
 
 extern uint8_t graphics_initialized;
 extern void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
@@ -137,24 +138,47 @@ void vga_print_string(const char* s) {
 // Serial output via COM1 (0x3F8). This is useful for debugging when the display is
 // not available or graphics mode is active.
 static volatile uint8_t serial_initialized = 0;
-static char kernel_log[16384];
+#define KERNEL_LOG_CAPACITY 16384u
+static char kernel_log[KERNEL_LOG_CAPACITY];
+static char kernel_log_snapshot[KERNEL_LOG_CAPACITY + 1];
+static uint32_t kernel_log_start = 0;
 static uint32_t kernel_log_len = 0;
 
+static uint32_t log_irq_save(void) {
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void log_irq_restore(uint32_t flags) {
+    __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+}
+
 void kernel_log_clear(void) {
-    kernel_log_len = 0;
-    kernel_log[0] = '\0';
+    uint32_t flags = log_irq_save();
+    kernel_log_start = kernel_log_len = 0;
+    log_irq_restore(flags);
 }
 
 void kernel_log_append(const char* text) {
     if (!text) return;
-    while (*text && kernel_log_len + 1 < sizeof(kernel_log)) {
-        kernel_log[kernel_log_len++] = *text++;
+    uint32_t flags = log_irq_save();
+    while (*text) {
+        uint32_t pos = (kernel_log_start + kernel_log_len) % KERNEL_LOG_CAPACITY;
+        kernel_log[pos] = *text++;
+        if (kernel_log_len < KERNEL_LOG_CAPACITY) kernel_log_len++;
+        else kernel_log_start = (kernel_log_start + 1) % KERNEL_LOG_CAPACITY;
     }
-    kernel_log[kernel_log_len] = '\0';
+    log_irq_restore(flags);
 }
 
 const char* kernel_log_get(void) {
-    return kernel_log;
+    uint32_t flags = log_irq_save();
+    for (uint32_t i = 0; i < kernel_log_len; i++)
+        kernel_log_snapshot[i] = kernel_log[(kernel_log_start + i) % KERNEL_LOG_CAPACITY];
+    kernel_log_snapshot[kernel_log_len] = 0;
+    log_irq_restore(flags);
+    return kernel_log_snapshot;
 }
 
 void serial_init(void) {
@@ -201,15 +225,12 @@ void serial_write_string(const char* s) {
 }
 
 void serial_write_hex(uint32_t n) {
-    serial_write_string("0x");
-    for (int i = 7; i >= 0; i--) {
-        uint8_t nibble = (n >> (i * 4)) & 0xF;
-        if (nibble < 10) {
-            serial_write_char('0' + nibble);
-        } else {
-            serial_write_char('A' + (nibble - 10));
-        }
-    }
+    static const char digits[] = "0123456789ABCDEF";
+    char text[11] = {'0', 'x'};
+    for (int i = 0; i < 8; i++)
+        text[2 + i] = digits[(n >> (28 - 4 * i)) & 15];
+    text[10] = 0;
+    serial_write_string(text);
 }
 
 void serial_write_byte_hex(uint8_t b) {
@@ -677,38 +698,34 @@ size_t util_strlcat(char* dest, const char* src, size_t size) {
     return dest_len + src_len;
 }
 
-int user_mem_check(const void* ptr, uint32_t len) {
+// Check effective permissions at both paging levels for every touched page.
+static int user_mem_check_access(const void* ptr, uint32_t len, int write) {
     if (!ptr) return 0;
-    if (len == 0) return 1;
-
+    if (!len) return 1;
     uint32_t start = (uint32_t)ptr;
     uint32_t end = start + len;
-    if (end < start) return 0; // overflow
-
-    uint32_t dir_addr = process_get_page_directory();
-    uint32_t* dir = (uint32_t*)dir_addr;
-    uint32_t* kdir = paging_get_kernel_directory();
-
-    // If we're running in the kernel address space, accept pointers.
-    if (dir == kdir) return 1;
-
-    uint32_t a = start;
-    while (a < end) {
-        uint32_t pd_index = a >> 22;
-        uint32_t pt_index = (a >> 12) & 0x03FF;
-        uint32_t pde = dir[pd_index];
-        if (!(pde & PAGE_PRESENT)) return 0;
-        uint32_t* pt = (uint32_t*)(pde & 0xFFFFF000);
-        uint32_t pte = pt[pt_index];
-        if (!(pte & PAGE_PRESENT)) return 0;
-        if (!(pte & PAGE_USER)) return 0;
-
+    if (end < start) return 0;
+    uint32_t* dir = (uint32_t*)process_get_page_directory();
+    if (!dir || dir == paging_get_kernel_directory()) return !write && dir != 0;
+    uint32_t need = PAGE_PRESENT | PAGE_USER | (write ? PAGE_RW : 0);
+    for (uint32_t a = start; a < end;) {
+        uint32_t pde = dir[a >> 22];
+        if ((pde & need) != need) return 0;
+        uint32_t* pt = (uint32_t*)(pde & 0xFFFFF000u);
+        if ((pt[(a >> 12) & 0x3FF] & need) != need) return 0;
         uint32_t next = ((a >> 12) + 1) << 12;
         if (next <= a) break;
         a = next;
     }
-
     return 1;
+}
+
+int user_mem_check(const void* ptr, uint32_t len) {
+    return user_mem_check_access(ptr, len, 0);
+}
+
+int user_mem_check_write(const void* ptr, uint32_t len) {
+    return user_mem_check_access(ptr, len, 1);
 }
 
 int is_user_pointer(const void* ptr) {
@@ -759,37 +776,8 @@ int copy_string_from_user(char* dst, const char* src, uint32_t maxlen) {
 
 int copy_to_user(void* dst, const void* src, uint32_t len) {
     if (!dst || !src) return 0;
-    if (len == 0) return 1;
-
-    uint32_t start = (uint32_t)dst;
-    uint32_t end = start + len;
-    if (end < start) return 0; // overflow
-
-    uint32_t dir_addr = process_get_page_directory();
-    uint32_t* dir = (uint32_t*)dir_addr;
-    uint32_t* kdir = paging_get_kernel_directory();
-
-    // If current directory is kernel directory, user destinations are invalid.
-    if (dir == kdir) return 0;
-
-    uint32_t a = start;
-    while (a < end) {
-        uint32_t pd_index = a >> 22;
-        uint32_t pt_index = (a >> 12) & 0x03FF;
-        uint32_t pde = dir[pd_index];
-        if (!(pde & PAGE_PRESENT)) return 0;
-        uint32_t* pt = (uint32_t*)(pde & 0xFFFFF000);
-        uint32_t pte = pt[pt_index];
-        if (!(pte & PAGE_PRESENT)) return 0;
-        if (!(pte & PAGE_USER)) return 0;
-        if (!(pte & PAGE_RW)) return 0; // ensure writable by user
-
-        uint32_t next = ((a >> 12) + 1) << 12;
-        if (next <= a) break;
-        a = next;
-    }
-
-    // All pages validated as user-writable - perform copy
+    if (!len) return 1;
+    if (!user_mem_check_write(dst, len)) return 0;
     memcpy(dst, src, len);
     return 1;
 }
@@ -823,6 +811,7 @@ uint8_t rtc_get_hour() {
 
 // External filesystem sync function
 extern int fs_sync(void);
+void power_init(void) { acpi_init_power(); }
 
 void power_shutdown(void) {
     // Sync filesystem before shutdown
@@ -834,6 +823,7 @@ void power_shutdown(void) {
     cli();
     serial_write_string("Interrupts disabled.\r\n");
     
+    (void)acpi_poweroff();
     // Try ACPI shutdown (various common ports)
     outw(0xB004, 0x2000); // Older QEMU/Bochs (16-bit write)
     outw(0x0604, 0x2000);  // Newer QEMU (16-bit write)
@@ -862,6 +852,7 @@ void power_restart(void) {
     cli();
     serial_write_string("Interrupts disabled.\r\n");
 
+    acpi_reset();
     // Try a full system reset (QEMU/modern chipsets) via reset control port 0xCF9
     // 0x02 = system reset, 0x04 = full reset; 0x06 triggers full reset.
     outb(0xCF9, 0x02);

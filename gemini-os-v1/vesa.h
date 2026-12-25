@@ -40,6 +40,7 @@ typedef struct {
 // VBE functions
 int vbe_get_mode_info(uint16_t mode, vbe_mode_info_t* info);
 int vbe_set_mode(uint16_t mode);
+int vbe_is_bgr888(void);
 uint32_t vbe_pack_color(uint32_t rgb);
 uint32_t vbe_unpack_pixel(const uint8_t* pixel, uint32_t bytes_per_pixel);
 

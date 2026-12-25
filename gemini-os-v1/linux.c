@@ -113,7 +113,7 @@ typedef struct __attribute__((packed)) {
 #define L_MMAP_FLOOR   0x10000000u
 #define L_SCRATCH_VA   0x44000000u   // one transient sendfile page; outside mmap+heap
 
-// The PIT is never reprogrammed, so timer_ticks runs at the BIOS default
+// timer_ticks preserves the BIOS default rate through the PIT clock divider.
 // ~18.2 Hz (same 18-ticks-per-second constant syscall.c uses for alarm()).
 #define LIN_TICK_HZ   18u
 #define LIN_TICK_NSEC 55555556u   // ~1/18 s in ns
@@ -131,7 +131,7 @@ static fs_node_t* lin_resolve_at(process_t* cur, int32_t dirfd, const char* path
         if (dirfd < 0 || dirfd >= PROC_MAX_FDS) return 0;
         proc_fd_t* f = &cur->fd_table[dirfd];
         if (!f->in_use || f->is_console || f->is_pipe) return 0;
-        fs_node_t* d = fs_node_from_handle(f->node_handle);
+        fs_node_t* d = user_fs_node_from_handle(f->node_handle);
         if (!d || d->type != FS_DIRECTORY) return 0;
         save = cur->cwd;
         cur->cwd = d;
@@ -148,7 +148,7 @@ static fs_node_t* lin_parent_at(process_t* cur, int32_t dirfd, const char* path,
         if (dirfd < 0 || dirfd >= PROC_MAX_FDS) return 0;
         proc_fd_t* f = &cur->fd_table[dirfd];
         if (!f->in_use || f->is_console || f->is_pipe) return 0;
-        fs_node_t* d = fs_node_from_handle(f->node_handle);
+        fs_node_t* d = user_fs_node_from_handle(f->node_handle);
         if (!d || d->type != FS_DIRECTORY) return 0;
         save = cur->cwd;
         cur->cwd = d;
@@ -166,7 +166,7 @@ static int32_t lin_openat(process_t* cur, int32_t dirfd, const char* path,
         if (dirfd < 0 || dirfd >= PROC_MAX_FDS) return lin_err(9);   // EBADF
         proc_fd_t* f = &cur->fd_table[dirfd];
         if (!f->in_use || f->is_console || f->is_pipe) return lin_err(9);
-        fs_node_t* d = fs_node_from_handle(f->node_handle);
+        fs_node_t* d = user_fs_node_from_handle(f->node_handle);
         if (!d || d->type != FS_DIRECTORY) return lin_err(20);        // ENOTDIR
         save = cur->cwd;
         cur->cwd = d;
@@ -250,7 +250,7 @@ static int32_t lin_fstat_old(process_t* cur, uint32_t fdno, uint32_t ubuf) {
         st.st_mode = (fd->is_pipe ? 0010000 : L_S_IFCHR) | 0666;
         st.st_nlink = 1;
     } else {
-        fs_node_t* n = fs_node_from_handle(fd->node_handle);
+        fs_node_t* n = user_fs_node_from_handle(fd->node_handle);
         if (!n) return lin_err(9);
         lin_fill_stat_old(&st, n);
     }
@@ -278,7 +278,7 @@ static int32_t lin_fstat64(process_t* cur, uint32_t fdno, uint32_t ubuf) {
         st.st_mode = (fd->is_pipe ? 0010000 /*FIFO*/ : L_S_IFCHR) | 0666;
         st.st_nlink = 1;
     } else {
-        fs_node_t* n = fs_node_from_handle(fd->node_handle);
+        fs_node_t* n = user_fs_node_from_handle(fd->node_handle);
         if (!n) return lin_err(9);
         lin_fill_stat64(&st, n);
     }
@@ -302,7 +302,7 @@ static int32_t lin_statx(process_t* cur, int32_t dirfd, const char* upath,
             st.st_mode = (fd->is_pipe ? 0010000 : L_S_IFCHR) | 0666;
             st.st_nlink = 1;
         } else {
-            fs_node_t* n = fs_node_from_handle(fd->node_handle);
+            fs_node_t* n = user_fs_node_from_handle(fd->node_handle);
             if (!n) return lin_err(9);
             lin_fill_stat64(&st, n);
         }
@@ -329,7 +329,7 @@ static int32_t lin_getdents(process_t* cur, uint32_t fdno, uint32_t ubuf,
     if (fdno >= PROC_MAX_FDS) return lin_err(9);
     proc_fd_t* fd = &cur->fd_table[fdno];
     if (!fd->in_use || fd->is_console || fd->is_pipe) return lin_err(9);
-    fs_node_t* dir = fs_node_from_handle(fd->node_handle);
+    fs_node_t* dir = user_fs_node_from_handle(fd->node_handle);
     if (!dir || dir->type != FS_DIRECTORY) return lin_err(20);          // ENOTDIR
     uint32_t written = 0;
     uint32_t i = fd->offset;
@@ -394,7 +394,7 @@ static int32_t lin_mmap2(process_t* cur, uint32_t addr, uint32_t len,
         if (fdno < 0 || fdno >= PROC_MAX_FDS) return lin_err(9);
         proc_fd_t* f = &cur->fd_table[fdno];
         if (!f->in_use || f->is_console || f->is_pipe) return lin_err(9);
-        fs_node_t* n = fs_node_from_handle(f->node_handle);
+        fs_node_t* n = user_fs_node_from_handle(f->node_handle);
         if (!n || n->type != FS_FILE) return lin_err(19);              // ENODEV
         src = (const uint8_t*)n->data;
         src_size = n->size;
@@ -435,33 +435,25 @@ static int32_t lin_mmap2(process_t* cur, uint32_t addr, uint32_t len,
                 if (flags & 0x10) {
                     // MAP_FIXED replaces the existing mapping, not skips it.
                     pt[(va >> 12) & 0x3FF] = 0;
+                    __asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
                     pmm_free_page((void*)(old_pte & 0xFFFFF000));
                 } else {
                     // Roll back on overlap for non-FIXED.
-                    for (uint32_t o = base; o < va; o += 4096) {
-                        uint32_t pde2 = pd[o >> 22];
-                        uint32_t* pt2 = (uint32_t*)(pde2 & 0xFFFFF000);
-                        uint32_t fr = pt2[(o >> 12) & 0x3FF];
-                        pt2[(o >> 12) & 0x3FF] = 0;
-                        if (fr & PAGE_PRESENT) pmm_free_page((void*)(fr & 0xFFFFF000));
-                    }
+                    paging_unmap_user_range(pd, base, va);
                     return lin_err(12);
                 }
             }
         }
         uint32_t phys = (uint32_t)pmm_alloc_page();
         if (!phys) {
-            for (uint32_t o = base; o < va; o += 4096) {
-                uint32_t pde2 = pd[o >> 22];
-                if (!(pde2 & PAGE_PRESENT)) continue;
-                uint32_t* pt2 = (uint32_t*)(pde2 & 0xFFFFF000);
-                uint32_t fr = pt2[(o >> 12) & 0x3FF];
-                pt2[(o >> 12) & 0x3FF] = 0;
-                if (fr & PAGE_PRESENT) pmm_free_page((void*)(fr & 0xFFFFF000));
-            }
+            paging_unmap_user_range(pd, base, va);
             return lin_err(12);
         }
-        map_page_for_directory(pd, va, phys, PAGE_RW | PAGE_USER);
+        if (map_page_for_directory(pd, va, phys, PAGE_RW | PAGE_USER) < 0) {
+            pmm_free_page((void*)phys);
+            paging_unmap_user_range(pd, base, va);
+            return lin_err(12);
+        }
         memset((void*)va, 0, 4096);
     }
 
@@ -488,7 +480,7 @@ static void lin_shared_writeback(process_t* cur, int i,
     uint32_t mb = cur->linux_mmaps[i][0], ms = cur->linux_mmaps[i][1];
     uint32_t nb = cur->linux_mmaps[i][2];
     if (!nb || !mb || mb < addr || mb + ms > end) return;
-    fs_node_t* n = fs_node_from_handle(nb);
+    fs_node_t* n = user_fs_node_from_handle(nb);
     uint32_t off = cur->linux_mmaps[i][3];
     if (!n || n->type != FS_FILE || !n->data || off >= n->allocated_size)
         return;
@@ -932,7 +924,7 @@ static int32_t lin_unlink_path(process_t* cur, int32_t dirfd, const char* upath,
     fs_node_t* n = lin_resolve_at(cur, dirfd, path);
     if (!n) return lin_err(2);
     fs_node_t* appdata = fs_get_appdata();
-    if (!appdata || n == appdata || !fs_node_under(n, appdata)) return lin_err(1);
+    if (user_fs_protected_root(n) || !user_fs_can_write(cur, n)) return lin_err(1);
     if (is_dir) {
         if (n->type != FS_DIRECTORY) return lin_err(20);
         if (n->child_count > 0) return lin_err(39);
@@ -951,7 +943,7 @@ static int32_t lin_mkdir_at(process_t* cur, int32_t dirfd, const char* upath) {
     char leaf[FS_MAX_NAME];
     fs_node_t* parent = lin_parent_at(cur, dirfd, path, leaf, sizeof(leaf));
     fs_node_t* appdata = fs_get_appdata();
-    if (!parent || !appdata || !fs_node_under(parent, appdata)) return lin_err(1);
+    if (!parent || !user_fs_can_write(cur, parent)) return lin_err(1);
     return fs_create_dir(parent, leaf) ? 0 : lin_err(1);
 }
 
@@ -963,10 +955,10 @@ static int32_t lin_rename_at(process_t* cur, int32_t oldfd, const char* uold,
     fs_node_t* src = lin_resolve_at(cur, oldfd, oldp);
     fs_node_t* appdata = fs_get_appdata();
     if (!src) return lin_err(2);
-    if (!appdata || src == appdata || !fs_node_under(src, appdata)) return lin_err(1);
+    if (user_fs_protected_root(src) || !user_fs_can_write(cur, src)) return lin_err(1);
     char leaf[FS_MAX_NAME];
     fs_node_t* dparent = lin_parent_at(cur, newfd, newp, leaf, sizeof(leaf));
-    if (!dparent || !fs_node_under(dparent, appdata)) return lin_err(1);
+    if (!dparent || !user_fs_can_write(cur, dparent)) return lin_err(1);
     fs_node_t* dst = fs_find_child(dparent, leaf);
     if (dst == src) return 0;
     if (dst) {
@@ -998,7 +990,10 @@ static int32_t lin_sendfile_impl(process_t* cur, uint32_t out_fd, uint32_t in_fd
     uint32_t* pd = (uint32_t*)process_get_page_directory();
     uint32_t phys = (uint32_t)pmm_alloc_page();
     if (!phys) return lin_err(12);
-    map_page_for_directory(pd, scratch, phys, PAGE_RW | PAGE_USER);
+    if (map_page_for_directory(pd, scratch, phys, PAGE_RW | PAGE_USER) < 0) {
+        pmm_free_page((void*)phys);
+        return lin_err(12);
+    }
     uint32_t total = 0;
     uint32_t save = fi->offset;
     if (uoff) {
@@ -1346,7 +1341,7 @@ uint32_t linux_dispatch(registers_t* regs) {
     case L_fchdir: {
         if (a1 >= PROC_MAX_FDS) { r = lin_err(9); break; }
         proc_fd_t* f = &cur->fd_table[a1];
-        fs_node_t* d = f->in_use ? fs_node_from_handle(f->node_handle) : 0;
+        fs_node_t* d = f->in_use ? user_fs_node_from_handle(f->node_handle) : 0;
         if (!d || d->type != FS_DIRECTORY) { r = lin_err(20); break; }
         cur->cwd = d; r = 0; break;
     }
@@ -1374,7 +1369,7 @@ uint32_t linux_dispatch(registers_t* regs) {
         if (!fn) { r = lin_err(2); break; }
         if (fn->type != FS_FILE) { r = lin_err(21); break; }
         fs_node_t* appdata = fs_get_appdata();
-        if (!appdata || !fs_node_under(fn, appdata)) { r = lin_err(1); break; }
+        if (!user_fs_can_write(cur, fn)) { r = lin_err(1); break; }
         if (a2 > fn->allocated_size) { r = lin_err(27); break; }
         if (a2 > fn->size && fn->data) memset(fn->data + fn->size, 0, a2 - fn->size);
         fn->size = a2; fs_mark_dirty(fn); r = 0; break;
@@ -1382,10 +1377,10 @@ uint32_t linux_dispatch(registers_t* regs) {
     case L_ftruncate: case L_ftruncate64: {
         if (a1 >= PROC_MAX_FDS) { r = lin_err(9); break; }
         proc_fd_t* f = &cur->fd_table[a1];
-        fs_node_t* fn = f->in_use ? fs_node_from_handle(f->node_handle) : 0;
+        fs_node_t* fn = f->in_use ? user_fs_node_from_handle(f->node_handle) : 0;
         if (!fn || fn->type != FS_FILE) { r = lin_err(22); break; }
         fs_node_t* appdata = fs_get_appdata();
-        if (!appdata || !fs_node_under(fn, appdata)) { r = lin_err(1); break; }
+        if (!user_fs_can_write(cur, fn)) { r = lin_err(1); break; }
         if (a2 > fn->allocated_size) { r = lin_err(27); break; }
         if (a2 > fn->size && fn->data) memset(fn->data + fn->size, 0, a2 - fn->size);
         fn->size = a2; fs_mark_dirty(fn); r = 0; break;

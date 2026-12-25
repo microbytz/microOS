@@ -368,7 +368,11 @@ void ip_receive_packet(const uint8_t* data, uint16_t length) {
         return;
     }
 
-    if (util_ntohl(ip->dest_ip) != our_ip) {
+    // Permit limited broadcasts only for DHCP replies.
+    int dhcp_broadcast = util_ntohl(ip->dest_ip) == 0xffffffffu &&
+        ip->protocol == IP_PROTO_UDP && length >= header_length + 8 &&
+        data[header_length + 2] == 0 && data[header_length + 3] == 68;
+    if (util_ntohl(ip->dest_ip) != our_ip && !dhcp_broadcast) {
         static uint8_t dest_log = 0;
         if (dest_log < 3) {
             dest_log++;

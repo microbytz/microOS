@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 
-set "IMAGE=%~dp0os-image.img"
+set "IMAGE=%~dp0gemini-os-v8.img"
 
 echo ====================================
 echo Gemini OS Installer

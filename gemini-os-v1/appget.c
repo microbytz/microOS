@@ -3,6 +3,9 @@
 // as a .GEXE, writes it into /APPS, and persists it to disk (fs_sync).
 
 #include "appget.h"
+#include "package_verify.h"
+#include "app_store.h"
+#include "desktop_polish.h"
 #include "http.h"
 #include "fs.h"
 #include "gemini_exe.h"
@@ -13,7 +16,7 @@ extern void serial_write_string(const char* s);
 extern void serial_write_hex(uint32_t n);
 extern void terminal_print(window_t* win, const char* s);
 
-enum { MODE_FILE = 0, MODE_LIST, MODE_RESOLVE };
+enum { MODE_FILE = 0, MODE_LIST, MODE_RESOLVE, MODE_STORE_INDEX, MODE_STORE_FILE };
 
 typedef struct {
     uint8_t    active;
@@ -97,60 +100,101 @@ static int appget_name_is_elf(const char* name) {
 
 // Extract a USTAR payload into /APPS. Regular files only; paths are flattened
 // to basenames. .ELF members are validated like direct installs.
+static int appget_manifest_ok(const uint8_t* data, uint32_t length) {
+    // The first USTAR member is NAME.PKG, with NAME, VERSION and optional
+    // REQUIRES lines. Dependencies must already exist in /APPS.
+    if (length < 1024 || (data[156] != '0' && data[156] != 0)) return 0;
+    char raw[101], name[16];
+    memcpy(raw, data, 100); raw[100] = 0;
+    if (!appget_member_name(raw, name, sizeof(name))) return 0;
+    unsigned namelen = util_strlen(name);
+    if (namelen < 5 || util_strcmp(name + namelen - 4, ".PKG")) return 0;
+    uint32_t n = appget_oct(data + 124, 12);
+    if (!n || n > 4096 || n > length - 512) return 0;
+    const uint8_t* p = data + 512; const uint8_t* end = p + n;
+    int have_name = 0, have_version = 0;
+    while (p < end) {
+        const uint8_t* line = p;
+        while (p < end && *p != '\n') ++p;
+        const uint8_t* stop = p;
+        if (p < end) ++p;
+        if (stop > line && stop[-1] == '\r') --stop;
+        unsigned len = (unsigned)(stop - line);
+        if (len > 5 && !memcmp(line, "NAME ", 5)) have_name = 1;
+        else if (len > 8 && !memcmp(line, "VERSION ", 8)) have_version = 1;
+        else if (len > 9 && !memcmp(line, "REQUIRES ", 9)) {
+            char dep[16], input[16];
+            if (len - 9 >= sizeof(input)) return 0;
+            memcpy(input, line + 9, len - 9); input[len - 9] = 0;
+            if (!appget_member_name(input, dep, sizeof(dep)) ||
+                !fs_find_child(fs_find_child(fs_get_root(), "APPS"), dep)) return 0;
+        } else return 0;
+    }
+    return have_name && have_version;
+}
+
 static void appget_extract_tar(const uint8_t* data, uint32_t length) {
-    fs_node_t* root = fs_get_root();
-    if (!root) { appget_out("no filesystem"); return; }
-    fs_node_t* apps = fs_find_child(root, "APPS");
-    if (!apps) apps = fs_create_dir(root, "APPS");
-    if (!apps) { appget_out("cannot create /APPS"); return; }
-
+    // Validate the complete archive before changing the filesystem. Existing
+    // files are never replaced by an unattended package installation.
+    fs_node_t* apps = fs_find_child(fs_get_root(), "APPS");
+    if (!apps || apps->type != FS_DIRECTORY) { appget_out("cannot find /APPS"); return; }
+    struct member { char name[16]; uint32_t offset, size; } members[64];
+    unsigned count = 0;
     uint32_t off = 0;
-    int installed = 0, skipped = 0;
-    while (off + 512 <= length) {
+    while (off <= length && length - off >= 512) {
         const uint8_t* h = data + off;
-        if (!h[0]) break;                       // end-of-archive block
+        if (!h[0]) break;
+        if (memcmp(h + 257, "ustar", 5)) { appget_out("invalid tar header"); return; }
+        uint32_t checksum = 0;
+        for (unsigned j = 0; j < 512; ++j)
+            checksum += j >= 148 && j < 156 ? 32u : h[j];
+        if (checksum != appget_oct(h + 148, 8)) { appget_out("invalid tar checksum"); return; }
         uint32_t size = appget_oct(h + 124, 12);
-        char type = (char)h[156];
-        uint32_t body = (size + 511u) & ~511u;
-        if (off + 512 + size > length) break;   // truncated member
-
-        char name[16];
-        if ((type == '0' || type == 0) &&
-            appget_member_name((const char*)h, name, sizeof(name))) {
-            fs_node_t* old = fs_find_child(apps, name);
-            if (old) fs_delete_permanent(old);
-            fs_node_t* f = fs_create_file(apps, name, size);
-            if (f && f->data) {
-                memcpy(f->data, h + 512, size);
-                f->size = size;
-                fs_mark_dirty(f);
-                if (appget_name_is_elf(name) && !gemini_exe_is_valid(f)) {
-                    fs_delete_permanent(f);
-                    appget_out("  rejected invalid ELF member");
-                    skipped++;
-                } else {
-                    appget_out("  + /APPS/");
-                    appget_out(name);
-                    installed++;
-                }
-            } else {
-                skipped++;
-            }
-        } else if (type != '5') {               // dirs are implicit (flat)
-            skipped++;
+        if (size > length - off - 512 || size > FS_FILE_SECTORS * 512u) {
+            appget_out("invalid tar member size"); return;
         }
+        uint32_t body = (size + 511u) & ~511u;
+        if (body > length - off - 512) { appget_out("truncated tar"); return; }
+        char type = (char)h[156];
+        if (type == '0' || type == 0) {
+            char raw[101], name[16];
+            memcpy(raw, h, 100); raw[100] = 0;
+            if (count >= 64 || !appget_member_name(raw, name, sizeof(name)) ||
+                fs_find_child(apps, name)) {
+                appget_out("package name conflict or invalid member"); return;
+            }
+            for (unsigned j = 0; j < count; ++j)
+                if (!util_strcmp(members[j].name, name)) {
+                    appget_out("duplicate package member"); return;
+                }
+            if (appget_name_is_elf(name) ||
+                (util_strlen(name) > 5 && !util_strcmp(name + util_strlen(name) - 5, ".GEXE"))) {
+                fs_node_t candidate = {0};
+                candidate.type = FS_FILE; candidate.data = (uint8_t*)(h + 512); candidate.size = size;
+                if (!gemini_exe_is_valid(&candidate)) { appget_out("invalid executable member"); return; }
+            }
+            util_strlcpy(members[count].name, name, sizeof(members[count].name));
+            members[count].offset = off + 512; members[count].size = size; ++count;
+        } else if (type != '5') { appget_out("unsupported tar member"); return; }
         off += 512 + body;
     }
-
-    fs_sync();
-    {
-        char msg[64]; int i = 0;
-        const char* a = "pkg done: ";
-        while (a[i]) { msg[i] = a[i]; i++; }
-        util_itoa(installed, msg + i, (int)sizeof(msg) - i);
-        appget_out(msg);
-        if (skipped) appget_out("  (some members skipped)");
+    if (!count || off > length || length - off < 512) { appget_out("incomplete tar"); return; }
+    fs_node_t* created[64];
+    unsigned made = 0;
+    for (; made < count; ++made) {
+        struct member* m = &members[made];
+        fs_node_t* f = fs_create_file(apps, m->name, m->size);
+        if (!f) break;
+        created[made] = f;
+        if (m->size) memcpy(f->data, data + m->offset, m->size);
+        fs_mark_dirty(f);
     }
+    if (made != count) {
+        while (made) fs_delete_permanent(created[--made]);
+        appget_out("package allocation failed; changes rolled back"); return;
+    }
+    if (fs_sync() != 0) { appget_out("package installed in memory; disk sync failed"); return; }
+    appget_out("package installed -> /APPS/");
 }
 
 // ---- INDEX handling ----
@@ -243,6 +287,63 @@ static int appget_start_fetch(const char* url, const char* name,
     return 0;
 }
 
+#include "app_store_backend.inc"
+
+// Store entries are signed GPK packages containing a manifest and one executable.
+static void appget_store_package(const uint8_t* data, uint32_t length) {
+    const uint8_t* payload = 0;
+    uint32_t size = 0;
+    if (!package_verify(data, length, &payload, &size) ||
+        !appget_is_tar(payload, size) || !appget_manifest_ok(payload, size)) {
+        store_report("Package signature or manifest rejected."); return;
+    }
+    uint32_t off = 0, body_offset = 0, body_size = 0;
+    char executable[16] = {0};
+    for (unsigned member = 0; member < 2; ++member) {
+        if (off > size || size - off < 512) {
+            store_report("Truncated package."); return;
+        }
+        const uint8_t* h = payload + off;
+        uint32_t sum = 0;
+        for (unsigned j = 0; j < 512; ++j) sum += j >= 148 && j < 156 ? 32u : h[j];
+        if (memcmp(h + 257, "ustar", 5) || (h[156] != '0' && h[156] != 0) ||
+            sum != appget_oct(h + 148, 8)) {
+            store_report("Invalid package member."); return;
+        }
+        uint32_t n = appget_oct(h + 124, 12);
+        if (n > size - off - 512 || n > FS_FILE_SECTORS * 512u) {
+            store_report("Invalid package size."); return;
+        }
+        uint32_t padded = (n + 511u) & ~511u;
+        if (padded > size - off - 512) { store_report("Truncated package."); return; }
+        if (member == 1) {
+            char raw[101], expected[16];
+            memcpy(raw, h, 100); raw[100] = 0;
+            if (!appget_member_name(raw, executable, sizeof(executable)) ||
+                !store_supported_file(executable) ||
+                !appget_member_name(appget.dest_name, expected, sizeof(expected))) {
+                store_report("Invalid executable name."); return;
+            }
+            unsigned stem = 0;
+            while (expected[stem] && expected[stem] != '.') ++stem;
+            if (!expected[stem] || memcmp(executable, expected, stem) ||
+                executable[stem] != '.') {
+                store_report("Package name does not match catalog."); return;
+            }
+            body_offset = off + 512; body_size = n;
+        }
+        off += 512 + padded;
+    }
+    if (off > size || size - off < 512 || payload[off] != 0) {
+        store_report("Store package must contain one executable."); return;
+    }
+    char version[25];
+    if (!store_manifest_version(payload, size, version)) {
+        store_report("Store versions must contain one to four numeric components."); return;
+    }
+    store_save_download(executable, payload + body_offset, body_size, version);
+}
+
 static void appget_index_resolved(const uint8_t* data, uint32_t length) {
     char file[64];
     if (!appget_index_find(data, length, appget.pkg_name, file, sizeof(file))) {
@@ -295,16 +396,32 @@ static void appget_callback(const uint8_t* data, uint32_t length,
         } else {
             appget.retry = 0;
             appget_out("download failed");
+            if (mode == MODE_STORE_INDEX || mode == MODE_STORE_FILE)
+                store_report("Download failed. Check the repository and try again.");
         }
         return;
     }
     appget.retry = 0;
 
+    if (mode == MODE_STORE_INDEX) { store_read_catalog(data, length); return; }
+    if (mode == MODE_STORE_FILE) { appget_store_package(data, length); store_update_requested = 0; return; }
     if (mode == MODE_LIST) { appget_index_list(data, length); return; }
     if (mode == MODE_RESOLVE) { appget_index_resolved(data, length); return; }
 
     // MODE_FILE: tar package or single .GEXE
-    if (appget_is_tar(data, length)) { appget_extract_tar(data, length); return; }
+    if (length >= 4 && !memcmp(data, "GPK1", 4)) {
+        const uint8_t* payload = 0; uint32_t size = 0;
+        if (!package_verify(data, length, &payload, &size) || !appget_is_tar(payload, size)) {
+            appget_out("package signature rejected"); return;
+        }
+        if (!appget_manifest_ok(payload, size)) {
+            appget_out("package manifest or dependencies rejected"); return;
+        }
+        appget_extract_tar(payload, size); return;
+    }
+    if (appget_is_tar(data, length)) {
+        appget_out("unsigned archive rejected; use a signed GPK1 package"); return;
+    }
 
     fs_node_t* root = fs_get_root();
     if (!root) { appget_out("no filesystem"); return; }
@@ -313,26 +430,19 @@ static void appget_callback(const uint8_t* data, uint32_t length,
     if (!apps) apps = fs_create_dir(root, "APPS");
     if (!apps) { appget_out("cannot create /APPS"); return; }
 
-    // Overwrite-safe: drop any stale copy, then create at the right size.
-    fs_node_t* old = fs_find_child(apps, appget.dest_name);
-    if (old) fs_delete_permanent(old);
-
+    // Validate before creating a file and refuse silent replacement.
+    fs_node_t candidate = {0};
+    candidate.type = FS_FILE; candidate.data = (uint8_t*)data; candidate.size = length;
+    if (!gemini_exe_is_valid(&candidate)) { appget_out("rejected invalid executable"); return; }
+    if (fs_find_child(apps, appget.dest_name)) {
+        appget_out("destination exists; remove it before installing"); return;
+    }
     fs_node_t* f = fs_create_file(apps, appget.dest_name, length);
     if (!f || !f->data) { appget_out("cannot create file"); return; }
-
     memcpy(f->data, data, length);
     f->size = length;
     fs_mark_dirty(f);
-
-    // Validate before keeping it: bad/malformed payloads never reach /APPS.
-    if (!gemini_exe_is_valid(f)) {
-        fs_delete_permanent(f);
-        fs_sync();
-        appget_out("rejected: not a valid .GEXE");
-        return;
-    }
-
-    fs_sync();
+    if (fs_sync() != 0) { appget_out("installed in memory; disk sync failed"); return; }
     appget_out("installed -> /APPS/");
     appget_out(appget.dest_name);
 }
@@ -444,6 +554,7 @@ void appget_tick(void) {
 const char* app_get_repo(void) { return appget_repo; }
 
 int app_set_repo(const char* url) {
+    if (appget.active && (appget.mode == MODE_STORE_INDEX || appget.mode == MODE_STORE_FILE)) return -1;
     if (!url || !*url) return -1;
     // Same policy as installs: https everywhere, http only on private nets.
     if (util_strncmp(url, "https://", 8) != 0 &&
@@ -452,6 +563,8 @@ int app_set_repo(const char* url) {
     while (url[i] && i + 1 < sizeof(appget_repo)) { appget_repo[i] = url[i]; i++; }
     while (i && appget_repo[i - 1] == '/') i--;   // strip trailing slashes
     appget_repo[i] = 0;
+    store_catalog_count = 0;
+    store_report("Repository changed. Refresh the catalog.");
     return 0;
 }
 

@@ -1,5 +1,8 @@
 #include "gui.h"
+#include "app_store.h"
+#include "desktop_polish.h"
 #include "pixel_blit.h"
+#include "ui_font.h"
 #include "vesa.h"
 #include "util.h"
 #include "mouse.h"
@@ -134,6 +137,10 @@ void draw_properties_dialog_ui(window_t* win);
 
 // Global graphics state
 static uint8_t* framebuffer = 0;
+static uint8_t* display_buffer = 0;
+static uint8_t* render_buffer = 0;
+static uint32_t clip_x0, clip_y0, clip_x1, clip_y1;
+static uint8_t clip_enabled;
 static uint32_t screen_width = 0;
 static uint32_t screen_height = 0;
 
@@ -289,6 +296,7 @@ int init_graphics(uint16_t mode) {
 
     // Get framebuffer information
     framebuffer = (uint8_t*)get_framebuffer();
+    display_buffer = framebuffer;
     screen_width = get_screen_width();
     screen_height = get_screen_height();
 
@@ -298,6 +306,16 @@ int init_graphics(uint16_t mode) {
     }
     serial_write_string("gfx: fb ready\r\n");
 
+    // A same-format back buffer keeps intermediate drawing off the display.
+    // Fall back to the display buffer if contiguous memory is unavailable.
+    uint32_t pitch = get_pitch();
+    if (pitch && screen_height <= (0xFFFFFFFFu - PAGE_SIZE + 1) / pitch) {
+        uint32_t pages = (pitch * screen_height + PAGE_SIZE - 1) / PAGE_SIZE;
+        render_buffer = (uint8_t*)pmm_alloc_pages(pages);
+    }
+    serial_write_string(render_buffer ? "gfx: buffered compositor ready\r\n" :
+                                        "gfx: direct compositor fallback\r\n");
+
     // Clear screen to desktop color
     serial_write_string("gfx: clear start\r\n");
     fill_rect(0, 0, screen_width, screen_height, COLOR_LIGHT_BLUE);
@@ -306,17 +324,45 @@ int init_graphics(uint16_t mode) {
     return 0;
 }
 
+// Bounds are half-open and clipped without overflowing x + width.
 void set_clip_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
-    (void)x;
-    (void)y;
-    (void)w;
-    (void)h;
+    clip_enabled = 1;
+    clip_x0 = x < screen_width ? x : screen_width;
+    clip_y0 = y < screen_height ? y : screen_height;
+    clip_x1 = w < screen_width - clip_x0 ? clip_x0 + w : screen_width;
+    clip_y1 = h < screen_height - clip_y0 ? clip_y0 + h : screen_height;
+}
+void clear_clip_rect(void) { clip_enabled = 0; }
+int gui_clip_bounds(uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y1) {
+    if (*x1 > screen_width) *x1 = screen_width;
+    if (*y1 > screen_height) *y1 = screen_height;
+    if (clip_enabled) {
+        if (*x0 < clip_x0) *x0 = clip_x0;
+        if (*y0 < clip_y0) *y0 = clip_y0;
+        if (*x1 > clip_x1) *x1 = clip_x1;
+        if (*y1 > clip_y1) *y1 = clip_y1;
+    }
+    return *x0 < *x1 && *y0 < *y1;
+}
+int gui_point_visible(uint32_t x, uint32_t y) {
+    return x < screen_width && y < screen_height &&
+        (!clip_enabled || (x >= clip_x0 && x < clip_x1 && y >= clip_y0 && y < clip_y1));
+}
+uint8_t* gui_render_buffer(void) { return framebuffer; }
+void gui_present_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!render_buffer || framebuffer != render_buffer || !display_buffer ||
+        x >= screen_width || y >= screen_height) return;
+    if (w > screen_width - x) w = screen_width - x;
+    if (h > screen_height - y) h = screen_height - y;
+    uint32_t pitch = get_pitch(), bpp = get_bytes_per_pixel();
+    for (uint32_t row = y; row < y + h; row++) {
+        uint32_t offset = row * pitch + x * bpp;
+        pixel_copy_bytes(display_buffer + offset, render_buffer + offset, w * bpp);
+    }
 }
 
-void clear_clip_rect() {}
-
 void set_pixel(uint32_t x, uint32_t y, uint32_t color) {
-    if (x < screen_width && y < screen_height) {
+    if (gui_point_visible(x, y)) {
         uint32_t bytes_per_pixel = get_bytes_per_pixel();
         uint32_t packed = vbe_pack_color(color);
         uint8_t* pixel_ptr = framebuffer + (y * get_pitch()) + (x * bytes_per_pixel);
@@ -348,11 +394,8 @@ void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
     uint32_t end_x = x + w;
     uint32_t end_y = y + h;
 
-    if (start_x >= screen_width || start_y >= screen_height) {
-        return;
-    }
-    if (end_x > screen_width) end_x = screen_width;
-    if (end_y > screen_height) end_y = screen_height;
+    if (end_x < start_x || end_y < start_y ||
+        !gui_clip_bounds(&start_x, &start_y, &end_x, &end_y)) return;
 
     uint32_t bytes_per_pixel = get_bytes_per_pixel();
     uint32_t pitch = get_pitch();
@@ -420,6 +463,30 @@ void draw_char(uint32_t x, uint32_t y, char c, uint32_t color) {
     }
 }
 
+// Blend the grayscale UI glyphs over the already composed background.
+void draw_ui_string(uint32_t x, uint32_t y, const char* str, uint32_t color, uint32_t max_width) {
+    if (!str) return;
+    uint32_t cw=desktop_preferences.large_text ? 10 : 8;
+    uint32_t chh=desktop_preferences.large_text ? 15 : 12;
+    uint32_t used=0, bpp=get_bytes_per_pixel(), pitch=get_pitch();
+    while (*str && max_width-used >= cw) {
+        unsigned int ch=(unsigned char)*str++;
+        if (ch<32 || ch>126) ch='?';
+        for (uint32_t row=0;row<chh;row++) for (uint32_t col=0;col<cw;col++) {
+            uint32_t a=ui_font[ch-32][row*12/chh][col*8/cw];
+            uint32_t px=x+col, py=y+row;
+            if (!a || !gui_point_visible(px,py)) continue;
+            if (a==255) { set_pixel(px,py,color); continue; }
+            uint32_t bg=vbe_unpack_pixel(framebuffer+py*pitch+px*bpp,bpp), inv=255-a;
+            uint32_t r=(((color>>16)&255)*a+((bg>>16)&255)*inv+127)/255;
+            uint32_t g=(((color>>8)&255)*a+((bg>>8)&255)*inv+127)/255;
+            uint32_t b=((color&255)*a+(bg&255)*inv+127)/255;
+            set_pixel(px,py,(r<<16)|(g<<8)|b);
+        }
+        x+=cw; used+=cw;
+    }
+}
+
 void draw_string(uint32_t x, uint32_t y, const char* str, uint32_t color) {
     while (*str) {
         draw_char(x, y, *str++, color);
@@ -475,6 +542,8 @@ window_t* create_window(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const ch
 
     cli();
     for (int j = 0; j < window_count - 1; j++) {
+        if (windows[j]->focused)
+            gui_request_window_damage(windows[j]->x, windows[j]->y, windows[j]->width, windows[j]->height);
         windows[j]->focused = 0;
     }
     
@@ -492,7 +561,8 @@ window_t* create_window(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const ch
 
     // New windows must become visible immediately (incl. windows created by
     // ring-3 apps via SYS_GUI_WIN_CREATE).
-    gui_redraw_requested = 1;
+    gui_request_window_damage(win->x, win->y, win->width, win->height);
+    gui_request_taskbar_redraw();
 
     return win;
 }
@@ -502,6 +572,7 @@ void bring_to_front(window_t* win) {
 
     int index = -1;
     for (int i = 0; i < window_count; i++) {
+        if (windows[i]->focused) gui_request_window_damage(windows[i]->x, windows[i]->y, windows[i]->width, windows[i]->height);
         windows[i]->focused = 0;
         if (windows[i] == win) {
             index = i;
@@ -515,6 +586,8 @@ void bring_to_front(window_t* win) {
     }
     windows[window_count - 1] = moved;
     windows[window_count - 1]->focused = 1;
+    gui_request_window_damage(win->x, win->y, win->width, win->height);
+    gui_request_taskbar_redraw();
 }
 
 // Focus the topmost visible window other than `excluded` (may be NULL).
@@ -587,6 +660,8 @@ void destroy_window(window_t* win) {
         }
     }
 
+    gui_request_window_damage(win->x, win->y, win->width, win->height);
+    gui_request_taskbar_redraw();
     // 1. Free window framebuffer + per-window state page(s)
     if (win->framebuffer) {
         uint32_t size_bytes = win->width * win->height * 4;
@@ -619,9 +694,7 @@ void destroy_window(window_t* win) {
         }
         window_count--;
         sti();
-        // Removing a window exposes whatever was beneath it, so a light
-        // (dirty-window-only) redraw is not enough — request a full repaint.
-        gui_request_full_redraw();
+        // The exposed area was invalidated before freeing the window.
         // If the destroyed window held keyboard focus, hand it to the
         // topmost surviving window (e.g. the terminal behind an app's
         // console) so typing keeps working without a click.
@@ -741,6 +814,7 @@ void reallocate_window_buffer(window_t* win, uint32_t new_w, uint32_t new_h) {
         win->allocated_height = new_h - TITLE_BAR_HEIGHT - 2;
         win->stride = new_w;
     }
+    win->dirty = 1;
     sti();
 
     // Tell an app-owned window its content size changed
@@ -749,12 +823,10 @@ void reallocate_window_buffer(window_t* win, uint32_t new_w, uint32_t new_h) {
     }
 }
 
-void draw_window(window_t* win) {
-    if (!win || !win->visible) return;
-    
-    // SAFETY: Prevent underflow if window is too small
-    if (win->width < 40 || win->height < TITLE_BAR_HEIGHT + 10) return;
-
+// Update each window's backing store once per change, independently of visibility.
+void gui_prepare_window(window_t* win) {
+    if (!win || !win->visible || !win->dirty) return;
+    win->dirty = 0;
     // Rebuild widget UIs into the window framebuffer BEFORE blitting so a
     // single light redraw (no wallpaper) shows the latest content.
     if (win->type == WINDOW_TYPE_CALCULATOR && win->data) {
@@ -793,36 +865,52 @@ void draw_window(window_t* win) {
     } else if (win->type == WINDOW_TYPE_PROPERTIES_DIALOG && win->data) {
         win_fill_rect(win, 0, 0, win->allocated_width, win->allocated_height, COLOR_WHITE);
         draw_properties_dialog_ui(win);
+    } else if (win->type == WINDOW_TYPE_APP_STORE && win->data) {
+        store_draw(win);
     } else if (win->type == WINDOW_TYPE_BROWSER && win->data) {
         browser_draw(win);
     }
+
+}
+
+void draw_window(window_t* win) {
+    if (!win || !win->visible) return;
+
+    // SAFETY: Prevent underflow if window is too small
+    if (win->width < 40 || win->height < TITLE_BAR_HEIGHT + 10) return;
+
+    gui_prepare_window(win);
 
     // Draw window border
     draw_rect(win->x, win->y, win->width, win->height, COLOR_DARK_GRAY);
     
     // Draw title bar
     fill_rect(win->x + 1, win->y + 1, win->width - 2, TITLE_BAR_HEIGHT, 
-              win->focused ? COLOR_DARK_BLUE : COLOR_GRAY);
+              win->focused ? desktop_accent() : (desktop_preferences.high_contrast ? 0x000000 : COLOR_GRAY));
     
     // Draw title
-    draw_string(win->x + 5, win->y + 5, win->title, COLOR_WHITE);
+    draw_ui_string(win->x + 5, win->y + 4, win->title, (win->focused && desktop_preferences.high_contrast) ? COLOR_BLACK : COLOR_WHITE,
+                   win->width > 70 ? win->width - 70 : 0);
 
     // Draw buttons (Right to Left: X, [], _)
     uint32_t btn_x = win->x + win->width - CLOSE_BUTTON_SIZE - CLOSE_BUTTON_MARGIN - 1;
     uint32_t btn_y = win->y + CLOSE_BUTTON_MARGIN + 1;
     
     // X (Close)
-    fill_rect(btn_x, btn_y, CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE, COLOR_RED);
+    fill_rect(btn_x, btn_y, CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE,
+              desktop_hover_matches(btn_x, btn_y) ? 0xFF5555 : COLOR_RED);
     draw_string(btn_x + 4, btn_y + 4, "X", COLOR_WHITE);
     
     // [] (Maximize)
     btn_x -= MAXIMIZE_BUTTON_OFFSET;
-    fill_rect(btn_x, btn_y, CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE, COLOR_DARK_GRAY);
+    fill_rect(btn_x, btn_y, CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE,
+              desktop_hover_matches(btn_x, btn_y) ? 0x596574 : COLOR_DARK_GRAY);
     draw_string(btn_x + 3, btn_y + 4, "[]", COLOR_WHITE);
 
     // _ (Minimize)
     btn_x -= (MINIMIZE_BUTTON_OFFSET - MAXIMIZE_BUTTON_OFFSET);
-    fill_rect(btn_x, btn_y, CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE, COLOR_DARK_GRAY);
+    fill_rect(btn_x, btn_y, CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE,
+              desktop_hover_matches(btn_x, btn_y) ? 0x596574 : COLOR_DARK_GRAY);
     draw_string(btn_x + 4, btn_y + 4, "_", COLOR_WHITE);
     
     // Draw window content (Optimized row-by-row copy with CLIPPING)
@@ -839,42 +927,48 @@ void draw_window(window_t* win) {
         if (content_w > win->allocated_width) content_w = win->allocated_width;
         if (content_h > win->allocated_height) content_h = win->allocated_height;
 
-        for (uint32_t j = 0; j < content_h; j++) {
-            uint32_t target_y = win->y + TITLE_BAR_HEIGHT + 1 + j;
+        uint32_t left = win->x + 1, top = win->y + TITLE_BAR_HEIGHT + 1;
+        uint32_t right = left + content_w, bottom = top + content_h;
+        if (!gui_clip_bounds(&left, &top, &right, &bottom)) {
+            return;
+        }
+        for (uint32_t target_y = top; target_y < bottom; target_y++) {
+            uint32_t j = target_y - (win->y + TITLE_BAR_HEIGHT + 1);
             if (target_y >= screen_height) break; // Vertically off-screen
             
             // Horizontal clipping
-            uint32_t win_start_x = win->x + 1;
+            uint32_t win_start_x = left;
             if (win_start_x >= screen_width) break; // Entirely to the right
             
-            uint32_t copy_width = content_w;
+            uint32_t copy_width = right - left;
             if (win_start_x + copy_width > screen_width) {
                 copy_width = screen_width - win_start_x;
             }
 
             uint8_t* target_row = framebuffer + (target_y * screen_pitch) + (win_start_x * bytes_per_pixel);
-            uint32_t* src_row = &win->framebuffer[j * win->stride];
+            uint32_t* src_row = &win->framebuffer[j * win->stride + left - (win->x + 1)];
 
             if (bytes_per_pixel == 4) {
-                // Optimized fast memcpy for 32bpp
-                memcpy(target_row, src_row, copy_width * 4);
+                pixel_copy_bytes(target_row, src_row, copy_width * 4);
+            } else if (bytes_per_pixel == 3) {
+                pixel_copy_32_to_24(target_row, src_row, copy_width);
             } else {
                 for (uint32_t i = 0; i < copy_width; i++) {
                     uint32_t pix = src_row[i];
-                    for (uint32_t b = 0; b < bytes_per_pixel; b++) {
+                    for (uint32_t b = 0; b < bytes_per_pixel; b++)
                         target_row[b] = (pix >> (b * 8)) & 0xFF;
-                    }
                     target_row += bytes_per_pixel;
                 }
             }
         }
     }
 
-    win->dirty = 0;
+
 }
 
 // Mark a window's content as changed and request a repaint.
 static void gui_mark_window_changed(window_t* win) {
+    if (gui_redraw_in_progress) return;
     if (win) win->dirty = 1;
     gui_redraw_requested = 1;
 }
@@ -884,8 +978,7 @@ void win_set_pixel(window_t* win, uint32_t x, uint32_t y, uint32_t color) {
     if (x < win->allocated_width && y < win->allocated_height) {
         uint32_t packed = vbe_pack_color(color);
         win->framebuffer[y * win->stride + x] = packed;
-        win->dirty = 1;
-        gui_redraw_requested = 1;
+        gui_mark_window_changed(win);
     }
 }
 
@@ -1101,6 +1194,7 @@ static int blit_bmp_region_to_framebuffer(uint8_t* d, uint32_t rx, uint32_t ry, 
     if (x0 >= screen_w || y0 >= screen_h) return 0;
     if (x1 > screen_w) x1 = screen_w;
     if (y1 > screen_h) y1 = screen_h;
+    if (!gui_clip_bounds(&x0, &y0, &x1, &y1)) return 0;
 
     if ((uint32_t)w == screen_w && abs_h == screen_h) {
         for (uint32_t dy = y0; dy < y1; dy++) {
@@ -1156,31 +1250,76 @@ static int blit_bmp_region_to_framebuffer(uint8_t* d, uint32_t rx, uint32_t ry, 
     return 1;
 }
 
-static int draw_bmp_wallpaper(fs_node_t* file) {
-    if (!file || !file->data || file->allocated_size < 54) return 0;
-    return blit_bmp_region_to_framebuffer(file->data, 0, 0, get_screen_width(), get_screen_height());
+// Cache the decoded wallpaper in native pixel format. Allocation failure
+// leaves the original decoder available as a fallback.
+static uint8_t *wallpaper_cache;
+static uint32_t wallpaper_pages, wallpaper_pitch, wallpaper_height;
+static fs_node_t *wallpaper_file;
+static const void *wallpaper_data;
+static uint8_t wallpaper_valid;
+
+void gui_wallpaper_file_changed(const void *file) {
+    if (file == wallpaper_file) wallpaper_valid = 0;
 }
-
+static int draw_cached_wallpaper(fs_node_t *file, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!file || !file->data || file->allocated_size < 54) return 0;
+    uint32_t pitch = get_pitch(), sh = get_screen_height();
+    if (!pitch || !sh || sh > 0xFFFFFFFFu / pitch) return 0;
+    if (wallpaper_file != file || wallpaper_data != file->data ||
+        wallpaper_pitch != pitch || wallpaper_height != sh) wallpaper_valid = 0;
+    wallpaper_file = file; wallpaper_data = file->data;
+    uint32_t bytes = pitch * sh, pages = bytes / PAGE_SIZE + (bytes % PAGE_SIZE != 0);
+    if (wallpaper_cache && wallpaper_pages < pages) {
+        pmm_free_pages(wallpaper_cache, wallpaper_pages);
+        wallpaper_cache = 0; wallpaper_pages = 0; wallpaper_valid = 0;
+    }
+    if (!wallpaper_cache) {
+        wallpaper_cache = pmm_alloc_pages(pages);
+        if (wallpaper_cache) wallpaper_pages = pages;
+    }
+    wallpaper_pitch = pitch; wallpaper_height = sh;
+    if (!wallpaper_cache) return blit_bmp_region_to_framebuffer(file->data, x, y, w, h);
+    if (!wallpaper_valid) {
+        uint8_t *saved_fb = framebuffer, saved_clip = clip_enabled;
+        framebuffer = wallpaper_cache;
+        clip_enabled = 0;
+        wallpaper_valid = blit_bmp_region_to_framebuffer(file->data, 0, 0, get_screen_width(), sh);
+        framebuffer = saved_fb; clip_enabled = saved_clip;
+        if (!wallpaper_valid) return 0;
+    }
+    uint32_t right = x + w, bottom = y + h;
+    if (right < x || bottom < y || !gui_clip_bounds(&x, &y, &right, &bottom)) return 1;
+    uint32_t bpp = get_bytes_per_pixel();
+    for (uint32_t row = y; row < bottom; row++) {
+        uint32_t offset = row * pitch + x * bpp;
+        pixel_copy_bytes(framebuffer + offset, wallpaper_cache + offset, (right - x) * bpp);
+    }
+    return 1;
+}
+static int draw_bmp_wallpaper(fs_node_t* file) {
+    return draw_cached_wallpaper(file, 0, 0, get_screen_width(), get_screen_height());
+}
 void draw_wallpaper_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
-    if (w == 0 || h == 0) return;
-
-    fs_node_t* wallpaper = get_default_wallpaper_file();
-    if (wallpaper && wallpaper->data && blit_bmp_region_to_framebuffer(wallpaper->data, x, y, w, h)) {
+    if (!w || !h) return;
+    if (desktop_preferences.wallpaper) {
+        uint32_t sh=get_screen_height(), end=y+h;
+        if (end<y || end>sh) end=sh;
+        for (uint32_t row=y;row<end;row++) {
+            uint32_t color=desktop_preferences.wallpaper==1 ?
+                (row<sh/2 ? 0x27344F : 0x533B59) : (row<sh/2 ? 0x204B43 : 0x426B47);
+            fill_rect(x,row,w,1,color);
+        }
         return;
     }
-
-    uint32_t screen_h = get_screen_height();
-    uint32_t y0 = y;
-    uint32_t y1 = y + h;
-    if (y1 > screen_h) y1 = screen_h;
-    for (uint32_t dy = y0; dy < y1; dy++) {
-        uint32_t color = 0xF7F5EF;
-        if (dy < screen_h / 2) color = 0xFCFBF8;
-        if (dy >= screen_h - 120) color = 0xEEE7DA;
+    if (draw_cached_wallpaper(get_default_wallpaper_file(), x, y, w, h)) return;
+    uint32_t sh = get_screen_height(), bottom = y + h;
+    if (bottom < y || bottom > sh) bottom = sh;
+    for (uint32_t dy = y; dy < bottom; dy++) {
+        uint32_t color = dy < sh / 2 ? 0xFCFBF8 : 0xF7F5EF;
+        if (dy >= sh - 120) color = 0xEEE7DA;
         fill_rect(x, dy, w, 1, color);
     }
 }
-
 static void draw_fallback_wallpaper(void) {
     uint32_t screen_w = get_screen_width();
     uint32_t screen_h = get_screen_height();
@@ -1193,6 +1332,7 @@ static void draw_fallback_wallpaper(void) {
 }
 
 void draw_desktop() {
+    if (desktop_preferences.wallpaper) { draw_wallpaper_rect(0,0,get_screen_width(),get_screen_height()); return; }
     fs_node_t* wallpaper = get_default_wallpaper_file();
     if (!draw_bmp_wallpaper(wallpaper)) {
         draw_fallback_wallpaper();
@@ -1368,12 +1508,80 @@ void refresh_mouse_cursor() {
     __asm__ volatile("sti");
 }
 
+// Darken only the clipped rectangle, preserving the native pixel layout.
+void gui_blend_black_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t alpha) {
+    if (!alpha || !w || !h || x >= screen_width || y >= screen_height) return;
+    if (alpha > 255) alpha = 255;
+    uint32_t right = w > screen_width - x ? screen_width : x + w;
+    uint32_t bottom = h > screen_height - y ? screen_height : y + h;
+    if (!gui_clip_bounds(&x, &y, &right, &bottom)) return;
+    uint32_t bpp = get_bytes_per_pixel(), pitch = get_pitch(), keep = 255 - alpha;
+    int fast = vbe_is_bgr888();
+    for (uint32_t row = y; row < bottom; row++) {
+        uint8_t *p = framebuffer + row * pitch + x * bpp;
+        for (uint32_t col = x; col < right; col++, p += bpp) {
+            if (fast) {
+                p[0] = (uint8_t)((p[0] * keep + 127) / 255);
+                p[1] = (uint8_t)((p[1] * keep + 127) / 255);
+                p[2] = (uint8_t)((p[2] * keep + 127) / 255);
+            } else {
+                uint32_t c = vbe_unpack_pixel(p, bpp);
+                uint32_t r = (((c >> 16) & 255) * keep + 127) / 255;
+                uint32_t g = (((c >> 8) & 255) * keep + 127) / 255;
+                uint32_t b = ((c & 255) * keep + 127) / 255;
+                uint32_t v = vbe_pack_color((r << 16) | (g << 8) | b);
+                for (uint32_t k = 0; k < bpp; k++) p[k] = (uint8_t)(v >> (k * 8));
+            }
+        }
+    }
+}
+
+// Render a temporary scaled window surface during a transition.
+void gui_draw_window_preview(const uint32_t *src, uint32_t sw, uint32_t sh,
+                             const char *title, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!src || !sw || !sh || w < 2 || h < 2 || x >= screen_width || y >= screen_height) return;
+    uint32_t bar = h / 3 < TITLE_BAR_HEIGHT ? h / 3 : TITLE_BAR_HEIGHT;
+    fill_rect(x, y, w, bar + 1, COLOR_DARK_BLUE);
+    if (w >= 80 && bar >= 16) draw_ui_string(x + 5, y + 3, title, COLOR_WHITE, w - 10);
+    uint32_t left = x, top = y + bar + 1;
+    uint32_t right = w > screen_width - x ? screen_width : x + w;
+    uint32_t bottom = h > screen_height - y ? screen_height : y + h;
+    if (top < bottom && gui_clip_bounds(&left, &top, &right, &bottom)) {
+        uint32_t ch = h - bar - 1, bpp = get_bytes_per_pixel(), pitch = get_pitch();
+        if (ch) for (uint32_t dy = top; dy < bottom; dy++) {
+            uint32_t sy = ((dy - y - bar - 1) * sh) / ch;
+            uint32_t sx = ((left - x) * sw) / w, err = ((left - x) * sw) % w;
+            uint32_t step = sw / w, rem = sw % w;
+            const uint32_t *row = src + sy * sw;
+            uint8_t *out = framebuffer + dy * pitch + left * bpp;
+            for (uint32_t dx = left; dx < right; dx++, out += bpp) {
+                uint32_t p = row[sx];
+                for (uint32_t k = 0; k < bpp; k++) out[k] = (uint8_t)(p >> (k * 8));
+                sx += step; err += rem;
+                if (err >= w) { err -= w; sx++; }
+            }
+        }
+    }
+    draw_rect(x, y, w, h, COLOR_DARK_GRAY);
+}
+
+// Read the position of the cursor most recently painted on the display.
+void gui_get_cursor_position(uint32_t *x, uint32_t *y) {
+    *x = saved_cursor_x;
+    *y = saved_cursor_y;
+}
+
 void begin_gui_redraw() {
+    // The cursor lives on the display surface, never in the back buffer.
+    hide_mouse_cursor();
     gui_redraw_in_progress = 1;
+    if (render_buffer) framebuffer = render_buffer;
     mouse_cursor_drawn_this_cycle = 0;
 }
 
 void end_gui_redraw() {
+    clear_clip_rect();
+    framebuffer = display_buffer;
     gui_redraw_in_progress = 0;
     mouse_refresh_pending = 0;
     refresh_mouse_cursor();
@@ -1794,17 +2002,17 @@ void draw_control_panel_ui(window_t* win) {
     win_draw_string(win, 16, 14, "CONTROL PANEL", COLOR_BLACK);
 
     // Draw tabs
-    const char* tab_names[] = {"SYSTEM", "MOUSE", "SOUND", "DISPLAY", "NETWORK"};
-    uint32_t tab_width = 90;
+    const char* tab_names[] = {"SYSTEM", "MOUSE", "SOUND", "DISPLAY", "NETWORK", "DESKTOP"};
+    uint32_t tab_width = 80;
     uint32_t tab_height = 30;
     uint32_t tab_x = 10;
     uint32_t tab_y = 40;
 
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         uint32_t bg_color = (i == cp->selected_tab) ? 0xFFFFFF : 0xD0D0D0;
         win_fill_rect(win, tab_x + (i * tab_width), tab_y, tab_width - 5, tab_height, bg_color);
         win_draw_rect(win, tab_x + (i * tab_width), tab_y, tab_width - 5, tab_height, COLOR_BLACK);
-        win_draw_string(win, tab_x + (i * tab_width) + 20, tab_y + 10, tab_names[i], COLOR_BLACK);
+        win_draw_string(win, tab_x + (i * tab_width) + 6, tab_y + 10, tab_names[i], COLOR_BLACK);
     }
 
     uint32_t content_y = tab_y + tab_height + 10;
@@ -1929,6 +2137,23 @@ void draw_control_panel_ui(window_t* win) {
         win_draw_string(win, 20, content_y + 50, "Color Depth: 32-bit", COLOR_BLACK);
         win_draw_string(win, 20, content_y + 70, "(Fixed - requires reboot to change)", COLOR_GRAY);
     }
+    else if (cp->selected_tab == 5) {
+        const char* accents[]={"Blue","Teal","Purple","Orange"};
+        const char* walls[]={"Default","Dusk","Forest"};
+        win_draw_string(win,20,content_y,"DESKTOP APPEARANCE",COLOR_BLACK);
+        const char* labels[]={"Accent","Wallpaper","High contrast","Large chrome text","Reduced motion"};
+        for (int i=0;i<5;i++) {
+            uint32_t y=content_y+24+i*32;
+            win_fill_rect(win,20,y,420,28,0xDDDDDD);
+            win_draw_rect(win,20,y,420,28,0x888888);
+            win_draw_string(win,28,y+8,labels[i],COLOR_BLACK);
+            const char* value=i==0 ? accents[desktop_preferences.accent & 3] :
+                i==1 ? walls[desktop_preferences.wallpaper % 3] :
+                (i==2 ? desktop_preferences.high_contrast : i==3 ? desktop_preferences.large_text : desktop_preferences.reduced_motion) ? "On" : "Off";
+            win_draw_string(win,230,y+8,value,COLOR_BLACK);
+            win_draw_string(win,410,y+8,">",COLOR_BLACK);
+        }
+    }
     else if (cp->selected_tab == 4) {
         char ipbuf[20], gwbuf[20], dnsbuf[20];
         network_format_ip(cp->net_ip, ipbuf, 20);
@@ -2003,7 +2228,8 @@ void draw_file_dialog_ui(window_t* win) {
 
     win_fill_rect(win, 0, 0, win->allocated_width, win->allocated_height, 0xF0F0F0);
     
-    const char* title = (fd->mode == 0) ? "OPEN FILE" : "SAVE FILE";
+    const char* title = (fd->mode == 0) ? "OPEN FILE" :
+                        fd->overwrite_handle ? "File exists. Click Yes to replace." : "SAVE FILE";
     win_draw_string(win, 16, 14, title, COLOR_BLACK);
     win_draw_string(win, 16, 26, "Folder:", COLOR_DARK_GRAY);
     win_draw_string(win, 68, 26, (fd->current_dir && fd->current_dir->name[0]) ? fd->current_dir->name : "/", COLOR_BLACK);
@@ -2047,7 +2273,7 @@ void draw_file_dialog_ui(window_t* win) {
     
     // Draw Open/Save and Cancel buttons
     uint32_t btn_y = input_y + 55;
-    const char* btn_text = (fd->mode == 0) ? "Open" : "Save";
+    const char* btn_text = (fd->mode == 0) ? "Open" : fd->overwrite_handle ? "Yes" : "Save";
     
     win_fill_rect(win, win->allocated_width - 120, btn_y, 50, 30, 0x5B8DEF);
     win_draw_rect(win, win->allocated_width - 120, btn_y, 50, 30, COLOR_BLACK);

@@ -93,6 +93,7 @@ void udp_receive_packet(const uint8_t* data, uint16_t length, uint32_t source_ip
     uint16_t src_port = util_ntohs(udp->src_port);
     uint16_t dst_port = util_ntohs(udp->dst_port);
     uint16_t udp_length = util_ntohs(udp->length);
+    if (udp_length < sizeof(udp_header_t) || udp_length > length) return;
 
     udp_handler_t handler = udp_find_handler(dst_port);
     if (handler) {

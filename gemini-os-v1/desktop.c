@@ -1,3 +1,5 @@
+#include "compositor_rect.h"
+#include "pixel_blit.h"
 #include "desktop.h"
 #include "gui.h"
 #include "vesa.h"
@@ -12,6 +14,7 @@
 #include "icon_data.h"
 #include "gemini_exe.h"
 #include "network.h"
+#include "dhcp.h"
 #include "http.h"
 #include "browser.h"
 
@@ -20,7 +23,8 @@ extern volatile uint32_t timer_ticks;
 void terminal_print(window_t* win, const char* s);
 
 // Global variable to track pending deletion for confirmation dialog
-static fs_node_t* pending_delete_node = 0;
+static void launch_delete_confirmation(fs_node_t* node, const char* message);
+static uint32_t approved_launch_handle;
 
 // Get the focused window
 window_t* get_focused_window() {
@@ -65,8 +69,11 @@ desktop_icon_t icons[] = {
     {"COMPUTER", 0, 0, 0, 0, 0, 0},
     {"DOCS", 0, 0, 0, 1, 1, 0},
     {"PICS", 0, 0, 0, 2, 2, 0},
-    {"INSTALLER", 0, 0, 0, 3, 3, 0}
+    {"INSTALLER", 0, 0, 0, 3, 3, 0},
+    {"STUDIO", 0, 0, 0, 4, 4, 0}
 };
+#define DESKTOP_ICON_COUNT ((int)(sizeof(icons) / sizeof(icons[0])))
+#define DESKTOP_STUDIO_ICON 4
 
 // Layout constants
 #define START_MENU_WIDTH 250
@@ -84,6 +91,30 @@ desktop_icon_t icons[] = {
 // Taskbar state
 taskbar_t taskbar = {0, 0, START_BUTTON_WIDTH, START_BUTTON_HEIGHT, 0, 0, 0, 0};
 
+#include "desktop_polish.h"
+#include "app_store.h"
+#include "appget.h"
+desktop_preferences_t desktop_preferences = {0x44534B31u, 0, 0, 0, 0, 0};
+uint32_t desktop_accent(void) {
+    static const uint32_t colors[] = {0x2F80ED,0x16846B,0x8255C7,0xB65C18};
+    return desktop_preferences.high_contrast ? 0xFFFF00 : colors[desktop_preferences.accent & 3];
+}
+static void desktop_preferences_load(void) {
+    fs_node_t* f=fs_find_child(fs_get_root(),"DESKTOP.CFG");
+    if (f && f->data && f->size == sizeof(desktop_preferences)) {
+        desktop_preferences_t p;
+        memcpy(&p,f->data,sizeof(p));
+        if (p.magic == 0x44534B31u && p.accent < 4 && p.wallpaper < 3 &&
+            p.high_contrast < 2 && p.large_text < 2 && p.reduced_motion < 2) desktop_preferences=p;
+    }
+}
+static int desktop_preferences_save(void) {
+    fs_node_t* f=fs_find_child(fs_get_root(),"DESKTOP.CFG");
+    if (!f) f=fs_create_file(fs_get_root(),"DESKTOP.CFG",sizeof(desktop_preferences));
+    if (!f || !f->data || f->allocated_size < sizeof(desktop_preferences)) return 0;
+    memcpy(f->data,&desktop_preferences,sizeof(desktop_preferences));
+    f->size=sizeof(desktop_preferences); fs_mark_dirty(f); return fs_sync()==0;
+}
 static window_t* dragging_window = 0;
 static int dragging_icon_index = -1;
 static int32_t drag_offset_x = 0;
@@ -227,6 +258,8 @@ typedef struct {
     // Scroll: list mode = first visible item index; grid mode = first
     // visible row (items start at scroll*4). Reset on cd/view toggle.
     int scroll;
+    uint8_t sort_mode, context_open;
+    uint32_t context_x, context_y;
     uint8_t esc_state;      // scroll-key escape parsing (ESC [ A/B/5~/6~/H/F)
 } explorer_data_t;
 
@@ -418,6 +451,9 @@ static void settings_capture_from_state(const control_panel_state_t* cp) {
     // Persist resolution choice to global system settings (always persisted)
     system_settings.resolution_width = (uint32_t)cp->resolution_width;
     system_settings.resolution_height = (uint32_t)cp->resolution_height;
+    int network_changed = system_settings.net_ip != cp->net_ip ||
+                          system_settings.net_gateway != cp->net_gateway ||
+                          system_settings.net_dns != cp->net_dns;
     system_settings.net_ip = net_addr_sane(cp->net_ip) ? cp->net_ip : NET_IP_DEFAULT;
     system_settings.net_gateway = net_addr_sane(cp->net_gateway) ? cp->net_gateway : NET_GATEWAY_DEFAULT;
     system_settings.net_dns = net_addr_sane(cp->net_dns) ? cp->net_dns : NET_DNS_DEFAULT;
@@ -427,7 +463,9 @@ static void settings_capture_from_state(const control_panel_state_t* cp) {
     ncfg.gateway = cp->net_gateway;
     ncfg.dns = cp->net_dns;
     ncfg.netmask = IP_ADDR(255, 255, 255, 0);
-    if (net_addr_sane(ncfg.ip) && net_addr_sane(ncfg.gateway) && net_addr_sane(ncfg.dns)) {
+    if (network_changed && net_addr_sane(ncfg.ip) && net_addr_sane(ncfg.gateway) && net_addr_sane(ncfg.dns)) {
+        if (dhcp_persistent_enabled()) dhcp_set_persistent(0);
+        dhcp_stop();
         network_set_config(&ncfg);
         network_apply_config();
     }
@@ -449,12 +487,13 @@ static void settings_save(void) {
 }
 
 static void settings_load(void) {
+    desktop_preferences_load();
     user_profile_load_current();
     fs_node_t* file = find_or_create_system_settings_file();
     if (file && file->data && file->size >= sizeof(system_settings_t)) {
         memcpy(&system_settings, file->data, sizeof(system_settings_t));
         if (system_settings.magic != SYSTEM_SETTINGS_MAGIC) {
-            /* Not our blob — restore factory defaults for every field.
+            /* Not our blob â€” restore factory defaults for every field.
                Previously only magic/version were fixed, so garbage net
                values propagated into net_config at runtime. */
             system_settings.mouse_speed = 6;
@@ -506,6 +545,8 @@ static window_t* find_window_at(uint32_t x, uint32_t y) {
     return 0;
 }
 
+static void launch_studio(void);
+
 static void snap_icon_to_grid(int index) {
     icons[index].x = DESKTOP_GRID_PADDING + (icons[index].grid_x * DESKTOP_GRID_SIZE);
     icons[index].y = DESKTOP_GRID_PADDING + (icons[index].grid_y * DESKTOP_GRID_SIZE);
@@ -530,7 +571,7 @@ void init_desktop() {
     taskbar.volume_popup_open = 0;
     taskbar.start_menu_scroll = 0;
 
-    for (int i = 0; i < 4; i++) snap_icon_to_grid(i);
+    for (int i = 0; i < DESKTOP_ICON_COUNT; i++) snap_icon_to_grid(i);
     uint32_t screen_w = get_screen_width();
     uint32_t screen_h = get_screen_height();
     taskbar.start_button_x = TASKBAR_SIDE_MARGIN + 10;
@@ -543,7 +584,7 @@ void init_desktop() {
     serial_write_string("[desktop] window_count=");
     serial_write_hex((uint32_t)window_count);
     serial_write_string("\r\n");
-    redraw_desktop();
+    gui_request_full_redraw();
 }
 
 volatile uint8_t gui_full_redraw = 0;
@@ -569,85 +610,397 @@ void gui_request_taskbar_redraw(void) {
     gui_redraw_requested = 1;
 }
 
-void redraw_desktop() {
-    hide_mouse_cursor();
-    draw_desktop();
-    draw_desktop_icons();
-    draw_windows();
+// Damage rectangles use screen coordinates. Full repaint is reserved for
+// initialization, wallpaper changes and unclassified legacy requests.
+#define GUI_MAX_DAMAGE 32
+typedef struct { uint32_t x, y, w, h; } gui_damage_t;
+static gui_damage_t damage[GUI_MAX_DAMAGE];
+static int damage_count;
 
-    // Draw terminal/editor cursors
+void gui_request_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    uint32_t sw = get_screen_width(), sh = get_screen_height();
+    if (!w || !h || x >= sw || y >= sh) return;
+    if (w > sw - x) w = sw - x;
+    if (h > sh - y) h = sh - y;
+    // Merge intersecting regions to avoid presenting the same pixels twice.
+    for (int i = 0; i < damage_count; i++) {
+        gui_damage_t *r = &damage[i];
+        if (x < r->x + r->w && r->x < x + w &&
+            y < r->y + r->h && r->y < y + h) {
+            uint32_t right = x + w > r->x + r->w ? x + w : r->x + r->w;
+            uint32_t bottom = y + h > r->y + r->h ? y + h : r->y + r->h;
+            if (x < r->x) r->x = x;
+            if (y < r->y) r->y = y;
+            r->w = right - r->x; r->h = bottom - r->y;
+            extern volatile uint8_t gui_redraw_requested;
+            gui_redraw_requested = 1;
+            return;
+        }
+    }
+    if (damage_count == GUI_MAX_DAMAGE) {
+        gui_full_redraw = 1;
+    } else {
+        damage[damage_count++] = (gui_damage_t){x, y, w, h};
+    }
+    extern volatile uint8_t gui_redraw_requested;
+    gui_redraw_requested = 1;
+}
+// Shadows extend beyond the opaque window bounds.
+void gui_request_window_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    uint32_t sw = get_screen_width(), sh = get_screen_height();
+    if (x >= sw || y >= sh || !w || !h) return;
+    if (w > sw - x) w = sw - x;
+    if (h > sh - y) h = sh - y;
+    uint32_t left = x > 3 ? x - 3 : 0, top = y > 2 ? y - 2 : 0;
+    uint32_t right = x + w, bottom = y + h;
+    right += sw - right < 7 ? sw - right : 7;
+    bottom += sh - bottom < 7 ? sh - bottom : 7;
+    gui_request_damage(left, top, right - left, bottom - top);
+}
+
+static void damage_window(window_t *win) {
+    if (win) gui_request_window_damage(win->x, win->y, win->width, win->height);
+}
+
+static void damage_start_menu(void);
+typedef struct { uint32_t x, y, w, h; } effect_rect_t;
+typedef struct {
+    int active;
+    window_t *window;
+    uint16_t generation;
+    uint32_t start, sw, sh, pages;
+    uint32_t *pixels;
+    char title[32];
+    effect_rect_t from, to, current;
+} window_effect_t;
+static window_effect_t window_effect;
+static int menu_fading;
+static uint32_t menu_fade_start;
+static effect_rect_t hover_rect;
+static int hover_valid;
+extern volatile uint32_t frame_clock_ticks;
+#define EFFECT_TICKS 16u
+
+static effect_rect_t window_rect(window_t *w) {
+    return (effect_rect_t){w->x, w->y, w->width, w->height};
+}
+static void damage_effect(effect_rect_t r) {
+    gui_request_window_damage(r.x, r.y, r.w, r.h);
+}
+static void cancel_window_effect(void) {
+    if (!window_effect.active) return;
+    damage_effect(window_effect.current);
+    damage_effect(window_effect.to);
+    if (window_effect.window && window_effect.window->slot_used &&
+        window_effect.window->generation == window_effect.generation)
+        damage_window(window_effect.window);
+    window_effect.active = 0;
+}
+static int effect_hides_window(window_t *win) {
+    return window_effect.active && window_effect.window == win &&
+           win->generation == window_effect.generation;
+}
+static effect_rect_t tab_rect(window_t *win) {
+    uint32_t x = taskbar.start_button_x + taskbar.start_button_width + 38;
     for (int i = 0; i < window_count; i++) {
-        if (windows[i]->visible && windows[i]->focused) {
-            if (windows[i]->type == WINDOW_TYPE_TERMINAL || windows[i]->type == WINDOW_TYPE_EDITOR) {
-                if ((timer_ticks % 10) < 5) {
-                    uint32_t col = 0, row = 0;
-                    if (windows[i]->type == WINDOW_TYPE_TERMINAL && windows[i]->data) {
-                        terminal_state_t* t = (terminal_state_t*)windows[i]->data;
-                        col = t->cursor_col; row = t->cursor_row;
-                    } else if (windows[i]->type == WINDOW_TYPE_EDITOR && windows[i]->data) {
-                        editor_state_t* e = (editor_state_t*)windows[i]->data;
-                        col = e->cursor_col; row = e->cursor_row;
-                    }
-                    uint32_t cx = windows[i]->x + 1 + col * 8 + 5;
-                    uint32_t cy = windows[i]->y + TITLE_BAR_HEIGHT + 1 + row * 10 + 5;
-                    fill_rect(cx, cy, 2, 10, 0x00FF00);
-                }
+        if (windows[i] == win) break;
+        if (windows[i]->visible || windows[i]->minimized) x += TASKBAR_TAB_WIDTH + 8;
+    }
+    return (effect_rect_t){x, taskbar.start_button_y + 4, TASKBAR_TAB_WIDTH,
+                           taskbar.start_button_height - 8};
+}
+static void start_window_effect(window_t *win, effect_rect_t from, effect_rect_t to) {
+    if (desktop_preferences.reduced_motion || gui_redraw_active() || !win || !win->framebuffer ||
+        !win->allocated_width || !win->allocated_height) return;
+    uint32_t sw = win->allocated_width, sh = win->allocated_height;
+    if (sw > 0xFFFFFFFFu / 4 / sh) return;
+    uint32_t bytes = sw * sh * 4, pages = bytes / PAGE_SIZE + (bytes % PAGE_SIZE != 0);
+    cancel_window_effect();
+    if (pages > window_effect.pages) {
+        if (window_effect.pixels) pmm_free_pages(window_effect.pixels, window_effect.pages);
+        window_effect.pixels = pmm_alloc_pages(pages);
+        window_effect.pages = window_effect.pixels ? pages : 0;
+    }
+    if (!window_effect.pixels) return;
+    for (uint32_t row = 0; row < sh; row++)
+        pixel_copy_bytes(window_effect.pixels + row * sw,
+                         win->framebuffer + row * win->stride, sw * 4);
+    pixel_copy_bytes(window_effect.title, win->title, sizeof(window_effect.title));
+    window_effect.title[31] = 0;
+    window_effect.window = win; window_effect.generation = win->generation;
+    window_effect.sw = sw; window_effect.sh = sh;
+    window_effect.from = from; window_effect.to = to; window_effect.current = from;
+    window_effect.start = frame_clock_ticks; window_effect.active = 1;
+    damage_effect(from); damage_effect(to);
+}
+static void animate_maximize(window_t *win) {
+    effect_rect_t to = win->maximized ?
+        (effect_rect_t){win->old_x, win->old_y, win->old_width, win->old_height} :
+        (effect_rect_t){0, 0, get_screen_width(), get_screen_height() - taskbar.height};
+    start_window_effect(win, window_rect(win), to);
+}
+static uint32_t effect_lerp(uint32_t a, uint32_t b, uint32_t t) {
+    return (uint32_t)((int32_t)a + ((int32_t)b - (int32_t)a) * (int32_t)t / 256);
+}
+static int point_in_rect(uint32_t x, uint32_t y, effect_rect_t r) {
+    return x >= r.x && y >= r.y && x - r.x < r.w && y - r.y < r.h;
+}
+int desktop_hover_matches(uint32_t x, uint32_t y) {
+    return hover_valid && hover_rect.x == x && hover_rect.y == y;
+}
+static int find_hover(uint32_t x, uint32_t y, effect_rect_t *out) {
+    uint32_t sh = get_screen_height(), sw = get_screen_width();
+    effect_rect_t r = {taskbar.start_button_x, taskbar.start_button_y,
+                       taskbar.start_button_width, taskbar.start_button_height};
+    if (point_in_rect(x, y, r)) { *out = r; return 1; }
+    if (taskbar.start_menu_open && sh >= taskbar.height + START_MENU_HEIGHT + 8) {
+        uint32_t mx = TASKBAR_SIDE_MARGIN, my = sh - taskbar.height - START_MENU_HEIGHT - 8;
+        if (x >= mx + 6 && x < mx + START_MENU_WIDTH - 6 && y >= my + 36 && y < my + 36 + 8*32) {
+            uint32_t row = (y - my - 36) / 32;
+            if (row < 8) {
+                *out = (effect_rect_t){mx + 6, my + 36 + row * 32, START_MENU_WIDTH - 12, 28};
+                return 1;
             }
         }
     }
-    
-    draw_taskbar();
-    if (taskbar.start_menu_open) draw_start_menu();
-    refresh_mouse_cursor();
-
-    for (int i = 0; i < window_count; i++) {
-        windows[i]->dirty = 0;
+    if (y >= sh - taskbar.height) {
+        for (int i = 0; i < window_count; i++) {
+            window_t *w = windows[i];
+            if (!w->visible && !w->minimized) continue;
+            r = tab_rect(w);
+            if (r.x + r.w > sw - 138 - TASKBAR_SIDE_MARGIN) break;
+            if (point_in_rect(x, y, r)) { *out = r; return 1; }
+        }
+        return 0;
     }
-    gui_taskbar_dirty = 0;
-    gui_full_redraw = 0;
+    window_t *w = find_window_at(x, y);
+    if (!w || y >= w->y + TITLE_BAR_HEIGHT) return 0;
+    uint32_t bx = w->x + w->width - CLOSE_BUTTON_SIZE - CLOSE_BUTTON_MARGIN - 1;
+    uint32_t by = w->y + CLOSE_BUTTON_MARGIN + 1;
+    for (int i = 0; i < 3; i++) {
+        r = (effect_rect_t){bx, by, CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE};
+        if (point_in_rect(x, y, r)) { *out = r; return 1; }
+        if (i == 0) bx -= MAXIMIZE_BUTTON_OFFSET;
+        else bx -= MINIMIZE_BUTTON_OFFSET - MAXIMIZE_BUTTON_OFFSET;
+    }
+    return 0;
 }
+
+// Called at most once per clock tick or mouse movement.
+#include "desktop_polish.inc"
+
+void desktop_effects_tick(uint32_t now, uint32_t x, uint32_t y) {
+    polish_tick(now,x,y);
+    effect_rect_t next = {0};
+    int valid = find_hover(x, y, &next);
+    if (valid != hover_valid || (valid && (next.x != hover_rect.x || next.y != hover_rect.y))) {
+        if (hover_valid) gui_request_damage(hover_rect.x, hover_rect.y, hover_rect.w, hover_rect.h);
+        hover_valid = valid; hover_rect = next;
+        if (valid) gui_request_damage(next.x, next.y, next.w, next.h);
+    }
+    if (window_effect.active) {
+        uint32_t age = now - window_effect.start;
+        damage_effect(window_effect.current);
+        if (age >= EFFECT_TICKS) cancel_window_effect();
+        else {
+            uint32_t t = age * 256 / EFFECT_TICKS;
+            t = (t * t * (768 - 2 * t)) / (256 * 256); // smoothstep
+            effect_rect_t a = window_effect.from, b = window_effect.to;
+            window_effect.current = (effect_rect_t){effect_lerp(a.x,b.x,t), effect_lerp(a.y,b.y,t),
+                effect_lerp(a.w,b.w,t), effect_lerp(a.h,b.h,t)};
+            damage_effect(window_effect.current);
+        }
+    }
+    if (menu_fading) {
+        if (!taskbar.start_menu_open || now - menu_fade_start >= EFFECT_TICKS) menu_fading = 0;
+        damage_start_menu();
+    }
+}
+
+static void draw_window_shadow(window_t *win) {
+    if (desktop_preferences.high_contrast) return;
+    uint32_t x = win->x, y = win->y, w = win->width, h = win->height;
+    // Three bands give a soft falloff with a small offset.
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t d = i * 2, alpha = 42 - i * 13;
+        gui_blend_black_rect(x + w + d, y + 3, 2, h + d, alpha);
+        gui_blend_black_rect(x + 3, y + h + d, w + d, 2, alpha);
+    }
+}
+// Window surfaces are opaque. Subtract higher windows before copying a
+// lower surface, so moving or overlapping windows cannot leave old pixels.
+#define COMPOSITOR_MAX_PIECES 64
+static int compositor_window_rect(window_t *win, comp_rect_t *r) {
+    uint32_t sw = get_screen_width(), sh = get_screen_height();
+    if (!win || !win->visible || win->minimized || effect_hides_window(win) || win->x >= sw || win->y >= sh) return 0;
+    r->x0 = win->x; r->y0 = win->y;
+    r->x1 = win->x + (win->width < sw - win->x ? win->width : sw - win->x);
+    r->y1 = win->y + (win->height < sh - win->y ? win->height : sh - win->y);
+    return r->x0 < r->x1 && r->y0 < r->y1;
+}
+
+static void compositor_draw_cursor(window_t *win) {
+    if (!win->focused || !win->data || timer_ticks % 10 >= 5) return;
+    uint32_t col, row;
+    if (win->type == WINDOW_TYPE_TERMINAL) {
+        terminal_state_t *t = (terminal_state_t*)win->data;
+        col = t->cursor_col; row = t->cursor_row;
+    } else if (win->type == WINDOW_TYPE_EDITOR) {
+        editor_state_t *e = (editor_state_t*)win->data;
+        col = e->cursor_col; row = e->cursor_row;
+    } else return;
+    fill_rect(win->x + 1 + col * 8 + 5,
+              win->y + TITLE_BAR_HEIGHT + 1 + row * 10 + 5, 2, 10, 0x00FF00);
+}
+
+static void compositor_draw_window(int index, comp_rect_t damage) {
+    window_t *win = windows[index];
+    comp_rect_t bounds, initial;
+    if (!compositor_window_rect(win, &bounds)) return;
+    set_clip_rect(damage.x0, damage.y0, damage.x1 - damage.x0, damage.y1 - damage.y0);
+    draw_window_shadow(win);
+    if (!comp_intersect(bounds, damage, &initial)) return;
+    comp_rect_t pieces[COMPOSITOR_MAX_PIECES], next[COMPOSITOR_MAX_PIECES];
+    int count = 1;
+    pieces[0] = initial;
+    for (int j = index + 1; j < window_count && count; j++) {
+        comp_rect_t cover;
+        if (!compositor_window_rect(windows[j], &cover)) continue;
+        int next_count = 0;
+        for (int k = 0; k < count; k++) {
+            comp_rect_t split[4];
+            int n = comp_subtract(pieces[k], cover, split);
+            if (next_count + n > COMPOSITOR_MAX_PIECES) {
+                // Bounded storage: paint the whole intersection and let the
+                // higher windows cover it in the usual stacking order.
+                pieces[0] = initial; count = 1;
+                goto paint;
+            }
+            for (int m = 0; m < n; m++) next[next_count++] = split[m];
+        }
+        count = next_count;
+        for (int k = 0; k < count; k++) pieces[k] = next[k];
+    }
+paint:
+    for (int k = 0; k < count; k++) {
+        comp_rect_t r = pieces[k];
+        set_clip_rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+        draw_window(win);
+        compositor_draw_cursor(win);
+    }
+}
+
+static void compose_region(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    uint32_t sw = get_screen_width(), sh = get_screen_height();
+    if (x >= sw || y >= sh || !w || !h) return;
+    if (w > sw - x) w = sw - x;
+    if (h > sh - y) h = sh - y;
+    comp_rect_t region = {x, y, x + w, y + h};
+    set_clip_rect(x, y, w, h);
+    draw_desktop();
+    draw_desktop_icons();
+    for (int i = 0; i < window_count; i++) compositor_draw_window(i, region);
+    set_clip_rect(x, y, w, h);
+    draw_polish_overlays();
+    if (window_effect.active) {
+        effect_rect_t r = window_effect.current;
+        gui_draw_window_preview(window_effect.pixels, window_effect.sw, window_effect.sh,
+                                window_effect.title, r.x, r.y, r.w, r.h);
+    }
+    draw_taskbar();
+    if (taskbar.start_menu_open) {
+        draw_start_menu();
+        if (menu_fading) {
+            uint32_t age = frame_clock_ticks - menu_fade_start;
+            uint32_t alpha = age >= EFFECT_TICKS ? 0 : (100 * (EFFECT_TICKS - age)) / EFFECT_TICKS;
+            gui_blend_black_rect(TASKBAR_SIDE_MARGIN, sh - taskbar.height - START_MENU_HEIGHT - 8,
+                                 START_MENU_WIDTH, START_MENU_HEIGHT, alpha);
+        }
+    }
+    clear_clip_rect();
+    gui_present_rect(x, y, w, h);
+}
+void redraw_desktop() { gui_request_full_redraw(); }
 
 // Light redraw: blit dirty/focused windows (+ taskbar when needed).
 // Full redraw: restore wallpaper (close/move/minimize/etc).
 void process_pending_redraw() {
-    if (gui_full_redraw) {
-        redraw_desktop();
-        return;
-    }
-
-    hide_mouse_cursor();
-
-    uint8_t drew_any = 0;
+    // Capture all dirty windows before composing any region.
     for (int i = 0; i < window_count; i++) {
-        if (windows[i]->visible && !windows[i]->minimized && windows[i]->dirty) {
-            draw_window(windows[i]);
-            drew_any = 1;
+        window_t *win = windows[i];
+        if (win->visible && !win->minimized && win->dirty) {
+            damage_window(win);
+            gui_prepare_window(win);
         }
     }
-
-    // If a redraw was requested without dirty flags (legacy callers),
-    // refresh the focused window so typing still appears.
-    if (!drew_any) {
-        window_t* focused = 0;
+    if (gui_taskbar_dirty) {
+        uint32_t sh = get_screen_height();
+        if (sh >= taskbar.height)
+            gui_request_damage(0, sh - taskbar.height, get_screen_width(), taskbar.height);
+    }
+    int full = gui_full_redraw;
+    int count = damage_count;
+    gui_damage_t regions[GUI_MAX_DAMAGE];
+    for (int i = 0; i < count; i++) regions[i] = damage[i];
+    gui_full_redraw = 0;
+    gui_taskbar_dirty = 0;
+    damage_count = 0;
+    if (full) {
+        compose_region(0, 0, get_screen_width(), get_screen_height());
+    } else if (count) {
+        for (int i = 0; i < count; i++)
+            compose_region(regions[i].x, regions[i].y, regions[i].w, regions[i].h);
+    } else {
+        // Legacy callers without damage usually changed the focused window
+        // or the taskbar. Keep their updates local as well.
         for (int i = 0; i < window_count; i++) {
-            if (windows[i]->visible && windows[i]->focused && !windows[i]->minimized) {
-                focused = windows[i];
+            window_t *win = windows[i];
+            if (win->visible && win->focused && !win->minimized) {
+                win->dirty = 1;
+                gui_prepare_window(win);
+                compose_region(win->x, win->y, win->width, win->height);
             }
         }
-        if (focused) {
-            draw_window(focused);
-        }
+        uint32_t sw = get_screen_width(), sh = get_screen_height();
+        if (sh >= taskbar.height)
+            compose_region(0, sh - taskbar.height, sw, taskbar.height);
+        if (taskbar.start_menu_open && sh >= taskbar.height + START_MENU_HEIGHT + 8)
+            compose_region(TASKBAR_SIDE_MARGIN, sh - taskbar.height - START_MENU_HEIGHT - 8,
+                           START_MENU_WIDTH, START_MENU_HEIGHT);
+        if (taskbar.volume_popup_open && sw >= 156 + TASKBAR_SIDE_MARGIN && sh >= taskbar.height + 152)
+            compose_region(sw - 156 - TASKBAR_SIDE_MARGIN, sh - taskbar.height - 152, 156, 140);
     }
-
-    // Taskbar is cheap compared to wallpaper; keep tabs/clock in sync.
-    draw_taskbar();
-    if (taskbar.start_menu_open) draw_start_menu();
-    gui_taskbar_dirty = 0;
-
-    refresh_mouse_cursor();
 }
 
 // Helper forward declarations
+static int explorer_compare(fs_node_t *a, fs_node_t *b, int mode) {
+    if (a->type != b->type) return a->type==FS_DIRECTORY ? -1 : 1;
+    if (mode==1 && a->size != b->size) return a->size < b->size ? -1 : 1;
+    if (mode==2) {
+        int ai=0,bi=0;
+        for (int i=0;a->name[i];i++) if (a->name[i]=='.') ai=i+1;
+        for (int i=0;b->name[i];i++) if (b->name[i]=='.') bi=i+1;
+        int j=0;
+        while (a->name[ai+j] && b->name[bi+j] &&
+               ascii_upper(a->name[ai+j])==ascii_upper(b->name[bi+j])) j++;
+        int d=ascii_upper(a->name[ai+j])-ascii_upper(b->name[bi+j]);
+        if (d) return d;
+    }
+    int i=0;
+    while (a->name[i] && b->name[i] && ascii_upper(a->name[i])==ascii_upper(b->name[i])) i++;
+    return ascii_upper(a->name[i])-ascii_upper(b->name[i]);
+}
+static int explorer_list(explorer_data_t *ed, fs_node_t **items, int max) {
+    int n=fs_list_dir(ed->current_dir,items,max);
+    for (int i=1;i<n;i++) {
+        fs_node_t *v=items[i]; int j=i;
+        while (j>0 && explorer_compare(v,items[j-1],ed->sort_mode)<0) {
+            items[j]=items[j-1]; j--;
+        }
+        items[j]=v;
+    }
+    return n;
+}
 static void update_explorer_view(window_t* win);
 static int handle_installer_click(window_t* win, uint32_t rel_x, uint32_t rel_y);
 static void update_installer_copy(window_t* win);
@@ -678,6 +1031,7 @@ static void file_dialog_save_current(window_t* win, file_dialog_state_t* fd);
 static window_t* task_manager_get_selected_window(task_manager_state_t* tm);
 static void task_manager_restart_selected(window_t* manager_win);
 static void launch_associated_app(fs_node_t* file);
+#include "app_store_ui.inc"
 void snake_update_game(window_t* win);
 void pong_update_game(window_t* win);
 void geometry_dash_update_game(window_t* win);
@@ -722,7 +1076,7 @@ static void bmp_viewer_on_resize(window_t* win) {
 
     int row_bytes = ((bpp * w + 31) / 32) * 4;
     // Full pixel-range check: offset + height*stride must stay inside the
-    // loaded buffer — not just the header offset.
+    // loaded buffer â€” not just the header offset.
     if ((bpp != 24 && bpp != 32) || row_bytes <= 0 ||
         bfOff >= (uint32_t)file->allocated_size ||
         (uint32_t)abs_h > ((uint32_t)file->allocated_size - bfOff) / (uint32_t)row_bytes) {
@@ -787,7 +1141,7 @@ static void draw_embedded_bmp_scaled(const uint8_t* bmp_data, uint32_t x, uint32
     if (w <= 0 || h == 0 || bpp != 32) return;
 
     uint32_t abs_h = (h < 0) ? (uint32_t)(-h) : (uint32_t)h;
-    // bpp is bits-per-pixel (32), not bytes — must match draw_bmp_wallpaper() formula.
+    // bpp is bits-per-pixel (32), not bytes â€” must match draw_bmp_wallpaper() formula.
     uint32_t row_bytes = (((uint32_t)bpp * (uint32_t)w + 31u) / 32u) * 4u;
     const uint8_t* src_base = bmp_data + bfOff;
 
@@ -797,7 +1151,7 @@ static void draw_embedded_bmp_scaled(const uint8_t* bmp_data, uint32_t x, uint32
 
     uint32_t bytes_per_pixel = get_bytes_per_pixel();
     uint32_t pitch = get_pitch();
-    uint8_t* framebuffer = get_framebuffer();
+    uint8_t* framebuffer = gui_render_buffer();
     if (!framebuffer || bytes_per_pixel == 0) return;
 
     uint32_t out_w = (uint32_t)w * scale;
@@ -820,6 +1174,7 @@ static void draw_embedded_bmp_scaled(const uint8_t* bmp_data, uint32_t x, uint32
 
             uint32_t draw_x = x + dx;
             if (draw_x >= screen_w) continue;
+            if (!gui_point_visible(draw_x, draw_y)) continue;
 
             const uint8_t* src_px = src_row + (src_dx * 4);
             uint8_t blue = src_px[0];
@@ -866,7 +1221,7 @@ static void draw_embedded_bmp_fitted(const uint8_t* bmp_data, uint32_t x, uint32
 
     uint32_t bytes_per_pixel = get_bytes_per_pixel();
     uint32_t pitch = get_pitch();
-    uint8_t* framebuffer = get_framebuffer();
+    uint8_t* framebuffer = gui_render_buffer();
     if (!framebuffer || bytes_per_pixel == 0) return;
 
     for (uint32_t dy = 0; dy < out_size; dy++) {
@@ -885,6 +1240,7 @@ static void draw_embedded_bmp_fitted(const uint8_t* bmp_data, uint32_t x, uint32
 
             uint32_t draw_x = x + dx;
             if (draw_x >= screen_w) continue;
+            if (!gui_point_visible(draw_x, draw_y)) continue;
 
             const uint8_t* src_px = src_row + (src_dx * 4);
             uint8_t blue = src_px[0];
@@ -964,6 +1320,9 @@ static void draw_taskbar_icon_fallback(uint8_t type, uint32_t x, uint32_t y, uin
             fill_rect(x + 9, cy - 6, 2, 2, COLOR_WHITE);
             fill_rect(x + 11, cy - 8, 2, 2, COLOR_WHITE);
             break;
+        case WINDOW_TYPE_APP_STORE:
+            draw_string(x + 5, y + 8, "AS", COLOR_WHITE);
+            break;
         case WINDOW_TYPE_TERMINAL:
             draw_string(x + 3, y + 8, ">_", 0x2ED573);
             break;
@@ -1009,17 +1368,27 @@ static const uint8_t* desktop_icon_bitmap(int index) {
 }
 
 void draw_desktop_icon(int index) {
-    if (index < 0 || index >= 4) return;
+    if (index < 0 || index >= DESKTOP_ICON_COUNT) return;
     uint32_t ix = icons[index].x;
     uint32_t iy = icons[index].y;
     uint32_t cell_h = DESKTOP_ICON_SIZE + 24;
 
-    draw_wallpaper_rect(ix, iy, DESKTOP_GRID_SIZE, cell_h);
+    // Wallpaper is already restored by the compositor.
 
     if (icons[index].selected) {
         fill_rect(ix, iy, DESKTOP_GRID_SIZE - 8, DESKTOP_ICON_SIZE + 18, 0x3366FF);
     }
     
+    if (index == DESKTOP_STUDIO_ICON) {
+        // Editor window with a title bar and code prompt.
+        uint32_t x = ix + 17, y = iy + 10;
+        fill_rect(x, y, 78, 58, 0x10253A);
+        fill_rect(x + 2, y + 2, 74, 12, 0x3178C6);
+        fill_rect(x + 7, y + 6, 4, 4, 0xFFFFFF);
+        fill_rect(x + 15, y + 6, 4, 4, 0xA9D5FF);
+        draw_ui_string(x + 13, y + 25, "< / >", 0x77E5C4, 56);
+        fill_rect(x + 13, y + 45, 31, 2, 0x6DA8DF);
+    }
     const uint8_t* icon_data = desktop_icon_bitmap(index);
 
     if (icon_data) {
@@ -1038,12 +1407,16 @@ void draw_desktop_icon(int index) {
     // Center label under the icon
     uint32_t name_len = 0;
     while (icons[index].name[name_len] && name_len < 31) name_len++;
+    uint32_t max_chars = (DESKTOP_GRID_SIZE - 8) / 8;
+    if (name_len > max_chars) name_len = max_chars;
     uint32_t text_w = name_len * 8;
-    uint32_t text_x = ix + (DESKTOP_GRID_SIZE > text_w ? (DESKTOP_GRID_SIZE - text_w) / 2 : 0);
-    draw_string(text_x, iy + DESKTOP_ICON_SIZE + 8, icons[index].name, COLOR_WHITE);
+    uint32_t text_x = ix + (DESKTOP_GRID_SIZE - text_w) / 2;
+    fill_rect(text_x - 3, iy + DESKTOP_ICON_SIZE + 5, text_w + 6, 18,
+              icons[index].selected ? 0x3366FF : 0x252B38);
+    draw_ui_string(text_x, iy + DESKTOP_ICON_SIZE + 7, icons[index].name, COLOR_WHITE, text_w);
 }
 
-void draw_desktop_icons() { for (int i = 0; i < 4; i++) draw_desktop_icon(i); }
+void draw_desktop_icons() { for (int i = 0; i < DESKTOP_ICON_COUNT; i++) draw_desktop_icon(i); }
 
 void draw_taskbar() {
     uint32_t screen_w = get_screen_width();
@@ -1057,7 +1430,7 @@ void draw_taskbar() {
 
     // Floating rounded taskbar with a darker, softer pill-like look.
     fill_rounded_rect(bar_x + 2, bar_y + 3, bar_w, bar_h, bar_radius, 0x06080C);
-    draw_rounded_rect(bar_x, bar_y, bar_w, bar_h, bar_radius, 0x171A22, 0x2F3642);
+    draw_rounded_rect(bar_x, bar_y, bar_w, bar_h, bar_radius, desktop_preferences.high_contrast ? 0x000000 : 0x171A22, desktop_preferences.high_contrast ? 0xFFFF00 : 0x2F3642);
     fill_rect(bar_x + 8, bar_y + 4, bar_w - 16, 2, 0x313743);
     fill_rect(bar_x + bar_radius, bar_y + 1, bar_w - (bar_radius * 2), 1, 0x49515D);
 
@@ -1066,11 +1439,12 @@ void draw_taskbar() {
     uint32_t start_w = taskbar.start_button_width;
     uint32_t start_h = taskbar.start_button_height;
     uint32_t start_radius = min_u32(14, min_u32(start_w / 2, start_h / 2));
-    draw_rounded_rect(start_x, start_y, start_w, start_h, start_radius, 0x2ED573, 0x177A3E);
-    draw_string(start_x + 14, start_y + 14, "START", COLOR_WHITE);
+    draw_rounded_rect(start_x, start_y, start_w, start_h, start_radius,
+                      desktop_hover_matches(start_x, start_y) ? 0x48E58A : 0x2ED573, 0x177A3E);
+    draw_ui_string(start_x + 10, start_y + 11, "START", COLOR_WHITE, 54);
 
     uint32_t tab_w = TASKBAR_TAB_WIDTH;
-    uint32_t tab_x = start_x + start_w + 12;
+    uint32_t tab_x = start_x + start_w + 38;
     uint32_t tab_h = start_h - 8;
     uint32_t tab_y = start_y + 4;
     uint32_t tray_w = 138;
@@ -1083,7 +1457,7 @@ void draw_taskbar() {
         uint32_t tab_color;
         uint32_t border_color;
         if (windows[i]->focused) {
-            tab_color = 0x2F80ED;
+            tab_color = desktop_accent();
             border_color = 0x67A9FF;
         } else if (windows[i]->minimized) {
             tab_color = 0x23262C;
@@ -1095,6 +1469,9 @@ void draw_taskbar() {
 
         if (tab_x + tab_w > screen_w - tray_w - TASKBAR_SIDE_MARGIN) break;
 
+        if (desktop_hover_matches(tab_x, tab_y) && !windows[i]->focused) {
+            tab_color = 0x394658; border_color = 0x657992;
+        }
         draw_rounded_rect(tab_x, tab_y, tab_w, tab_h, min_u32(10, tab_h / 2), tab_color, border_color);
 
         uint32_t icon_x = tab_x + taskbar_icon_pad;
@@ -1106,6 +1483,7 @@ void draw_taskbar() {
             draw_taskbar_icon_fallback(windows[i]->type, icon_x, icon_y, taskbar_icon_size);
         }
 
+        if (windows[i]->focused) fill_rect(tab_x+6,tab_y+tab_h-3,tab_w-12,2,0xFFFFFF);
         if (windows[i]->minimized) {
             fill_rect(icon_x, icon_y + taskbar_icon_size - 3, taskbar_icon_size, 2, 0x9BE7A8);
         }
@@ -1126,7 +1504,7 @@ void draw_taskbar() {
     fill_rect(vol_icon_x + 5, vol_icon_y + 4, 2, 2, COLOR_WHITE);
     fill_rect(vol_icon_x + 7, vol_icon_y + 2, 2, 2, COLOR_WHITE);
 
-    draw_string(tray_x + 22, tray_y + 12, get_system_time(), COLOR_WHITE);
+    draw_ui_string(tray_x + 22, tray_y + 9, get_system_time(), COLOR_WHITE, 110);
 
     uint32_t shell_x = start_x + start_w + 2;
     uint32_t shell_y = start_y + 7;
@@ -1158,54 +1536,94 @@ void draw_taskbar() {
 
 void draw_start_menu() {
     if (!taskbar.start_menu_open) return;
-    uint32_t screen_h = get_screen_height();
-    uint32_t sm_x = TASKBAR_SIDE_MARGIN;
-    uint32_t sm_y = screen_h - taskbar.height - START_MENU_HEIGHT - 8;
-    fill_rect(sm_x, sm_y, START_MENU_WIDTH, START_MENU_HEIGHT, 0xDDDDDD);
-    draw_rect(sm_x, sm_y, START_MENU_WIDTH, START_MENU_HEIGHT, COLOR_BLACK);
-    fill_rect(sm_x, sm_y, 30, START_MENU_HEIGHT, 0x000088);
-    
-    // Draw scroll indicators (FORCE VISIBLE for testing)
-    draw_string(sm_x + 5, sm_y + 10, "UP", COLOR_WHITE);
-    draw_string(sm_x + 5, sm_y + START_MENU_HEIGHT - 20, "DN", COLOR_WHITE);
-    
-    // Menu items
-    const char* items[] = {
-        "1. FILE EXPLORER", "2. TEXT EDITOR", "3. TERMINAL", 
-        "4. CALCULATOR", "5. NOTEPAD", "6. SOUND TEST", 
-        "7. SNAKE", "8. PONG", "9. GEOMETRY DASH", 
-        "10. INSTALLER", "11. SETTINGS", "12. TASK MANAGER",
-        "13. BROWSER", "14. SHUT DOWN", "15. RESTART", "16. OPEN FILE", "17. SAVE FILE"
-    };
-    int total_items = 17;
-    
-    for (int i = 0; i < START_MENU_MAX_VISIBLE_ITEMS; i++) {
-        int idx = i + taskbar.start_menu_scroll;
-        if (idx >= total_items) break;
-        
-        uint32_t item_y = sm_y + 10 + (i * START_MENU_ITEM_HEIGHT);
-        uint32_t text_color = (idx >= 13) ? COLOR_RED : COLOR_BLACK;
-        draw_string(sm_x + 40, item_y, items[idx], text_color);
-    }
-    
-    if (taskbar.start_menu_scroll + START_MENU_MAX_VISIBLE_ITEMS < total_items) {
-        // Already drawn above for testing
+    uint32_t x=TASKBAR_SIDE_MARGIN, y=get_screen_height()-taskbar.height-START_MENU_HEIGHT-8;
+    fill_rect(x,y,START_MENU_WIDTH,START_MENU_HEIGHT,0xDDDDDD);
+    draw_rect(x,y,START_MENU_WIDTH,START_MENU_HEIGHT,desktop_preferences.high_contrast ? 0xFFFF00 : 0x222222);
+    fill_rect(x+6,y+5,START_MENU_WIDTH-12,26,0xFFFFFF);
+    draw_rect(x+6,y+5,START_MENU_WIDTH-12,26,desktop_accent());
+    draw_ui_string(x+12,y+11,start_query[0] ? start_query : "Search applications",0x222222,START_MENU_WIDTH-24);
+    for (int row=0;row<8;row++) {
+        int item=start_item_at(row+taskbar.start_menu_scroll);
+        if (item<0) break;
+        uint32_t ry=y+36+row*32;
+        if (desktop_hover_matches(x+6,ry) || (start_keyboard_selected && row==0))
+            fill_rounded_rect(x+6,ry,START_MENU_WIDTH-12,28,4,0xB8CBE5);
+        char name[32];
+        draw_ui_string(x+14,ry+6,start_item_label(item,name,sizeof(name)),(item==13 || item==14) ? 0x992222 : 0x111111,START_MENU_WIDTH-28);
     }
 }
 
+static void damage_start_menu(void) {
+    uint32_t sh = get_screen_height();
+    if (sh >= taskbar.height + START_MENU_HEIGHT + 8)
+        gui_request_damage(TASKBAR_SIDE_MARGIN, sh - taskbar.height - START_MENU_HEIGHT - 8,
+                           START_MENU_WIDTH, START_MENU_HEIGHT);
+    gui_request_taskbar_redraw();
+}
 void clear_start_menu() {
     taskbar.start_menu_open = 0;
-    redraw_desktop();
+    damage_start_menu();
+}
+
+static int explorer_hit(window_t *win, explorer_data_t *ed, uint32_t x, uint32_t y) {
+    fs_node_t *items[FS_MAX_CHILDREN]; int n=explorer_list(ed,items,FS_MAX_CHILDREN);
+    if (ed->view_mode) {
+        if (y<75) return -1;
+        int i=ed->scroll+(y-75)/22;
+        return i<n ? i : -1;
+    }
+    if (y<50 || x<20) return -1;
+    unsigned col=(x-20)/EXPLORER_GRID_W;
+    if (col>=4) return -1;
+    int i=ed->scroll*4+(int)((y-50)/EXPLORER_GRID_H)*4+col;
+    return i<n ? i : -1;
+}
+static int explorer_context(uint32_t x,uint32_t y) {
+    window_t *w=find_window_at(x,y);
+    if (!w || w->type!=WINDOW_TYPE_EXPLORER || !w->data ||
+        x<=w->x || y<=w->y+TITLE_BAR_HEIGHT) return 0;
+    explorer_data_t *ed=w->data;
+    uint32_t rx=x-w->x-1, ry=y-w->y-TITLE_BAR_HEIGHT-1;
+    int i=explorer_hit(w,ed,rx,ry);
+    fs_node_t *items[FS_MAX_CHILDREN]; int n=explorer_list(ed,items,FS_MAX_CHILDREN);
+    if (i<0 || i>=n || w->allocated_width<134 || w->allocated_height<68) return 0;
+    bring_to_front(w); ed->selected_node=items[i]; ed->context_open=1;
+    ed->context_x=rx < w->allocated_width-134 ? rx : w->allocated_width-134;
+    ed->context_y=ry < w->allocated_height-68 ? ry : w->allocated_height-68;
+    update_explorer_view(w); gui_request_window_redraw(w); return 1;
+}
+int desktop_explorer_context(void) {
+    window_t *w=get_focused_window();
+    if (!w || w->type!=WINDOW_TYPE_EXPLORER || !w->data ||
+        w->allocated_width<146 || w->allocated_height<124) return 0;
+    explorer_data_t *ed=w->data;
+    if (!ed->selected_node || !fs_node_valid(ed->selected_node)) {
+        fs_node_t *items[FS_MAX_CHILDREN];
+        if (explorer_list(ed,items,FS_MAX_CHILDREN)<=0) return 0;
+        ed->selected_node=items[0];
+    }
+    ed->context_open=1; ed->context_x=12; ed->context_y=50;
+    update_explorer_view(w); gui_request_window_redraw(w);
+    return 1;
 }
 
 int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
+    if (button == MOUSE_LEFT && polish_click(x,y)) return 1;
+    if (button == MOUSE_RIGHT) return explorer_context(x,y);
     if (button != MOUSE_LEFT) return 0;
     uint32_t screen_w = get_screen_width();
     uint32_t screen_h = get_screen_height();
 
-    window_t* win = find_window_at(x, y);
+    if (!gui_redraw_active()) cancel_window_effect();
+    uint32_t menu_y = screen_h >= taskbar.height + START_MENU_HEIGHT + 8 ?
+        screen_h - taskbar.height - START_MENU_HEIGHT - 8 : 0;
+    int over_overlay = y >= screen_h - taskbar.height ||
+        (taskbar.start_menu_open && x >= TASKBAR_SIDE_MARGIN &&
+         x < TASKBAR_SIDE_MARGIN + START_MENU_WIDTH && y >= menu_y && y < menu_y + START_MENU_HEIGHT);
+    window_t* win = over_overlay ? 0 : find_window_at(x, y);
     if (win) {
         bring_to_front(win);
+        gui_request_window_redraw(win);
         win = windows[window_count - 1];
         
         uint32_t btn_x = win->x + win->width - CLOSE_BUTTON_SIZE - CLOSE_BUTTON_MARGIN - 1;
@@ -1214,12 +1632,13 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
         // Close
         if (x >= btn_x && x < btn_x + CLOSE_BUTTON_SIZE && y >= btn_y && y < btn_y + CLOSE_BUTTON_SIZE) {
             void destroy_window(window_t*); destroy_window(win);
-            gui_request_full_redraw();
             return 1;
         }
         // Maximize
         btn_x -= MAXIMIZE_BUTTON_OFFSET;
         if (x >= btn_x && x < btn_x + CLOSE_BUTTON_SIZE && y >= btn_y && y < btn_y + CLOSE_BUTTON_SIZE) {
+            animate_maximize(win);
+            damage_window(win);
             if (win->maximized) {
                 win->x = win->old_x; win->y = win->old_y; win->width = win->old_width; win->height = win->old_height;
                 win->maximized = 0;
@@ -1233,15 +1652,18 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             // Let the window re-render itself if it provides a resize callback
             if (win->on_resize) win->on_resize(win);
             else if (win->type == WINDOW_TYPE_EXPLORER) update_explorer_view(win);
-            gui_request_full_redraw();
+            damage_window(win);
+            gui_request_taskbar_redraw();
             return 1;
         }
         // Minimize
         btn_x -= (MINIMIZE_BUTTON_OFFSET - MAXIMIZE_BUTTON_OFFSET);
         if (x >= btn_x && x < btn_x + CLOSE_BUTTON_SIZE && y >= btn_y && y < btn_y + CLOSE_BUTTON_SIZE) {
+            start_window_effect(win, window_rect(win), tab_rect(win));
+            damage_window(win);
             win->visible = 0; win->minimized = 1; win->focused = 0;
             gui_refocus_topmost(win);   // keep keystrokes landing somewhere
-            gui_request_full_redraw();
+            gui_request_taskbar_redraw();
             return 1;
         }
 
@@ -1314,12 +1736,14 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             last_click_y = y;
             
             if (is_double_click) {
+                animate_maximize(win);
+                damage_window(win);
                 // Toggle maximize/restore
                 if (win->maximized) {
                     win->x = win->old_x; win->y = win->old_y; win->width = win->old_width; win->height = win->old_height;
                     win->maximized = 0;
                 } else {
-                    win->old_x = win->x; win->old_y = win->y; win->old_width = win->width; win->height = win->height;
+                    win->old_x = win->x; win->old_y = win->y; win->old_width = win->width; win->old_height = win->height;
                     uint32_t screen_w = get_screen_width();
                     uint32_t screen_h = get_screen_height();
                     win->x = 0; win->y = 0; win->width = screen_w; win->height = screen_h - taskbar.height;
@@ -1384,6 +1808,43 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             uint32_t rel_x = x - win->x - 1; uint32_t rel_y = y - win->y - TITLE_BAR_HEIGHT - 1;
             explorer_data_t* ed = (explorer_data_t*)win->data;
             
+            if (ed->context_open) {
+                uint32_t cx=ed->context_x, cy=ed->context_y;
+                ed->context_open=0;
+                if (rel_x>=cx && rel_x<cx+132 && rel_y>=cy && rel_y<cy+66 && ed->selected_node && fs_node_valid(ed->selected_node)) {
+                    fs_node_t *node=ed->selected_node;
+                    if (rel_y<cy+22) {
+                        if (node->type==FS_DIRECTORY) { ed->current_dir=node; ed->scroll=0; ed->selected_node=0; }
+                        else launch_associated_app(node);
+                    } else if (rel_y<cy+44) launch_properties_dialog(node);
+                    else {
+                        launch_delete_confirmation(node, "Delete selected item?");
+                    }
+                    update_explorer_view(win); return 1;
+                }
+                update_explorer_view(win);
+            }
+            if (rel_y<25 && rel_x<win->allocated_width-40 && ed->current_dir) {
+                fs_node_t *parts[16]; int n=0;
+                for (fs_node_t *p=ed->current_dir;p && n<16;p=p->parent>=0 ? fs_get_node(p->parent) : 0)
+                    parts[n++]=p;
+                uint32_t bx=5;
+                for (int i=n-1;i>=0;i--) {
+                    const char *name=parts[i]->parent<0 ? "Root" : parts[i]->name;
+                    uint32_t len=0; while (name[len] && len<20) len++;
+                    if (bx+len*8+12>=win->allocated_width-42) break;
+                    if (rel_x>=bx && rel_x<bx+len*8+4) {
+                        ed->current_dir=parts[i]; ed->selected_node=0; ed->scroll=0;
+                        update_explorer_view(win); return 1;
+                    }
+                    bx+=len*8+4+(i ? 12 : 0);
+                }
+                return 1;
+            }
+            if (rel_y>=28 && rel_y<46 && rel_x>=190 && rel_x<246) {
+                ed->sort_mode=(ed->sort_mode+1)%3; ed->scroll=0;
+                update_explorer_view(win); return 1;
+            }
             // View toggle button
             uint32_t view_btn_x = win->allocated_width - 40;
             if (rel_x >= view_btn_x && rel_x < view_btn_x + 35 && rel_y >= 2 && rel_y < 22) {
@@ -1414,12 +1875,11 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
                 } else if (rel_x >= 5 + (op_btn_w + op_spacing) * 2 && rel_x < 5 + (op_btn_w + op_spacing) * 3) {
                     if (ed->selected_node) {
                         // Show confirmation dialog before deleting
-                        pending_delete_node = ed->selected_node;
                         char confirm_msg[128];
                         util_strlcpy(confirm_msg, "Delete ", sizeof(confirm_msg));
                         util_strlcat(confirm_msg, ed->selected_node->name, sizeof(confirm_msg));
                         util_strlcat(confirm_msg, "?", sizeof(confirm_msg));
-                        launch_confirm_dialog(confirm_msg);
+                        launch_delete_confirmation(ed->selected_node, confirm_msg);
                     }
                     return 1;
                 } else if (rel_x >= 5 + (op_btn_w + op_spacing) * 3 && rel_x < 5 + (op_btn_w + op_spacing) * 4) {
@@ -1431,7 +1891,7 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             }
 
             fs_node_t* children[FS_MAX_CHILDREN];
-            int count = fs_list_dir(ed->current_dir, children, FS_MAX_CHILDREN);
+            int count = explorer_list(ed, children, FS_MAX_CHILDREN);
 
             if (ed->view_mode == 1) { // List mode
                 uint32_t row_y = 50 + 25;
@@ -1592,9 +2052,9 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             
             // Handle tab clicks
             uint32_t tab_y = 40;
-            uint32_t tab_width = 100;
+            uint32_t tab_width = 80;
             if (rel_y >= tab_y && rel_y < tab_y + 30) {
-                for (int i = 0; i < 5; i++) {
+                for (int i = 0; i < 6; i++) {
                     uint32_t tab_x = 10 + (i * tab_width);
                     if (rel_x >= tab_x && rel_x < tab_x + tab_width - 5) {
                         cp->selected_tab = i;
@@ -1608,6 +2068,21 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             
             uint32_t content_y = tab_y + 40;
 
+            if (cp->selected_tab == 5 && rel_x >= 20 && rel_x < 440 &&
+                rel_y >= content_y+24 && rel_y < content_y+184) {
+                unsigned row=(rel_y-content_y-24)/32;
+                if (row==0) desktop_preferences.accent=(desktop_preferences.accent+1)%4;
+                else if (row==1) desktop_preferences.wallpaper=(desktop_preferences.wallpaper+1)%3;
+                else if (row==2) desktop_preferences.high_contrast ^= 1;
+                else if (row==3) desktop_preferences.large_text ^= 1;
+                else if (row==4) desktop_preferences.reduced_motion ^= 1;
+                else return 1;
+                if (desktop_preferences_save()) desktop_notify("Desktop settings","Preferences saved.");
+                else desktop_notify("Desktop settings","Could not save preferences.");
+                if (desktop_preferences.reduced_motion) { cancel_window_effect(); menu_fading=0; }
+                gui_request_full_redraw();
+                return 1;
+            }
             // Handle System tab controls (startup app selection)
             if (cp->selected_tab == 0) {
                 // Left button: change selection backwards
@@ -1751,6 +2226,8 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             }
         }
 
+        if (win->type == WINDOW_TYPE_APP_STORE && win->data)
+            return store_click(win, x - win->x - 1, y - win->y - TITLE_BAR_HEIGHT - 1);
         if (win->type == WINDOW_TYPE_BROWSER && win->data) {
             uint32_t rel_x = x - win->x - 1;
             uint32_t rel_y = y - win->y - TITLE_BAR_HEIGHT - 1;
@@ -1836,11 +2313,19 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
                 win->visible = 0;
                 extern volatile uint8_t gui_redraw_requested; gui_redraw_requested = 1;
                 
+                if (cd->launch_handle) {
+                    fs_node_t* file = fs_node_from_handle(cd->launch_handle);
+                    if (file) {
+                        approved_launch_handle = cd->launch_handle;
+                        launch_associated_app(file);
+                        approved_launch_handle = 0;
+                    }
+                    return 1;
+                }
                 // Perform the deletion if there's a pending node
-                if (pending_delete_node) {
-                    fs_delete(pending_delete_node);
-                    fs_sync();
-                    pending_delete_node = 0;
+                if (cd->delete_handle) {
+                    fs_node_t* node = fs_node_from_handle(cd->delete_handle);
+                    if (node && fs_delete(node) == 0) fs_sync();
                     // Refresh the explorer view
                     for (int i = 0; i < window_count; i++) {
                         if (windows[i]->type == WINDOW_TYPE_EXPLORER && windows[i]->visible) {
@@ -1866,8 +2351,13 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
     uint32_t tray_y = screen_h - taskbar.height + 8;
     if (x >= tray_x + 8 && x < tray_x + 24 && y >= tray_y + 4 && y < tray_y + 20) {
         taskbar.volume_popup_open = !taskbar.volume_popup_open;
-        if (taskbar.volume_popup_open) taskbar.start_menu_open = 0;
-        extern volatile uint8_t gui_redraw_requested; gui_redraw_requested = 1;
+        if (taskbar.start_menu_open) {
+            taskbar.start_menu_open = 0;
+            damage_start_menu();
+        }
+        gui_request_damage(screen_w - 156 - TASKBAR_SIDE_MARGIN,
+                           screen_h - taskbar.height - 152, 156, 140);
+        gui_request_taskbar_redraw();
         return 1;
     }
     
@@ -1879,7 +2369,8 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
         uint32_t popup_y = screen_h - taskbar.height - popup_h - 12;
         if (!(x >= popup_x && x < popup_x + popup_w && y >= popup_y && y < popup_y + popup_h)) {
             taskbar.volume_popup_open = 0;
-            gui_request_full_redraw();
+            gui_request_damage(popup_x, popup_y, popup_w, popup_h);
+            gui_request_taskbar_redraw();
             return 1;
         }
     }
@@ -1893,19 +2384,19 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             if (x < sm_x + 30) {
                 if (y < sm_y + 30 && taskbar.start_menu_scroll > 0) {
                     taskbar.start_menu_scroll--;
-                    extern volatile uint8_t gui_redraw_requested; gui_redraw_requested = 1;
+                    damage_start_menu();
                     return 1;
                 }
-                if (y > sm_y + START_MENU_HEIGHT - 30 && taskbar.start_menu_scroll + START_MENU_MAX_VISIBLE_ITEMS <= 16) {
+                if (y > sm_y + START_MENU_HEIGHT - 30 && start_item_at(taskbar.start_menu_scroll + 8) >= 0) {
                     taskbar.start_menu_scroll++;
-                    extern volatile uint8_t gui_redraw_requested; gui_redraw_requested = 1;
+                    damage_start_menu();
                     return 1;
                 }
             }
             
-            uint32_t visible_item = (y - sm_y - 10) / START_MENU_ITEM_HEIGHT;
-            uint32_t item = visible_item + taskbar.start_menu_scroll;
-            
+            if (y < sm_y+36 || y >= sm_y+36+8*32) return 1;
+            int item=start_item_at((y-sm_y-36)/32+taskbar.start_menu_scroll);
+            if (item<0) return 1;
             if (item == 0) launch_file_explorer(fs_get_root());
             else if (item == 1) launch_text_editor(NULL);
             else if (item == 2) launch_terminal();
@@ -1923,9 +2414,20 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             else if (item == 14) power_restart();
             else if (item == 15) launch_file_dialog(0);
             else if (item == 16) launch_file_dialog(1);
+            else if (item == 17) launch_app_store();
+            else if (item == 18) launch_studio();
+            else if (item >= START_STORE_BASE) {
+                fs_node_t *file = start_store_file(item);
+                if (file) {
+                    serial_write_string("START: opening Store app ");
+                    serial_write_string(file->name);
+                    serial_write_string("\r\n");
+                    launch_associated_app(file);
+                }
+            }
             
             taskbar.start_menu_open = 0;
-            gui_request_full_redraw();
+            damage_start_menu();
             return 1;
         }
         }
@@ -1935,12 +2437,12 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
         if (x >= taskbar.start_button_x && x < taskbar.start_button_x + taskbar.start_button_width &&
             y >= taskbar.start_button_y && y < taskbar.start_button_y + taskbar.start_button_height) {
             taskbar.start_menu_open = !taskbar.start_menu_open;
+            start_query[0]=0; taskbar.start_menu_scroll=0;
             if (taskbar.start_menu_open) {
                 taskbar.volume_popup_open = 0;
-                extern volatile uint8_t gui_redraw_requested; gui_redraw_requested = 1;
-            } else {
-                gui_request_full_redraw();
-            }
+                menu_fading = !desktop_preferences.reduced_motion; menu_fade_start = frame_clock_ticks;
+            } else menu_fading = 0;
+            damage_start_menu();
             return 1;
         }
         // Terminal button (at x=70)
@@ -1952,7 +2454,7 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
             extern volatile uint8_t gui_redraw_requested; gui_redraw_requested = 1;
             return 1;
         }
-        uint32_t tab_x = taskbar.start_button_x + taskbar.start_button_width + 12;
+        uint32_t tab_x = taskbar.start_button_x + taskbar.start_button_width + 38;
         uint32_t tab_y = taskbar.start_button_y + 4;
         uint32_t tab_w = TASKBAR_TAB_WIDTH;
         uint32_t tab_h = taskbar.start_button_height - 8;
@@ -1963,17 +2465,21 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
                 // Toggle minimize/restore on click
                 if (windows[i]->visible && windows[i]->focused && !windows[i]->minimized) {
                     // Window is focused and visible - minimize it
+                    start_window_effect(windows[i], window_rect(windows[i]), tab_rect(windows[i]));
+                    damage_window(windows[i]);
                     windows[i]->visible = 0;
                     windows[i]->minimized = 1;
                     windows[i]->focused = 0;
                     gui_refocus_topmost(windows[i]);
-                    gui_request_full_redraw();
+                    gui_request_taskbar_redraw();
                 } else {
                     // Restore and bring to front
+                    start_window_effect(windows[i], tab_rect(windows[i]), window_rect(windows[i]));
                     windows[i]->visible = 1;
                     windows[i]->minimized = 0;
                     bring_to_front(windows[i]);
-                    gui_request_full_redraw();
+                    damage_window(windows[i]);
+                    gui_request_taskbar_redraw();
                 }
                 extern volatile uint8_t gui_redraw_requested; gui_redraw_requested = 1;
                 return 1;
@@ -1982,7 +2488,7 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
         }
     }
     
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < DESKTOP_ICON_COUNT; i++) {
         if (x >= icons[i].x && x < icons[i].x + DESKTOP_GRID_SIZE && y >= icons[i].y && y < icons[i].y + DESKTOP_GRID_SIZE) {
             icons[i].selected = 1; dragging_icon_index = i;
             drag_offset_x = (int32_t)x - (int32_t)icons[i].x; drag_offset_y = (int32_t)y - (int32_t)icons[i].y;
@@ -1990,8 +2496,9 @@ int handle_mouse_click(uint32_t x, uint32_t y, uint8_t button) {
                 case 0: launch_file_explorer(fs_get_root()); break;
                 case 1: launch_text_editor(NULL); break;
                 case 3: launch_installer(); break;
+                case DESKTOP_STUDIO_ICON: launch_studio(); break;
             }
-            gui_request_full_redraw();
+            gui_request_damage(icons[i].x, icons[i].y, DESKTOP_GRID_SIZE, DESKTOP_GRID_SIZE);
             return 1;
         }
     }
@@ -2028,7 +2535,7 @@ int handle_mouse_drag(uint32_t x, uint32_t y) {
     if (resizing_window) {
         int32_t dx = (int32_t)x - resize_start_x;
         int32_t dy = (int32_t)y - resize_start_y;
-        // Compute in signed space — uint32 underflows to a huge size.
+        // Compute in signed space â€” uint32 underflows to a huge size.
         int32_t nw = (int32_t)resize_start_width;
         int32_t nh = (int32_t)resize_start_height;
         int32_t new_x = (int32_t)resizing_window->x;
@@ -2058,6 +2565,7 @@ int handle_mouse_drag(uint32_t x, uint32_t y) {
         uint32_t new_width = (uint32_t)nw;
         uint32_t new_height = (uint32_t)nh;
         
+        damage_window(resizing_window);
         // Apply new dimensions
         if (resize_edge == 4) {
             resizing_window->x = new_x;
@@ -2076,67 +2584,26 @@ int handle_mouse_drag(uint32_t x, uint32_t y) {
             if (resizing_window->on_resize) resizing_window->on_resize(resizing_window);
             else if (resizing_window->type == WINDOW_TYPE_EXPLORER) update_explorer_view(resizing_window);
             
-            gui_request_full_redraw();
+            damage_window(resizing_window);
         }
         return 1;
     }
     
     if (dragging_window) {
-        // Compute in signed space — dragging left/above the grab offset must
+        // Compute in signed space â€” dragging left/above the grab offset must
         // clamp to the screen, not wrap x/y to ~0xFFFFFFFF and scribble the
         // framebuffer at garbage offsets.
         int32_t nx = (int32_t)x - drag_offset_x;
         int32_t ny = (int32_t)y - drag_offset_y;
         if (nx < 0) nx = 0;
         if (ny < 0) ny = 0;
+        damage_window(dragging_window);
         dragging_window->x = (uint32_t)nx;
         dragging_window->y = (uint32_t)ny;
         
-        // Window snapping detection (Aero Snap)
-        uint32_t screen_w = get_screen_width();
-        uint32_t screen_h = get_screen_height();
-        uint32_t snap_threshold = 20;
-        
-        // Snap to left edge (fill left half)
-        if (dragging_window->x < snap_threshold) {
-            dragging_window->x = 0;
-            dragging_window->y = 0;
-            dragging_window->width = screen_w / 2;
-            dragging_window->height = screen_h - taskbar.height;
-            void reallocate_window_buffer(window_t*, uint32_t, uint32_t);
-            reallocate_window_buffer(dragging_window, dragging_window->width, dragging_window->height);
-            if (dragging_window->on_resize) dragging_window->on_resize(dragging_window);
-            else if (dragging_window->type == WINDOW_TYPE_EXPLORER) update_explorer_view(dragging_window);
-        }
-        // Snap to right edge (fill right half)
-        else if (dragging_window->x + dragging_window->width > screen_w - snap_threshold) {
-            dragging_window->x = screen_w / 2;
-            dragging_window->y = 0;
-            dragging_window->width = screen_w / 2;
-            dragging_window->height = screen_h - taskbar.height;
-            void reallocate_window_buffer(window_t*, uint32_t, uint32_t);
-            reallocate_window_buffer(dragging_window, dragging_window->width, dragging_window->height);
-            if (dragging_window->on_resize) dragging_window->on_resize(dragging_window);
-            else if (dragging_window->type == WINDOW_TYPE_EXPLORER) update_explorer_view(dragging_window);
-        }
-        // Snap to top edge (maximize)
-        else if (dragging_window->y < snap_threshold) {
-            dragging_window->old_x = dragging_window->x;
-            dragging_window->old_y = dragging_window->y;
-            dragging_window->old_width = dragging_window->width;
-            dragging_window->old_height = dragging_window->height;
-            dragging_window->x = 0;
-            dragging_window->y = 0;
-            dragging_window->width = screen_w;
-            dragging_window->height = screen_h - taskbar.height;
-            dragging_window->maximized = 1;
-            void reallocate_window_buffer(window_t*, uint32_t, uint32_t);
-            reallocate_window_buffer(dragging_window, dragging_window->width, dragging_window->height);
-            if (dragging_window->on_resize) dragging_window->on_resize(dragging_window);
-            else if (dragging_window->type == WINDOW_TYPE_EXPLORER) update_explorer_view(dragging_window);
-        }
-        
-        gui_request_full_redraw();
+        uint32_t sw=get_screen_width();
+        set_snap_kind(y < 16 ? 3 : x < 16 ? 1 : x >= sw-16 ? 2 : 0);
+        damage_window(dragging_window);
         return 1;
     }
     return 0;
@@ -2172,19 +2639,24 @@ int handle_mouse_release(uint32_t x, uint32_t y, uint8_t btn) {
     }
 
     // Stop any dragging or resizing
+    if (dragging_window && snap_kind) commit_snap(dragging_window);
+    set_snap_kind(0);
     dragging_window = 0;
     resizing_window = 0;
     resize_edge = 0;
     dragging_file_source = 0;
     dragging_file_node = 0;
     
-    if (dragging_icon_index >= 0 && dragging_icon_index < 4) {
+    if (dragging_icon_index >= 0 && dragging_icon_index < DESKTOP_ICON_COUNT) {
         icons[dragging_icon_index].selected = 0;
     }
     dragging_icon_index = -1;
     // Ensure no icon remains selected
-    for (int i = 0; i < 4; i++) icons[i].selected = 0;
-    gui_request_full_redraw();
+    for (int i = 0; i < DESKTOP_ICON_COUNT; i++) {
+        if (icons[i].selected)
+            gui_request_damage(icons[i].x, icons[i].y, DESKTOP_GRID_SIZE, DESKTOP_GRID_SIZE);
+        icons[i].selected = 0;
+    }
     return 1;
 }
 
@@ -2241,11 +2713,18 @@ static void update_explorer_view(window_t* win) {
     win_fill_rect(win, 0, 0, win->allocated_width, 25, 0xDDDDDD);
     win_draw_rect(win, 0, 0, win->allocated_width, 25, COLOR_BLACK);
 
-    win_draw_string(win, 5, 8, "PATH:", COLOR_BLACK);
-    if (ed->current_dir && ed->current_dir->name[0]) {
-        win_draw_string(win, 50, 8, ed->current_dir->name, COLOR_BLACK);
+    fs_node_t *parts[16]; int count_parts=0;
+    for (fs_node_t *p=ed->current_dir;p && count_parts<16;p=p->parent>=0 ? fs_get_node(p->parent) : 0)
+        parts[count_parts++]=p;
+    uint32_t bx=5;
+    for (int i=count_parts-1;i>=0;i--) {
+        const char *name=parts[i]->parent<0 ? "Root" : parts[i]->name;
+        uint32_t len=0; while (name[len] && len<20) len++;
+        if (bx+len*8+12 >= win->allocated_width-42) break;
+        win_draw_string(win,bx,8,name,COLOR_BLACK); bx+=len*8+4;
+        if (i) { win_draw_string(win,bx,8,">",COLOR_GRAY); bx+=12; }
     }
-    
+
     // View toggle button
     uint32_t view_btn_x = win->allocated_width - 40;
     win_fill_rect(win, view_btn_x, 2, 35, 20, 0xCCCCCC);
@@ -2278,8 +2757,13 @@ static void update_explorer_view(window_t* win) {
     win_draw_rect(win, 5 + (op_btn_w + op_spacing) * 3, op_y, op_btn_w, op_btn_h, COLOR_BLACK);
     win_draw_string(win, 8 + (op_btn_w + op_spacing) * 3, op_y + 3, "PROP", COLOR_WHITE);
 
+    if (win->allocated_width > 250) {
+        win_fill_rect(win,190,28,56,18,0xCCCCCC);
+        win_draw_rect(win,190,28,56,18,COLOR_BLACK);
+        win_draw_string(win,194,31,ed->sort_mode==0 ? "Name" : ed->sort_mode==1 ? "Size" : "Type",COLOR_BLACK);
+    }
     fs_node_t* items[FS_MAX_CHILDREN];
-    int count = fs_list_dir(ed->current_dir, items, FS_MAX_CHILDREN);
+    int count = explorer_list(ed, items, FS_MAX_CHILDREN);
     
     // Details view (list mode)
     if (ed->view_mode == 1) {
@@ -2295,7 +2779,7 @@ static void update_explorer_view(window_t* win) {
         win_draw_string(win, col_size_x, header_y + 6, "Size", COLOR_BLACK);
         win_draw_string(win, col_type_x, header_y + 6, "Type", COLOR_BLACK);
         
-        // Draw file list (scrolled — ed->scroll is the first visible row)
+        // Draw file list (scrolled â€” ed->scroll is the first visible row)
         if (ed->scroll < 0) ed->scroll = 0;
         if (ed->scroll >= count && count > 0) ed->scroll = count - 1;
         uint32_t row_y = header_y + 25;
@@ -2341,7 +2825,7 @@ static void update_explorer_view(window_t* win) {
         if (ed->scroll + (int)((win->allocated_height - header_y - 25) / 22) < count)
             win_draw_string(win, 8, win->allocated_height - 14, "v more (PgDn)", COLOR_BLACK);
     } else {
-        // Icon grid view — ed->scroll is the first visible row (4 items each).
+        // Icon grid view â€” ed->scroll is the first visible row (4 items each).
         if (ed->scroll < 0) ed->scroll = 0;
         int start_i = ed->scroll * 4;
         if (start_i >= count && count > 0) { ed->scroll = (count - 1) / 4; start_i = ed->scroll * 4; }
@@ -2378,12 +2862,20 @@ static void update_explorer_view(window_t* win) {
         else if (ed->operation_mode == 3) win_draw_string(win, 60, 160, "DELETE: Click item to delete", COLOR_RED);
     }
     
+    if (ed->context_open && win->allocated_width>=134 && win->allocated_height>=68) {
+        uint32_t x=ed->context_x,y=ed->context_y;
+        win_fill_rect(win,x,y,132,66,0xEEEEEE);
+        win_draw_rect(win,x,y,132,66,0x333333);
+        win_draw_string(win,x+8,y+5,"Open [O]",COLOR_BLACK);
+        win_draw_string(win,x+8,y+26,"Properties [P]",COLOR_BLACK);
+        win_draw_string(win,x+8,y+47,"Delete [D]",COLOR_BLACK);
+    }
 }
 
 // Scroll an explorer window by delta rows (list rows / grid rows); clamped.
 static void explorer_scroll(window_t* win, explorer_data_t* ed, int delta) {
     fs_node_t* items[FS_MAX_CHILDREN];
-    int count = fs_list_dir(ed->current_dir, items, FS_MAX_CHILDREN);
+    int count = explorer_list(ed, items, FS_MAX_CHILDREN);
     int max_s;
     if (ed->view_mode == 1) {
         int vis = (int)(win->allocated_height - 75) / 22;
@@ -2403,9 +2895,48 @@ static void explorer_scroll(window_t* win, explorer_data_t* ed, int delta) {
     extern volatile uint8_t gui_redraw_requested; gui_redraw_requested = 1;
 }
 
+static void explorer_select_step(window_t *win, explorer_data_t *ed, int delta) {
+    fs_node_t *items[FS_MAX_CHILDREN]; int n=explorer_list(ed,items,FS_MAX_CHILDREN);
+    if (!n) return;
+    int i=-1;
+    for (int j=0;j<n;j++) if (items[j]==ed->selected_node) { i=j; break; }
+    i+=delta;
+    if (i<0) i=0;
+    if (i>=n) i=n-1;
+    ed->selected_node=items[i];
+    int row=ed->view_mode ? i : i/4;
+    int visible=ed->view_mode ? ((int)win->allocated_height-75)/22 :
+                                ((int)win->allocated_height-50)/EXPLORER_GRID_H;
+    if (visible<1) visible=1;
+    if (row<ed->scroll) ed->scroll=row;
+    else if (row>=ed->scroll+visible) ed->scroll=row-visible+1;
+    update_explorer_view(win);
+}
 void explorer_input_char(window_t* win, char c) {
     if (!win || !win->data) return;
     explorer_data_t* ed = (explorer_data_t*)win->data;
+    if (ed->context_open) {
+        fs_node_t *node=ed->selected_node;
+        if (c==27) { ed->context_open=0; update_explorer_view(win); return; }
+        if (node && fs_node_valid(node)) {
+            if (c=='o' || c=='O' || c=='\n') {
+                ed->context_open=0;
+                if (node->type==FS_DIRECTORY) { ed->current_dir=node; ed->selected_node=0; ed->scroll=0; }
+                else launch_associated_app(node);
+            } else if (c=='p' || c=='P') { ed->context_open=0; launch_properties_dialog(node); }
+            else if (c=='d' || c=='D') {
+                ed->context_open=0; launch_delete_confirmation(node, "Delete selected item?");
+            } else return;
+            update_explorer_view(win); return;
+        }
+        ed->context_open=0; update_explorer_view(win); return;
+    }
+    if (!ed->creating_file && c=='\n' && ed->selected_node && fs_node_valid(ed->selected_node)) {
+        fs_node_t *node=ed->selected_node;
+        if (node->type==FS_DIRECTORY) { ed->current_dir=node; ed->selected_node=0; ed->scroll=0; }
+        else launch_associated_app(node);
+        update_explorer_view(win); return;
+    }
     if (!ed->creating_file) {
         // Scroll keys: the keyboard layer emits arrows/Home/End/PgUp/PgDn as
         // ESC [ A/B/H/F and ESC [ 5~/6~. esc_state 0=idle, 1=saw ESC,
@@ -2420,8 +2951,8 @@ void explorer_input_char(window_t* win, char c) {
         if (ed->esc_state == 2) {
             if (c >= '0' && c <= '9') { ed->esc_state = (uint8_t)(100 + (c - '0')); return; }
             ed->esc_state = 0;
-            if (c == 'A') explorer_scroll(win, ed, -1);
-            else if (c == 'B') explorer_scroll(win, ed, 1);
+            if (c == 'A') explorer_select_step(win, ed, -1);
+            else if (c == 'B') explorer_select_step(win, ed, 1);
             else if (c == 'H') explorer_scroll(win, ed, -10000);
             else if (c == 'F') explorer_scroll(win, ed, 10000);
             return;
@@ -2451,6 +2982,7 @@ void explorer_input_char(window_t* win, char c) {
 void file_dialog_input_char(window_t* win, char c) {
     if (!win || !win->data) return;
     file_dialog_state_t* fd = (file_dialog_state_t*)win->data;
+    if (c != '\n') fd->overwrite_handle = 0;
 
     if (c == 0x03) { // Ctrl+C
         extern void clipboard_copy(const char* text, uint32_t len);
@@ -2791,7 +3323,7 @@ void update_games() {
         for (int i = 0; i < window_count; i++) {
             if (windows[i]->visible && windows[i]->data && windows[i]->type == WINDOW_TYPE_PONG) {
                 pong_update_game(windows[i]);
-                draw_window(windows[i]);  // Redraw only this window
+                gui_request_window_redraw(windows[i]);
             }
         }
         
@@ -2799,7 +3331,7 @@ void update_games() {
         for (int i = 0; i < window_count; i++) {
             if (windows[i]->visible && windows[i]->data && windows[i]->type == WINDOW_TYPE_GEOMETRY_DASH) {
                 geometry_dash_update_game(windows[i]);
-                draw_window(windows[i]);  // Redraw only this window
+                gui_request_window_redraw(windows[i]);
             }
         }
 
@@ -2808,6 +3340,7 @@ void update_games() {
 }
 
 void desktop_network_tick(void) {
+    if (network_ping_is_diagnostic()) return;
     int status = network_get_ping_status();
     if (status != NET_PING_SUCCESS && status != NET_PING_TIMEOUT) {
         return;
@@ -3041,12 +3574,14 @@ static fs_node_t* file_dialog_selected_node(file_dialog_state_t* fd) {
 }
 
 static void file_dialog_set_filename(file_dialog_state_t* fd, const char* name) {
+    fd->overwrite_handle = 0;
     if (!fd) return;
     util_memset(fd->filename, 0, sizeof(fd->filename));
     if (name && name[0]) util_strlcpy(fd->filename, name, sizeof(fd->filename));
 }
 
 static void file_dialog_navigate_to(window_t* win, file_dialog_state_t* fd, fs_node_t* dir) {
+    fd->overwrite_handle = 0;
     if (!fd || !dir || dir->type != FS_DIRECTORY) return;
     fd->current_dir = dir;
     fd->selected_index = 0;
@@ -3117,7 +3652,7 @@ static void con_grid_put(terminal_state_t* st, int row, int col, char ch, int ma
     }
     if (col < CON_GRID_COLS) st->grid[gr][col] = ch;
 }
-// Screen scrolled one line at the bottom — append/shift the retained buffer.
+// Screen scrolled one line at the bottom â€” append/shift the retained buffer.
 static void con_grid_advance(terminal_state_t* st) {
     if (!st->use_grid) return;
     if (st->g_lines >= CON_GRID_ROWS)
@@ -3138,7 +3673,7 @@ static void con_grid_erase_rows(terminal_state_t* st, int r0, int r1) {
     for (int r = r0; r <= r1; r++) memset(&st->grid[r][0], 0, CON_GRID_COLS);
 }
 
-// Repaint from the retained grid — used after resize/maximize and for
+// Repaint from the retained grid â€” used after resize/maximize and for
 // scrollback viewing (view_off rows above the bottom).
 static void con_repaint_grid(window_t* win) {
     if (!win || !win->data) return;
@@ -3296,17 +3831,17 @@ static void con_apply_csi(window_t* win, terminal_state_t* st, char fin,
                   if ((int)st->cursor_row >= max_rows) st->cursor_row = max_rows - 1;
                   if ((int)st->cursor_col >= max_cols) st->cursor_col = max_cols - 1;
                   break;
-        case 'h': if (priv && (p0 == 1049 || p0 == 1048)) {   // alt screen on → clear+home
+        case 'h': if (priv && (p0 == 1049 || p0 == 1048)) {   // alt screen on â†’ clear+home
                       con_grid_erase_csi(st, 'J', 2, max_cols, max_rows);
                       win_fill_rect(win, 0, 0, win->allocated_width, win->allocated_height, COLOR_BLACK);
                       st->cursor_row = 0; st->cursor_col = 0;
                   } break;
-        case 'l': if (priv && (p0 == 1049 || p0 == 1048)) {   // alt screen off → clear+home
+        case 'l': if (priv && (p0 == 1049 || p0 == 1048)) {   // alt screen off â†’ clear+home
                       con_grid_erase_csi(st, 'J', 2, max_cols, max_rows);
                       win_fill_rect(win, 0, 0, win->allocated_width, win->allocated_height, COLOR_BLACK);
                       st->cursor_row = 0; st->cursor_col = 0;
                   } break;
-        default: break;   // 'm' colors, 'r' scroll region, ?25 cursor vis — ignored
+        default: break;   // 'm' colors, 'r' scroll region, ?25 cursor vis â€” ignored
     }
 }
 
@@ -3334,7 +3869,7 @@ static void con_ansi_putc(window_t* win, terminal_state_t* st, char ch,
             st->ansi_state = 0;
             return;
         }
-        st->ansi_state = 0;   // malformed — drop the byte
+        st->ansi_state = 0;   // malformed â€” drop the byte
         return;
     }
     if (ch == '\0' || ch == '\x1b') return;
@@ -3379,7 +3914,7 @@ static void console_window_write_legacy_removed(window_t* win, const char* buf, 
 }
 
 // Build "/A/B/LEAF" for a node by walking parents (root's own name is
-// skipped — paths like "/APPS/X" resolve from the root).
+// skipped â€” paths like "/APPS/X" resolve from the root).
 static void node_full_path(fs_node_t* node, char* out, int outsz) {
     char parts[16][FS_MAX_NAME];
     int n = 0;
@@ -3423,6 +3958,8 @@ static void launch_script_runtime(fs_node_t* file, const char* runtime_name) {
     extern process_t* process_find_by_pid(uint32_t);
     process_t* proc = process_find_by_pid((uint32_t)r);
     if (proc) {
+        // Scripts from outside the bundled snapshot run without network access.
+        if (!(file->permissions & FS_EMBEDDED)) proc->capabilities = 0;
         window_t* cw = launch_console_window(file->name);
         if (cw) {
             proc->console_win = cw;
@@ -3434,7 +3971,7 @@ static void launch_script_runtime(fs_node_t* file, const char* runtime_name) {
 }
 
 // A PE32 file is a .NET assembly when data directory entry 14 (COM
-// descriptor) in the optional header has a non-zero RVA — native PEs
+// descriptor) in the optional header has a non-zero RVA â€” native PEs
 // (winebox/dosbox payloads) always have it zeroed.
 static int pe_is_dotnet(fs_node_t* file) {
     if (!file || !file->data || file->size < 0x40) return 0;
@@ -3449,6 +3986,17 @@ static int pe_is_dotnet(fs_node_t* file) {
     if (dd14 + 4 > file->size) return 0;
     uint32_t rva = d[dd14] | (d[dd14+1] << 8) | ((uint32_t)d[dd14+2] << 16) | ((uint32_t)d[dd14+3] << 24);
     return rva != 0;
+}
+
+static void launch_studio(void) {
+    fs_node_t* apps = fs_find_child(fs_get_root(), "APPS");
+    fs_node_t* studio = apps ? fs_find_child(apps, "STUDIO.ELF") : 0;
+    if (!studio || !(studio->permissions & FS_EMBEDDED) || !gemini_exe_is_valid(studio) ||
+        gemini_exe_load(studio) < 0) {
+        launch_confirm_dialog("Gemini Studio could not be launched");
+        return;
+    }
+    serial_write_string("DESKTOP: Studio launched\r\n");
 }
 
 static void launch_associated_app(fs_node_t* file) {
@@ -3469,7 +4017,7 @@ static void launch_associated_app(fs_node_t* file) {
         launch_script_runtime(file, "BASIC.ELF");
         return;
     }
-    // Managed .NET assemblies are PE files too — detect them before the
+    // Managed .NET assemblies are PE files too â€” detect them before the
     // generic executable path and run them under the DNA CIL interpreter.
     if (pe_is_dotnet(file)) {
         launch_script_runtime(file, "DNA.ELF");
@@ -3490,6 +4038,7 @@ static void launch_associated_app(fs_node_t* file) {
                 extern process_t* process_find_by_pid(uint32_t);
                 process_t* proc = process_find_by_pid((uint32_t)r);
                 if (proc) {
+                    if (!(file->permissions & FS_EMBEDDED)) proc->capabilities = 0;
                     window_t* cw = launch_console_window(file->name);
                     if (cw) {
                         proc->console_win = cw;
@@ -3505,6 +4054,23 @@ static void launch_associated_app(fs_node_t* file) {
             launch_text_editor(file);
         }
     } else if (file_type == FILE_TYPE_EXECUTABLE || gemini_exe_is_valid(file)) {
+        fs_node_t* apps = fs_find_child(fs_get_root(), "APPS");
+        int bundled = (file->permissions & FS_EMBEDDED) && apps && fs_node_under(file, apps);
+        uint32_t handle = fs_node_handle(file);
+        if (!bundled && approved_launch_handle != handle) {
+            window_t* dialog = create_window(250, 150, 300, 180, "App permission");
+            if (!dialog) return;
+            dialog->type = WINDOW_TYPE_CONFIRM_DIALOG;
+            confirm_dialog_state_t* cd = gui_alloc_window_data(dialog, sizeof(*cd));
+            if (!cd) { destroy_window(dialog); return; }
+            util_memset(cd, 0, sizeof(*cd));
+            util_strlcpy(cd->message, "Run with network? ", sizeof(cd->message));
+            util_strlcat(cd->message, file->name, 35);
+            cd->launch_handle = handle;
+            dialog->data = cd;
+            gui_request_window_redraw(dialog);
+            return;
+        }
         int r = gemini_exe_load(file);
         if (r < 0) {
             launch_confirm_dialog("Failed to launch executable");
@@ -3513,6 +4079,7 @@ static void launch_associated_app(fs_node_t* file) {
             extern process_t* process_find_by_pid(uint32_t);
             process_t* proc = process_find_by_pid((uint32_t)r);
             if (proc) {
+                if (approved_launch_handle == handle) proc->capabilities |= PROCESS_CAP_NETWORK;
                 window_t* cw = launch_console_window(file->name);
                 if (cw) {
                     proc->console_win = cw;
@@ -3555,6 +4122,17 @@ static void file_dialog_save_current(window_t* win, file_dialog_state_t* fd) {
 
     fs_node_t* existing = fs_find_child(fd->current_dir, name);
     if (existing && existing->type == FS_DIRECTORY) return;
+    if (existing && !fs_check_permission(existing, FS_PERM_WRITE)) {
+        desktop_notify("Save file", "This file is read-only.");
+        return;
+    }
+    if (existing && fd->overwrite_handle != fs_node_handle(existing)) {
+        fd->overwrite_handle = fs_node_handle(existing);
+        desktop_notify("Save file", "File exists. Press Save again to replace it.");
+        gui_request_window_redraw(win);
+        return;
+    }
+    fd->overwrite_handle = 0;
 
     if (!existing) {
         existing = fs_create_file(fd->current_dir, name, 0);
@@ -3569,6 +4147,20 @@ static void file_dialog_save_current(window_t* win, file_dialog_state_t* fd) {
         win->visible = 0;
         extern volatile uint8_t gui_redraw_requested; gui_redraw_requested = 1;
     }
+}
+
+static void launch_delete_confirmation(fs_node_t* node, const char* message) {
+    if (!node) return;
+    window_t* win = create_window(250, 150, 300, 180, "CONFIRM");
+    if (!win) return;
+    win->type = WINDOW_TYPE_CONFIRM_DIALOG;
+    confirm_dialog_state_t* cd = gui_alloc_window_data(win, sizeof(*cd));
+    if (!cd) { destroy_window(win); return; }
+    util_memset(cd, 0, sizeof(*cd));
+    util_strlcpy(cd->message, message, sizeof(cd->message));
+    cd->delete_handle = fs_node_handle(node);
+    win->data = cd;
+    gui_request_window_redraw(win);
 }
 
 void launch_confirm_dialog(const char* message) {
@@ -4079,7 +4671,7 @@ void terminal_print(window_t* win, const char* s) {
     if (!win || !win->data) return;
     terminal_state_t* st = (terminal_state_t*)win->data;
     st->view_off = 0;   // new output snaps the view to the bottom
-    // Same cell grid / scroll as console_window_write — without it output past
+    // Same cell grid / scroll as console_window_write â€” without it output past
     // ~30 rows drew outside the window and the terminal silently went dead.
     int max_cols = (int)((win->allocated_width - 10) / 8);
     int max_rows = (int)((win->allocated_height - 10) / 10);
@@ -4353,8 +4945,8 @@ static int terminal_execute_command(window_t* win, terminal_state_t* st, const c
     else if (util_strncmp(st->input_buffer, "ping ", 5) == 0) {
         uint32_t ip = 0;
         if (network_parse_ip(st->input_buffer + 5, &ip)) {
-            network_ping(ip);
-            terminal_print(win, "Pinging...\n");
+            if (network_ping(ip) == 0) terminal_print(win, "Pinging...\n");
+            else terminal_print(win, "Ping already in progress or network offline.\n");
         } else {
             terminal_print(win, "Bad IP address\n");
         }
@@ -4369,7 +4961,7 @@ static int terminal_execute_command(window_t* win, terminal_state_t* st, const c
         return 1;
     }
     else if (util_strncmp(st->input_buffer, "install ", 8) == 0) {
-        // install <url> [name] — download a .GEXE into /APPS
+        // install <url> [name] â€” download a .GEXE into /APPS
         char url[256]; char name[48];
         url[0] = 0; name[0] = 0;
         int pos = 8;
@@ -4411,7 +5003,7 @@ static int terminal_execute_command(window_t* win, terminal_state_t* st, const c
         return 1;
     }
     else if (util_strcmp(st->input_buffer, "pkgs") == 0) {
-        // pkgs — print the repo index catalog (name — description).
+        // pkgs â€” print the repo index catalog (name â€” description).
         extern int app_pkg_list(window_t*);
         int r = app_pkg_list(win);
         if (r == 0) terminal_print(win, "Fetching package index ...\n");
@@ -4422,7 +5014,7 @@ static int terminal_execute_command(window_t* win, terminal_state_t* st, const c
     }
     else if (util_strncmp(st->input_buffer, "repo", 4) == 0 &&
              (st->input_len == 4 || st->input_buffer[4] == ' ')) {
-        // repo [url] — show or set the package repo base URL.
+        // repo [url] â€” show or set the package repo base URL.
         extern const char* app_get_repo(void);
         extern int app_set_repo(const char*);
         int pos = 4;
@@ -4544,7 +5136,7 @@ void terminal_input_char(window_t* win, char c) {
                 for (uint32_t i = 0; i < st->current_dir->child_count; i++) {
                     fs_node_t* child = fs_get_node(st->current_dir->children[i]);
                     if (child && util_strncmp(child->name, file_partial, util_strlen(file_partial)) == 0) {
-                        // Complete the filename — replace the partial text and
+                        // Complete the filename â€” replace the partial text and
                         // set input_len to the new end (the old code added
                         // name_len to the old len, leaving trailing garbage).
                         int j = 0;
@@ -4591,7 +5183,7 @@ void terminal_input_char(window_t* win, char c) {
         return;
     }
     if (st->escape_state == 2) {
-        // CSI parameter bytes (digits, ';') extend the sequence — without
+        // CSI parameter bytes (digits, ';') extend the sequence â€” without
         // this, an F-key's "ESC [ 1 5 ~" leaks "5~" into the input line.
         if ((c >= '0' && c <= '9') || c == ';') {
             if (++st->escape_param_len < 8) {
@@ -4599,7 +5191,7 @@ void terminal_input_char(window_t* win, char c) {
             }
             st->escape_param_len = 0;
             st->escape_state = 0;
-            return;       // overlong sequence — drop it entirely
+            return;       // overlong sequence â€” drop it entirely
         }
         st->escape_param_len = 0;
         st->escape_state = 0;
@@ -4643,7 +5235,7 @@ void terminal_input_char(window_t* win, char c) {
         
         // Handle batch file / app execution
         if (util_strncmp(st->input_buffer, "run ", 4) == 0) {
-            // Split "run NAME arg1 arg2..." — filename up to first space,
+            // Split "run NAME arg1 arg2..." â€” filename up to first space,
             // the rest becomes the app's argv tail.
             char filename[64];
             util_memset(filename, 0, sizeof(filename));
@@ -4656,7 +5248,7 @@ void terminal_input_char(window_t* win, char c) {
 
             fs_node_t* root = fs_get_root();
             if (root) {
-                // Search order: terminal cwd, /APPS, root — for each of the
+                // Search order: terminal cwd, /APPS, root â€” for each of the
                 // literal name, name.ELF, and the uppercased variants, so
                 // `run selftest` finds /APPS/SELFTEST.ELF like gsh does.
                 fs_node_t* apps = fs_find_child(root, "APPS");
@@ -4805,6 +5397,10 @@ void launch_terminal() {
                 window_t* cw = launch_console_window("TERMINAL");
                 if (cw) {
                     proc->console_win = cw;
+                    // Readline may wait for readiness before its first read.
+                    // Route keyboard input to the shell as soon as it opens.
+                    extern void process_set_stdin_owner(uint32_t);
+                    process_set_stdin_owner(proc->pid);
                     return;
                 }
             }
@@ -5109,7 +5705,5 @@ const char* get_system_date() {
 }
 
 void redraw_taskbar_only() {
-    hide_mouse_cursor();
-    draw_taskbar();
-    refresh_mouse_cursor();
+    gui_request_taskbar_redraw();
 }

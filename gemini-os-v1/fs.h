@@ -5,6 +5,7 @@
 
 #define FS_PERM_READ  0x01
 #define FS_PERM_WRITE 0x02
+#define FS_EMBEDDED 0x80 /* Recreated from the kernel snapshot */
 #define FS_FILE      0
 #define FS_DIRECTORY 1
 
@@ -90,6 +91,7 @@ fs_node_t* fs_create_file(fs_node_t* parent, const char* name, uint32_t size);
 // injectors — keeps them off fs_node_t internals so the struct layout can
 // change without recompiling generated code.
 int fs_inject_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32_t size);
+int fs_inject_embedded_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32_t size);
 
 // Create a subdirectory. Returns pointer to new node, or NULL on failure.
 fs_node_t* fs_create_dir(fs_node_t* parent, const char* name);

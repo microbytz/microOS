@@ -9,11 +9,12 @@ SECTIONS
 {
   . = 0x08040000;
 
-  .text : { *(.text*) }
+  .text : {
+    *(.text*)
   /* libc.c walks __CTOR_LIST__ from index 1 until a NULL — index 0 is the
      count sentinel. GCC may emit .init_array instead of .ctors; both are
      function-pointer arrays, so merge them into the same list. */
-  .init_array : {
+    . = ALIGN(4);
     ___CTOR_LIST__ = .;
     LONG(-1)
     KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))

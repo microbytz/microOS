@@ -33,10 +33,10 @@ void c_start(uint32_t* sp) {
     char** argv = (char**)&sp[1];
     char** envp = argv + argc + 1;
     environ = envp;
-    // No static-constructor walk: the objcopy pipeline never loads
-    // .init_array into a segment, so __CTOR_LIST__ memory is .text-tail
-    // garbage that crashed processes at random depending on padding.
-    // C++ static-init users must call explicit init functions instead.
+    // The linker collects constructors in the executable text segment.
+    extern void (*__CTOR_LIST__[])(void);
+    for (unsigned i = 1; i < 4096 && __CTOR_LIST__[i]; ++i)
+        __CTOR_LIST__[i]();
     int rc = main(argc, argv, envp);
     __syscall1(SYS_PROCESS_EXIT, (uint32_t)rc);
     for (;;) {}
@@ -2732,3 +2732,7 @@ size_t regerror(int code, const regex_t* re, char* buf, size_t n) {
     }
     return len;
 }
+
+/* Single-threaded stdio locking stubs (Nim generated code calls these) */
+void flockfile(FILE* f) { (void)f; }
+void funlockfile(FILE* f) { (void)f; }

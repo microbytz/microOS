@@ -8,19 +8,22 @@ REM ============================================================
 
 set "QEMU_EXE=C:\Program Files\qemu\qemu-system-x86_64.exe"
 set "BASEDIR=%~dp0"
-set "IMAGE=%BASEDIR%os-image.img"
+set "IMAGE=%BASEDIR%gemini-os-v8.img"
 set "SERIAL_LOG=%BASEDIR%serial.log"
 
-echo [run] Stopping any leftover QEMU instance...
-taskkill /IM qemu-system-x86_64.exe /F >nul 2>&1
-ping -n 2 127.0.0.1 >nul
-ver >nul
-
+if /I "%~1"=="--build" goto :build
+if exist "%IMAGE%" goto :launch
+:build
 echo [run] Building the latest OS image...
 call "%BASEDIR%build.bat"
-if %errorlevel% neq 0 (
+if errorlevel 1 (
     echo [run] ERROR: Build failed.
-    exit /b %errorlevel%
+    exit /b 1
+)
+:launch
+if not exist "%IMAGE%" (
+    echo [run] ERROR: Image missing. Run with --build to rebuild it.
+    exit /b 1
 )
 
 REM Wipe and pre-create serial log so QEMU can always open it.

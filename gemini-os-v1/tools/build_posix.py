@@ -20,10 +20,10 @@ TEXT_BASE = 0x08040000   # inside the user image region, above .GEXE base
 CFLAGS = ['-m32', '-ffreestanding', '-nostdlib', '-fno-builtin',
           '-fno-stack-protector', '-fno-stack-check',
           '-mno-stack-arg-probe', '-Os', '-I' + LIBC]
-CFLAGS += ['-I' + os.path.join(ROOT, 'sdk', 'include')]
 LIBCXX = os.path.join(ROOT, 'libcxx')
 # C++ apps: exceptions ON (async unwind tables give every function an FDE),
 # no RTTI flag — catch matching needs typeinfo objects anyway.
+CFLAGS += ['-I' + os.path.join(ROOT, 'sdk', 'include')]
 CXXFLAGS = CFLAGS + ['-fexceptions', '-fasynchronous-unwind-tables',
                      '-fno-use-cxa-atexit', '-nostdinc++', '-I', LIBCXX]
 LDSCRIPT = os.path.join(ROOT, 'tools', 'posix.ld')
@@ -343,7 +343,7 @@ def find_zig():
     return 'zig'
 
 
-def build_zig_app(src, zig):
+def build_zig_app(src, zig, force=False):
     """Zig app: `zig build-obj -target x86-windows-gnu` emits a COFF i386
     object that links with our MinGW objects exactly like a gcc -m32 -c
     product — real native codegen, no interpreter, no runtime port. The
@@ -353,12 +353,25 @@ def build_zig_app(src, zig):
     elf = os.path.join(POSIX_DIR, name.upper() + '.ELF')
     inputs = [src, LDSCRIPT, os.path.join(LIBC, 'libc.c'),
               os.path.join(LIBC, 'crt0.asm'), os.path.join(LIBC, 'setjmp.asm')]
-    if not stale(elf, inputs):
+    if not force and not stale(elf, inputs):
         return elf
     app_o = os.path.join(BUILD, name + '.o')
-    run([zig, 'build-obj', '-target', 'x86-windows-gnu',
-         '-mcpu=i386', '-O', 'ReleaseSmall', src,
-         '-femit-bin=' + app_o])
+    # Rebuild from source whenever the ELF is stale. Keep compiler caches
+    # inside the workspace, independent of the user's default cache path.
+    cache = os.path.join(BUILD, 'zig-cache')
+    global_cache = os.path.join(BUILD, 'zig-global-cache')
+    os.makedirs(cache, exist_ok=True)
+    os.makedirs(global_cache, exist_ok=True)
+    try:
+        run([zig, 'build-obj', '-target', 'x86-windows-gnu',
+             '-mcpu=i386', '-O', 'ReleaseSmall', '-j2',
+             '--cache-dir', cache, '--global-cache-dir', global_cache,
+             src, '-femit-bin=' + app_o])
+    except SystemExit:
+        print('[zig] Source compilation failed. A restricted Windows sandbox '
+              'can block Zig cache writes. Check the Zig error above and run '
+              'the build in a permitted environment.', file=sys.stderr)
+        raise
     crt0_o = os.path.join(BUILD, 'crt0.o')
     if stale(crt0_o, [os.path.join(LIBC, 'crt0.asm')]):
         run(['nasm', '-f', 'win32', os.path.join(LIBC, 'crt0.asm'), '-o', crt0_o])
@@ -620,11 +633,23 @@ def build_mpy():
     """
     port = os.path.join(ROOT, 'vendor', 'micropython-1.24.1', 'ports', 'gemini')
     if os.path.isdir(port):
-        run(['make', '-C', port, '-j2'])
+        env = os.environ.copy()
+        if os.name == 'nt':
+            git_bin = os.path.join(env.get('ProgramFiles', 'C:/Program Files'),
+                                   'Git', 'usr', 'bin')
+            shell = os.path.join(git_bin, 'sh.exe')
+            if os.path.isfile(shell):
+                env['PATH'] = git_bin + os.pathsep + env.get('PATH', '')
+                env['SHELL'] = shell
+        run(['make', '-C', port, '-j2'], env=env)
 
 
 def main():
     os.makedirs(BUILD, exist_ok=True)
+    debug_src = os.path.join(LIBC, "gdebug.asm")
+    debug_obj = os.path.join(POSIX_DIR, "GDEBUG.O")
+    if stale(debug_obj, [debug_src]):
+        run(["nasm", "-f", "elf32", debug_src, "-o", debug_obj])
     # Vendored Taskwarrior libshared — all 25 .cpp -> static archive, so any
     # app can link the pieces it needs (-U_WIN32 forces the POSIX branches).
     lshared = os.path.join(ROOT, 'vendor', 'libshared', 'src')
@@ -761,8 +786,7 @@ def main():
                 continue
             lo = os.path.join(
                 BUILD, 'dna_' + os.path.splitext(os.path.basename(src))[0] + '.o')
-            if not os.path.exists(lo) or \
-               os.path.getmtime(src) > os.path.getmtime(lo):
+            if stale(lo, [src] + (glob.glob(os.path.join(ROOT, 'sdk', 'include', 'gemini', '*.h')) if os.path.basename(src) == 'GeminiOS.Gem.c' else [])):
                 run(['gcc'] + dna_flags + ['-c', src, '-o', lo])
             dna_objs.append(lo)
         archive(os.path.join(BUILD, 'dna.a'), dna_objs)

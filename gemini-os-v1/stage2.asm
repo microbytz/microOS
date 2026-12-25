@@ -133,9 +133,9 @@ load_kernel:
     cmp ax, 0
     je .load_done
 
-    cmp ax, 16
+    cmp ax, 64
     jbe .use_remaining
-    mov ax, 16
+    mov ax, 64
 .use_remaining:
     mov [sectors_to_read], ax
 
@@ -180,13 +180,6 @@ load_kernel:
     pop dx
     pop cx
 
-    ; Serial: '.' after successful read
-    push dx
-    mov dx, 0x3F8
-    mov al, '.'
-    out dx, al
-    pop dx
-
     call enable_a20
     call copy_loaded_block
 
@@ -224,13 +217,8 @@ copy_loaded_block:
     mov edi, [dest_linear]
     movzx ecx, word [sectors_to_read]
     shl ecx, 7                  ; sectors * 128 dwords
-.copy_dwords:
-    mov eax, [esi]
-    mov [edi], eax
-    add esi, 4
-    add edi, 4
-    dec ecx
-    jnz .copy_dwords
+    cld
+    rep movsd
 
     ; Load 16-bit CS while still in protected mode, then clear PE.
     jmp CODE16_SEG:.pm16_leave
