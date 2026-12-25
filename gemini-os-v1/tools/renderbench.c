@@ -1,0 +1,72 @@
+#include <gemini/gemini.h>
+#include <stdio.h>
+
+#define BENCH_WIDTH 64u
+#define BENCH_HEIGHT 48u
+#define BENCH_FRAMES 16u
+#define BENCH_PIXELS (BENCH_WIDTH * BENCH_HEIGHT)
+
+static uint32_t frame_pixels[BENCH_PIXELS];
+
+static uint64_t read_cycles(void) {
+    uint32_t low, high;
+    __asm__ volatile("rdtsc" : "=a"(low), "=d"(high) : : "memory");
+    return ((uint64_t)high << 32) | low;
+}
+
+static void print_result(const char *name, uint32_t frames, uint32_t calls,
+                         uint32_t ticks, uint64_t cycles) {
+    printf("RENDERBENCH:%s frames=%u pixels=%u calls=%u ticks=%u cycles=%u:%u\n",
+           name, frames, BENCH_PIXELS, calls, ticks,
+           (uint32_t)(cycles >> 32), (uint32_t)cycles);
+}
+
+int main(void) {
+    gk_canvas_t canvas;
+    gk_win_t win = gk_win_create_content(60, 50, BENCH_WIDTH, BENCH_HEIGHT,
+                                         "Render benchmark");
+    if (!win) goto fail;
+
+    for (uint32_t y = 0; y < BENCH_HEIGHT; y++) {
+        for (uint32_t x = 0; x < BENCH_WIDTH; x++) {
+            uint32_t r = (x * 255u) / (BENCH_WIDTH - 1u);
+            uint32_t g = (y * 255u) / (BENCH_HEIGHT - 1u);
+            uint32_t b = ((x ^ y) * 255u) / (BENCH_WIDTH - 1u);
+            frame_pixels[y * BENCH_WIDTH + x] = (r << 16) | (g << 8) | b;
+        }
+    }
+    if (gk_canvas_init(&canvas, BENCH_WIDTH, BENCH_HEIGHT, BENCH_WIDTH,
+                       frame_pixels, BENCH_PIXELS) < 0) goto fail;
+    if (gk_canvas_present(&canvas, win, 0, 0) < 0) goto fail;
+
+    uint32_t ticks_start = gk_ticks();
+    uint64_t cycles_start = read_cycles();
+    for (uint32_t frame = 0; frame < BENCH_FRAMES; frame++) {
+        for (uint32_t y = 0; y < BENCH_HEIGHT; y++) {
+            for (uint32_t x = 0; x < BENCH_WIDTH; x++) {
+                if (gk_set_pixel(win, (int)x, (int)y,
+                                 frame_pixels[y * BENCH_WIDTH + x]) < 0) goto fail;
+            }
+        }
+    }
+    uint64_t primitive_cycles = read_cycles() - cycles_start;
+    uint32_t primitive_ticks = gk_ticks() - ticks_start;
+    print_result("primitive", BENCH_FRAMES, BENCH_FRAMES * BENCH_PIXELS,
+                 primitive_ticks, primitive_cycles);
+
+    ticks_start = gk_ticks();
+    cycles_start = read_cycles();
+    for (uint32_t frame = 0; frame < BENCH_FRAMES; frame++)
+        if (gk_canvas_present(&canvas, win, 0, 0) < 0) goto fail;
+    uint64_t bulk_cycles = read_cycles() - cycles_start;
+    uint32_t bulk_ticks = gk_ticks() - ticks_start;
+    print_result("bulk", BENCH_FRAMES, BENCH_FRAMES,
+                 bulk_ticks, bulk_cycles);
+
+    gk_write(1, "RENDERBENCH:done\n", 17);
+    return 0;
+
+fail:
+    gk_write(1, "RENDERBENCH:FAIL\n", 17);
+    return 1;
+}

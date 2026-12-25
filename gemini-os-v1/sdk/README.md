@@ -174,3 +174,12 @@ After building the example, run `python tools/test_elf_permissions.py --sdk`.
 The test builds a disposable QEMU image and checks the SDK demo's serial marker
 alongside ELF protection and continued execution. Set the `QEMU` environment
 variable if QEMU is installed outside the default Windows location.
+
+## Rendering benchmark
+
+Run `python tools/test_render_benchmark.py` to build a temporary rendering app,
+compile the current GUI and compositor sources, and boot them in a disposable
+QEMU image. It compares 16 identical 64x48 frames drawn with per-pixel syscalls
+against canvas bulk blits, reporting syscall counts, timer ticks, and raw TSC
+cycles per frame. TSC values are useful for comparing the two paths within one
+run; do not compare raw cycle values across different hosts or QEMU settings.

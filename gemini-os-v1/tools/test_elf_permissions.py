@@ -14,7 +14,8 @@ CRASH = "--crash" in sys.argv
 SIGNAL = "--signal" in sys.argv
 SDK = ROOT / "posix" / "SDKDEMO.ELF" if "--sdk" in sys.argv else None
 NETWORK = ROOT / "posix" / "NETDIAG.ELF" if "--network" in sys.argv else None
-OUT = ROOT / "nim_build" / ("signal_test" if SIGNAL else "network_test" if NETWORK else "sdk_test" if SDK else "crash_recovery_test" if CRASH else
+RENDERBENCH = ROOT / "posix" / "RENDERBENCH.ELF" if "--renderbench" in sys.argv else None
+OUT = ROOT / "nim_build" / ("signal_test" if SIGNAL else "network_test" if NETWORK else "render_benchmark_test" if RENDERBENCH else "sdk_test" if SDK else "crash_recovery_test" if CRASH else
                            "syscall_validation_test" if VALIDATION else
                            "oom_recovery_test" if OOM else "elf_permissions_test")
 QEMU = os.environ.get("QEMU", "C:/Program Files/qemu/qemu-system-x86_64.exe")
@@ -76,6 +77,8 @@ def main():
         raise RuntimeError("Build SDKDEMO.ELF before using --sdk")
     if NETWORK and not NETWORK.exists():
         raise RuntimeError("Build NETDIAG.ELF before using --network")
+    if RENDERBENCH and not RENDERBENCH.exists():
+        raise RuntimeError("Build RENDERBENCH.ELF before using --renderbench")
     kernel = (ROOT / "kernel.c").read_text(encoding="utf-8")
     anchor = '    // Initialize PC Speaker'
     if kernel.count(anchor) != 1:
@@ -109,6 +112,11 @@ def main():
             fs_node_t* net = fs_find_child(apps, "NETDIAG.ELF");
             if (net) gemini_exe_load_args(net, "selftest");
         """
+    if RENDERBENCH:
+        launches += """
+            fs_node_t* renderbench = fs_find_child(apps, "RENDERBENCH.ELF");
+            if (renderbench) gemini_exe_load_args(renderbench, 0);
+        """
     if oom:
         launches += """
             fs_node_t* oom = fs_find_child(apps, "OOMTEST.ELF");
@@ -136,7 +144,7 @@ def main():
     (OUT / "kernel.c").write_text(kernel.replace(anchor, launches + anchor), encoding="utf-8")
     (OUT / "snapshot.c").write_text("""
 #include "fs.h"
-extern const unsigned char protect_blob[], healthy_blob[], swift_blob[], oom_blob[], valid_blob[], crash_blob[], sdk_blob[], network_blob[], signal_blob[];
+extern const unsigned char protect_blob[], healthy_blob[], swift_blob[], oom_blob[], valid_blob[], crash_blob[], sdk_blob[], network_blob[], signal_blob[], renderbench_blob[];
 void apps_restore_snapshot(void) {
     fs_node_t *root = fs_get_root();
     fs_node_t *apps = fs_find_child(root, "APPS");
@@ -144,6 +152,7 @@ void apps_restore_snapshot(void) {
     if (apps) {
         fs_inject_embedded_file(apps, "PROTECT.ELF", protect_blob, %d);
         fs_inject_embedded_file(apps, "WRITABLE.ELF", healthy_blob, %d);
+        %s
         %s
         %s
         %s
@@ -167,7 +176,9 @@ void apps_restore_snapshot(void) {
        ('fs_inject_embedded_file(apps, "NETDIAG.ELF", network_blob, %d);' % NETWORK.stat().st_size)
        if NETWORK else "",
        ('fs_inject_embedded_file(apps, "SIGFAULT.ELF", signal_blob, %d);' % signal_test.stat().st_size)
-       if SIGNAL else ""), encoding="utf-8")
+       if SIGNAL else "",
+       ('fs_inject_embedded_file(apps, "RENDERBENCH.ELF", renderbench_blob, %d);'
+        % RENDERBENCH.stat().st_size) if RENDERBENCH else ""), encoding="utf-8")
     (OUT / "blob.asm").write_text(
         'section .rodata\nglobal _protect_blob, _healthy_blob\n'
         '_protect_blob: incbin "' + fault.as_posix() + '"\n'
@@ -185,7 +196,9 @@ void apps_restore_snapshot(void) {
          ('global _network_blob\n_network_blob: incbin "' + NETWORK.as_posix() + '"\n'
           if NETWORK else "") +
          ('global _signal_blob\n_signal_blob: incbin "' + signal_test.as_posix() + '"\n'
-          if SIGNAL else ""), encoding="utf-8")
+          if SIGNAL else "") +
+         ('global _renderbench_blob\n_renderbench_blob: incbin "' +
+          RENDERBENCH.as_posix() + '"\n' if RENDERBENCH else ""), encoding="utf-8")
     flags = ["gcc", "-m32", "-ffreestanding", "-mgeneral-regs-only", "-mno-80387",
              "-DNETWORK_ENABLED", "-I" + str(ROOT)]
     for name in ("kernel", "snapshot"):
@@ -264,7 +277,7 @@ void apps_restore_snapshot(void) {
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline and proc.poll() is None:
             data = log.read_bytes()
-            if any(marker in data for marker in (b"SIGFAULT:FAIL", b"NETTEST:FAIL", b"SDKDEMO:FAIL", b"ELFPROT:FAIL", b"OOMTEST:FAIL", b"VALIDTEST:FAIL",
+            if any(marker in data for marker in (b"SIGFAULT:FAIL", b"NETTEST:FAIL", b"SDKDEMO:FAIL", b"RENDERBENCH:FAIL", b"ELFPROT:FAIL", b"OOMTEST:FAIL", b"VALIDTEST:FAIL",
                                                   b"CRASHTEST:FAIL", b"LOGTEST:FAIL")):
                 raise RuntimeError("ELF permissions test failed; see " + str(log))
             fault = b"ISR: killing faulting user process"
@@ -273,6 +286,7 @@ void apps_restore_snapshot(void) {
                         b"CRASH: pid=" in line and b"name=SIGFAULT.ELF" in line
                         for line in data.splitlines())))
                     and (not SDK or b"SDKDEMO:passed" in data)
+                    and (not RENDERBENCH or b"RENDERBENCH:done" in data)
                     and (not NETWORK or b"NETTEST:passed" in data)
                     and (not swift or b"SWIFT:sum=55" in data)
                     and (not oom or (b"OOMTEST:injected" in data and b"OOMTEST:rollback-clean" in data
@@ -289,6 +303,7 @@ void apps_restore_snapshot(void) {
                       ("; OOM rollback passed" if oom else "") +
                       ("; syscall validation passed" if validation else "") +
                       ("; SDK smoke test passed" if SDK else "") +
+                      ("; rendering benchmark passed" if RENDERBENCH else "") +
                       ("; network timeout test passed" if NETWORK else "") +
                       ("; repeated crash recovery passed" if crash else ""))
                 return
