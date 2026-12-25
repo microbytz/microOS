@@ -16,5 +16,6 @@
 #include "netdiag.h"
 #include "appstore.h"
 #include "debug.h"
+#include "canvas.h"
 
 #endif

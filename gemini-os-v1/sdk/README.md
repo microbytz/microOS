@@ -3,8 +3,10 @@
 The SDK provides a header-only C interface to Gemini OS system calls. Include
 `<gemini/gemini.h>` for windows, drawing, input, sound, timing, files, process
 services, capability discovery and IPv4 networking. Individual headers are
-available under `include/gemini/`. The target is 32-bit x86 Gemini OS with
-GCC-compatible inline assembly.
+available under `include/gemini/`. The optional `<gemini/canvas.h>` header
+adds a caller-allocated software canvas with clipped drawing and bulk window
+presentation. The target is 32-bit x86 Gemini OS with GCC-compatible inline
+assembly.
 
 ## Build and run
 
@@ -112,6 +114,12 @@ together in a disposable QEMU image and checks their serial markers.
   Windows are cleaned up when their owning process exits.
 - `gk_poll_event` returns 1 for an event, 0 when none is pending, or a negative
   error. `gk_beep(0)` stops a tone.
+- `gk_canvas_t` is a caller-owned 32-bit RGB pixel buffer using the existing
+  `0x00RRGGBB` color convention; initialize it with
+  `gk_canvas_init()` and provide at least `(height - 1) * stride + width`
+  pixels. Drawing clips to the canvas. A tightly packed full-canvas present
+  uses one `gk_blit` syscall; presenting a partial or padded-stride region
+  uploads one row per syscall. No memory is allocated by the canvas API.
 - `SYS_PROCESS_SLEEP` consumes native kernel ticks. Use `gk_sleep_ms(ms)` or
   the `gk_sleep(ms)` alias for millisecond sleeps; use `gk_sleep_ticks()` only
   when raw tick control is intentional. Timing uses the kernel's approximately
@@ -156,7 +164,9 @@ python tools/test_sdk_conformance.py
 The script checks that generated `abi.h` is current, builds the mock and
 conformance test with warnings as errors, runs it, and compiles
 `posix/sdkdemo.c` as a freestanding i386 object. This is the fast pre-QEMU
-regression test; QEMU remains the final integration test.
+regression test. It also verifies that a 40x10 canvas uses one bulk-blit
+syscall rather than 400 per-pixel drawing syscalls. QEMU remains the final
+integration test.
 
 ## QEMU regression test
 

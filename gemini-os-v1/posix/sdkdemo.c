@@ -57,6 +57,19 @@ int main(void) {
         if ((readback[i] & 0xffffffu) != pixels[i]) goto fail;
     if (gk_win_set_title(win, "Gemini SDK 1.3") < 0) goto fail;
     sdkdemo_mark("SDKDEMO:pixels");
+    static uint32_t canvas_pixels[64 * 32];
+    gk_canvas_t canvas;
+    if (gk_canvas_init(&canvas, 64, 32, 64, canvas_pixels,
+                       sizeof(canvas_pixels) / sizeof(canvas_pixels[0])) < 0) goto fail;
+    gk_canvas_clear(&canvas, 0x102030u);
+    gk_canvas_fill_rect(&canvas, 4, 4, 56, 24, 0x16846Bu);
+    gk_canvas_draw_rect(&canvas, 0, 0, 64, 32, 0xFFFFFFu);
+    gk_canvas_draw_line(&canvas, 0, 31, 63, 0, 0xF0C040u);
+    if (gk_canvas_present(&canvas, win, 220, 70) < 0) goto fail;
+    uint32_t canvas_sample = 0;
+    if (gk_read_pixels(win, 225, 76, 1, 1, &canvas_sample) < 0 ||
+        (canvas_sample & 0xffffffu) != 0x16846Bu) goto fail;
+    sdkdemo_mark("SDKDEMO:canvas");
     gk_draw_string(win, 12, 20, "Gemini SDK 1.3", 0xffffffu);
     gk_draw_string(win, 12, 40, "Press a key to finish", 0xffffffu);
     // Keep the demo visible briefly, then release the window on process exit.

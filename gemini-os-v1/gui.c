@@ -1,4 +1,5 @@
 #include "gui.h"
+#include "pixel_blit.h"
 #include "vesa.h"
 #include "util.h"
 #include "mouse.h"
@@ -912,15 +913,57 @@ void win_fill_rect(window_t* win, uint32_t x, uint32_t y, uint32_t w, uint32_t h
 void win_blit_pixels(window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h,
                      const uint32_t* src) {
     if (!win || !win->framebuffer || !src) return;
-    for (uint32_t j = 0; j < h; j++) {
-        int32_t py = y + (int32_t)j;
-        if (py < 0 || py >= (int32_t)win->allocated_height) continue;
-        for (uint32_t i = 0; i < w; i++) {
-            int32_t px = x + (int32_t)i;
-            if (px < 0 || px >= (int32_t)win->allocated_width) continue;
-            win->framebuffer[py * win->stride + px] = vbe_pack_color(src[j * w + i]);
+    int64_t dst_x = x, dst_y = y;
+    uint64_t src_x = 0, src_y = 0, copy_w = w, copy_h = h;
+    if (dst_x < 0) {
+        uint64_t clipped = (uint64_t)-dst_x;
+        if (clipped >= copy_w) goto done;
+        src_x = clipped;
+        copy_w -= clipped;
+        dst_x = 0;
+    }
+    if (dst_y < 0) {
+        uint64_t clipped = (uint64_t)-dst_y;
+        if (clipped >= copy_h) goto done;
+        src_y = clipped;
+        copy_h -= clipped;
+        dst_y = 0;
+    }
+    if (dst_x >= win->allocated_width || dst_y >= win->allocated_height) goto done;
+    if (copy_w > win->allocated_width - (uint32_t)dst_x)
+        copy_w = win->allocated_width - (uint32_t)dst_x;
+    if (copy_h > win->allocated_height - (uint32_t)dst_y)
+        copy_h = win->allocated_height - (uint32_t)dst_y;
+
+    if (copy_w && copy_h && vbe_is_bgr888()) {
+        for (uint64_t row = 0; row < copy_h; row++) {
+            const uint32_t* source = src + (size_t)(src_y + row) * w + (size_t)src_x;
+            uint32_t* target = win->framebuffer +
+                (size_t)(dst_y + row) * win->stride + (size_t)dst_x;
+            int copy_compatible = 1;
+            for (uint64_t col = 0; col < copy_w; col++) {
+                if (source[col] & 0xFF000000u) {
+                    copy_compatible = 0;
+                    break;
+                }
+            }
+            if (copy_compatible) {
+                pixel_copy_bytes(target, source, (size_t)copy_w * sizeof(uint32_t));
+            } else {
+                for (uint64_t col = 0; col < copy_w; col++)
+                    target[col] = vbe_pack_color(source[col]);
+            }
+        }
+    } else if (copy_w && copy_h) {
+        for (uint64_t row = 0; row < copy_h; row++) {
+            const uint32_t* source = src + (size_t)(src_y + row) * w + (size_t)src_x;
+            uint32_t* target = win->framebuffer +
+                (size_t)(dst_y + row) * win->stride + (size_t)dst_x;
+            for (uint64_t col = 0; col < copy_w; col++)
+                target[col] = vbe_pack_color(source[col]);
         }
     }
+done:
     gui_mark_window_changed(win);
 }
 
@@ -929,15 +972,38 @@ void win_blit_pixels(window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h
 void win_read_pixels(window_t* win, int32_t x, int32_t y, uint32_t w, uint32_t h,
                      uint32_t* dst) {
     if (!win || !win->framebuffer || !dst) return;
+    int direct = vbe_is_bgr888();
     for (uint32_t j = 0; j < h; j++) {
-        int32_t py = y + (int32_t)j;
-        for (uint32_t i = 0; i < w; i++) {
-            int32_t px = x + (int32_t)i;
-            uint32_t v = 0xFF000000;
-            if (py >= 0 && py < (int32_t)win->allocated_height &&
-                px >= 0 && px < (int32_t)win->allocated_width)
-                v = vbe_unpack_pixel((const uint8_t*)&win->framebuffer[py * win->stride + px], 4);
-            dst[j * w + i] = v;
+        int64_t py = (int64_t)y + j;
+        uint32_t* output = dst + (size_t)j * w;
+        for (uint32_t i = 0; i < w; i++) output[i] = 0xFF000000u;
+        if (py < 0 || py >= win->allocated_height) continue;
+
+        int64_t px = x;
+        uint64_t dst_x = 0, copy_w = w;
+        if (px < 0) {
+            uint64_t clipped = (uint64_t)-px;
+            if (clipped >= copy_w) continue;
+            dst_x = clipped;
+            copy_w -= clipped;
+            px = 0;
+        }
+        if (px >= win->allocated_width) continue;
+        if (copy_w > win->allocated_width - (uint32_t)px)
+            copy_w = win->allocated_width - (uint32_t)px;
+        if (!copy_w) continue;
+
+        const uint32_t* source = win->framebuffer +
+            (size_t)py * win->stride + (size_t)px;
+        uint32_t* target = output + (size_t)dst_x;
+        if (direct) {
+            pixel_copy_bytes(target, source, (size_t)copy_w * sizeof(uint32_t));
+            for (uint64_t col = 0; col < copy_w; col++)
+                target[col] &= 0x00FFFFFFu;
+        } else {
+            for (uint64_t col = 0; col < copy_w; col++)
+                target[col] = vbe_unpack_pixel(
+                    (const uint8_t*)&source[col], sizeof(uint32_t));
         }
     }
 }

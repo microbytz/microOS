@@ -104,6 +104,90 @@ static void test_gui(void) {
     CHECK(tr.a4 == ((44u << 16) | 34u));
 }
 
+static uint32_t count_syscalls(uint32_t number) {
+    uint32_t matches = 0;
+    for (uint32_t i = 0; i < gk_host_trace_count(); i++) {
+        gk_host_syscall_t tr;
+        if (gk_host_trace_get(i, &tr) && tr.number == number) matches++;
+    }
+    return matches;
+}
+
+static void test_canvas(void) {
+    uint32_t pixels[40 * 10];
+    gk_canvas_t canvas;
+    CHECK(gk_canvas_init(&canvas, 40, 10, 40, pixels, 40 * 10) == 0);
+    CHECK(gk_canvas_init(&canvas, 40, 10, 39, pixels, 40 * 10) == -GK_ERR_INVAL);
+    CHECK(gk_canvas_init(&canvas, 40, 10, 40, pixels, 40 * 9) == -GK_ERR_INVAL);
+    CHECK(gk_canvas_init(&canvas, 0, 10, 40, pixels, 40 * 10) == -GK_ERR_INVAL);
+
+    CHECK(gk_canvas_init(&canvas, 40, 10, 40, pixels, 40 * 10) == 0);
+    gk_canvas_clear(&canvas, 0x00112233u);
+    gk_canvas_fill_rect(&canvas, -2, 1, 5, 3, 0x00AA0000u);
+    gk_canvas_draw_rect(&canvas, 30, 2, 5, 4, 0x000000FFu);
+    gk_canvas_draw_line(&canvas, -50, 9, 50, 9, 0x0000FF00u);
+    CHECK(pixels[0] == 0x00112233u);
+    CHECK(pixels[1 * 40] == 0x00AA0000u);
+    CHECK(pixels[1 * 40 + 2] == 0x00AA0000u);
+    CHECK(pixels[1 * 40 + 3] == 0x00112233u);
+    CHECK(pixels[2 * 40 + 30] == 0x000000FFu);
+    CHECK(pixels[3 * 40 + 32] == 0x00112233u);
+    CHECK(pixels[5 * 40 + 34] == 0x000000FFu);
+    CHECK(pixels[9 * 40] == 0x0000FF00u);
+    CHECK(pixels[9 * 40 + 39] == 0x0000FF00u);
+
+    gk_host_reset();
+    gk_win_t win = gk_win_create_content(0, 0, 40, 10, "canvas");
+    CHECK(win != 0);
+    gk_host_trace_clear();
+    for (uint32_t y = 0; y < canvas.height; y++)
+        for (uint32_t x = 0; x < canvas.width; x++)
+            CHECK(gk_set_pixel(win, (int)x, (int)y,
+                               pixels[(size_t)y * canvas.stride + x]) == 0);
+    CHECK(count_syscalls(GK_SYS_GUI_SET_PIXEL) == 40u * 10u);
+
+    gk_host_trace_clear();
+    CHECK(gk_canvas_present(&canvas, win, 0, 0) == 0);
+    CHECK(count_syscalls(GK_SYS_GUI_BLIT) == 1);
+
+    uint32_t readback[40 * 10];
+    memset(readback, 0, sizeof(readback));
+    CHECK(gk_read_pixels(win, 0, 0, 40, 10, readback) == 0);
+    CHECK(readback[1 * 40] == pixels[1 * 40]);
+    CHECK(readback[3 * 40 + 32] == pixels[3 * 40 + 32]);
+    CHECK(readback[9 * 40 + 39] == pixels[9 * 40 + 39]);
+
+    gk_canvas_set_pixel(&canvas, 0, 0, 0x00FFFF00u);
+    gk_canvas_set_pixel(&canvas, 1, 0, 0x00FF00FFu);
+    gk_host_trace_clear();
+    CHECK(gk_canvas_present_rect(&canvas, win, -1, 0, 0, 0, 2, 2) == 0);
+    CHECK(count_syscalls(GK_SYS_GUI_BLIT) == 2);
+    CHECK(gk_read_pixels(win, 0, 0, 40, 10, readback) == 0);
+    CHECK(readback[0] == 0x00FF00FFu);
+    CHECK(readback[1] == 0x00112233u);
+
+    gk_canvas_clear(&canvas, 0);
+    gk_canvas_draw_line(&canvas, -5, -5, 5, 5, 0x0000A0FFu);
+    CHECK(pixels[0] == 0x0000A0FFu);
+    CHECK(pixels[5 * 40 + 5] == 0x0000A0FFu);
+    CHECK(pixels[0 * 40 + 5] == 0);
+
+    uint32_t padded[13];
+    for (uint32_t i = 0; i < 13; i++) padded[i] = 0xDEADBEEFu;
+    gk_canvas_t padded_canvas;
+    CHECK(gk_canvas_init(&padded_canvas, 3, 3, 5, padded, 13) == 0);
+    gk_canvas_clear(&padded_canvas, 0x00010203u);
+    CHECK(padded[2] == 0x00010203u);
+    CHECK(padded[3] == 0xDEADBEEFu);
+    CHECK(padded[12] == 0x00010203u);
+    gk_host_trace_clear();
+    CHECK(gk_canvas_present(&padded_canvas, win, 10, 2) == 0);
+    CHECK(count_syscalls(GK_SYS_GUI_BLIT) == 3);
+    uint32_t padded_readback[9] = {0};
+    CHECK(gk_read_pixels(win, 10, 2, 3, 3, padded_readback) == 0);
+    for (uint32_t i = 0; i < 9; i++) CHECK(padded_readback[i] == 0x00010203u);
+}
+
 static void test_files(void) {
     gk_host_reset();
     char priv[64];
@@ -262,6 +346,7 @@ static void test_sockets(void) {
 int main(void) {
     test_abi();
     test_gui();
+    test_canvas();
     test_files();
     test_pipe_and_system();
     test_sockets();

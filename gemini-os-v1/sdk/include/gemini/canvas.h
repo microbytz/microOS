@@ -1,0 +1,219 @@
+#ifndef GEMINI_CANVAS_H
+#define GEMINI_CANVAS_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "gemkit.h"
+
+// Caller-owned 32-bit RGB backing store for software-rendered window contents.
+// Colors use the existing 0x00RRGGBB convention; no alpha blending is applied.
+// The canvas does not allocate memory and may use a padded row stride.
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t* pixels;
+    size_t capacity_pixels;
+} gk_canvas_t;
+
+static inline int gk_canvas_is_valid(const gk_canvas_t* canvas) {
+    if (!canvas || !canvas->pixels || !canvas->width || !canvas->height ||
+        canvas->width > 0xFFFFu || canvas->height > 0xFFFFu ||
+        canvas->stride < canvas->width) return 0;
+    if ((size_t)(canvas->height - 1u) >
+        (SIZE_MAX - canvas->width) / canvas->stride) return 0;
+    return canvas->capacity_pixels >=
+        (size_t)(canvas->height - 1u) * canvas->stride + canvas->width;
+}
+
+static inline int gk_canvas_init(gk_canvas_t* canvas, uint32_t width,
+                                 uint32_t height, uint32_t stride,
+                                 uint32_t* pixels, size_t capacity_pixels) {
+    if (!canvas || !pixels || !width || !height || width > 0xFFFFu ||
+        height > 0xFFFFu || stride < width ||
+        (size_t)(height - 1u) > (SIZE_MAX - width) / stride) {
+        return gk_error_result(GK_ERR_INVAL);
+    }
+    size_t required = (size_t)(height - 1u) * stride + width;
+    if (capacity_pixels < required) return gk_error_result(GK_ERR_INVAL);
+    canvas->width = width;
+    canvas->height = height;
+    canvas->stride = stride;
+    canvas->pixels = pixels;
+    canvas->capacity_pixels = capacity_pixels;
+    return 0;
+}
+
+static inline void gk_canvas_clear(gk_canvas_t* canvas, uint32_t color) {
+    if (!gk_canvas_is_valid(canvas)) return;
+    for (uint32_t y = 0; y < canvas->height; y++) {
+        uint32_t* row = canvas->pixels + (size_t)y * canvas->stride;
+        for (uint32_t x = 0; x < canvas->width; x++) row[x] = color;
+    }
+}
+
+static inline void gk_canvas_store_pixel(gk_canvas_t* canvas, uint32_t x,
+                                         uint32_t y, uint32_t color) {
+    canvas->pixels[(size_t)y * canvas->stride + x] = color;
+}
+
+static inline void gk_canvas_set_pixel(gk_canvas_t* canvas, int32_t x,
+                                       int32_t y, uint32_t color) {
+    if (!gk_canvas_is_valid(canvas) || x < 0 || y < 0 ||
+        (uint32_t)x >= canvas->width || (uint32_t)y >= canvas->height) return;
+    gk_canvas_store_pixel(canvas, (uint32_t)x, (uint32_t)y, color);
+}
+
+static inline void gk_canvas_fill_rect64(gk_canvas_t* canvas, int64_t x,
+                                         int64_t y, uint64_t width,
+                                         uint64_t height, uint32_t color) {
+    if (!gk_canvas_is_valid(canvas) || !width || !height) return;
+    int64_t right = x + (int64_t)width;
+    int64_t bottom = y + (int64_t)height;
+    if (right <= 0 || bottom <= 0 || x >= canvas->width ||
+        y >= canvas->height) return;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (right > canvas->width) right = canvas->width;
+    if (bottom > canvas->height) bottom = canvas->height;
+    for (int64_t row = y; row < bottom; row++) {
+        uint32_t* dst = canvas->pixels + (size_t)row * canvas->stride + (size_t)x;
+        for (int64_t col = x; col < right; col++) *dst++ = color;
+    }
+}
+
+static inline void gk_canvas_fill_rect(gk_canvas_t* canvas, int32_t x,
+                                       int32_t y, uint32_t width,
+                                       uint32_t height, uint32_t color) {
+    gk_canvas_fill_rect64(canvas, x, y, width, height, color);
+}
+
+static inline void gk_canvas_draw_rect(gk_canvas_t* canvas, int32_t x,
+                                       int32_t y, uint32_t width,
+                                       uint32_t height, uint32_t color) {
+    if (!width || !height || !gk_canvas_is_valid(canvas)) return;
+    gk_canvas_fill_rect64(canvas, x, y, width, 1, color);
+    if (height > 1)
+        gk_canvas_fill_rect64(canvas, x, (int64_t)y + height - 1, width, 1, color);
+    if (height > 2) {
+        gk_canvas_fill_rect64(canvas, x, (int64_t)y + 1, 1, height - 2, color);
+        if (width > 1)
+            gk_canvas_fill_rect64(canvas, (int64_t)x + width - 1,
+                                  (int64_t)y + 1, 1, height - 2, color);
+    }
+}
+
+static inline uint32_t gk_canvas_line_code(const gk_canvas_t* canvas,
+                                           int64_t x, int64_t y) {
+    uint32_t code = 0;
+    if (x < 0) code |= 1u;
+    else if (x >= canvas->width) code |= 2u;
+    if (y < 0) code |= 4u;
+    else if (y >= canvas->height) code |= 8u;
+    return code;
+}
+
+static inline void gk_canvas_draw_line(gk_canvas_t* canvas, int32_t x0,
+                                       int32_t y0, int32_t x1, int32_t y1,
+                                       uint32_t color) {
+    if (!gk_canvas_is_valid(canvas)) return;
+    int64_t ax = x0, ay = y0, bx = x1, by = y1;
+    int clipped = 0;
+    for (int attempt = 0; attempt < 16; attempt++) {
+        uint32_t ca = gk_canvas_line_code(canvas, ax, ay);
+        uint32_t cb = gk_canvas_line_code(canvas, bx, by);
+        if (!(ca | cb)) {
+            clipped = 1;
+            break;
+        }
+        if (ca & cb) return;
+        uint32_t c = ca ? ca : cb;
+        int64_t x, y;
+        if (c & 4u) {
+            y = 0;
+            x = ax + (bx - ax) * (y - ay) / (by - ay);
+        } else if (c & 8u) {
+            y = (int64_t)canvas->height - 1;
+            x = ax + (bx - ax) * (y - ay) / (by - ay);
+        } else if (c & 2u) {
+            x = (int64_t)canvas->width - 1;
+            y = ay + (by - ay) * (x - ax) / (bx - ax);
+        } else {
+            x = 0;
+            y = ay + (by - ay) * (x - ax) / (bx - ax);
+        }
+        if (c == ca) {
+            ax = x;
+            ay = y;
+        } else {
+            bx = x;
+            by = y;
+        }
+    }
+    if (!clipped) return;
+
+    int64_t dx = bx >= ax ? bx - ax : ax - bx;
+    int64_t sx = ax < bx ? 1 : -1;
+    int64_t dy = by >= ay ? ay - by : by - ay;
+    int64_t sy = ay < by ? 1 : -1;
+    int64_t error = dx + dy;
+    for (;;) {
+        gk_canvas_store_pixel(canvas, (uint32_t)ax, (uint32_t)ay, color);
+        if (ax == bx && ay == by) break;
+        int64_t twice_error = 2 * error;
+        if (twice_error >= dy) {
+            error += dy;
+            ax += sx;
+        }
+        if (twice_error <= dx) {
+            error += dx;
+            ay += sy;
+        }
+    }
+}
+
+static inline int32_t gk_canvas_present_rect(gk_canvas_t* canvas, gk_win_t win,
+                                              int32_t dst_x, int32_t dst_y,
+                                              int32_t src_x, int32_t src_y,
+                                              uint32_t width, uint32_t height) {
+    if (!win || !gk_canvas_is_valid(canvas)) return gk_error_result(GK_ERR_INVAL);
+    if (!width || !height) return 0;
+
+    int64_t sx = src_x, sy = src_y;
+    int64_t right = sx + width, bottom = sy + height;
+    int64_t dx = dst_x, dy = dst_y;
+    if (sx < 0) { dx -= sx; sx = 0; }
+    if (sy < 0) { dy -= sy; sy = 0; }
+    if (right > canvas->width) right = canvas->width;
+    if (bottom > canvas->height) bottom = canvas->height;
+    if (sx >= right || sy >= bottom) return 0;
+    if (dx < INT32_MIN || dx > INT32_MAX) return 0;
+
+    uint32_t copy_width = (uint32_t)(right - sx);
+    uint32_t copy_height = (uint32_t)(bottom - sy);
+    const uint32_t* first = canvas->pixels + (size_t)sy * canvas->stride + (size_t)sx;
+    if (canvas->stride == canvas->width && sx == 0 &&
+        copy_width == canvas->width && dy >= INT32_MIN && dy <= INT32_MAX) {
+        return gk_blit(win, (int32_t)dx, (int32_t)dy, copy_width, copy_height, first);
+    }
+
+    for (uint32_t row = 0; row < copy_height; row++) {
+        int64_t out_y = dy + row;
+        if (out_y > INT32_MAX) break;
+        if (out_y < INT32_MIN) continue;
+        const uint32_t* src = first + (size_t)row * canvas->stride;
+        int32_t result = gk_blit(win, (int32_t)dx, (int32_t)out_y,
+                                 copy_width, 1, src);
+        if (result < 0) return result;
+    }
+    return 0;
+}
+
+static inline int32_t gk_canvas_present(gk_canvas_t* canvas, gk_win_t win,
+                                         int32_t dst_x, int32_t dst_y) {
+    if (!gk_canvas_is_valid(canvas)) return gk_error_result(GK_ERR_INVAL);
+    return gk_canvas_present_rect(canvas, win, dst_x, dst_y, 0, 0,
+                                  canvas->width, canvas->height);
+}
+
+#endif
