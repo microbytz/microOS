@@ -5,8 +5,14 @@
 #define BENCH_HEIGHT 48u
 #define BENCH_FRAMES 16u
 #define BENCH_PIXELS (BENCH_WIDTH * BENCH_HEIGHT)
+#define PATCH_WIDTH 16u
+#define PATCH_HEIGHT 12u
+#define PATCH_STRIDE 20u
+#define PATCH_PIXELS (PATCH_WIDTH * PATCH_HEIGHT)
 
 static uint32_t frame_pixels[BENCH_PIXELS];
+static uint32_t patch_pixels[PATCH_STRIDE * PATCH_HEIGHT];
+static uint32_t patch_scratch[PATCH_PIXELS];
 
 static uint64_t read_cycles(void) {
     uint32_t low, high;
@@ -14,10 +20,10 @@ static uint64_t read_cycles(void) {
     return ((uint64_t)high << 32) | low;
 }
 
-static void print_result(const char *name, uint32_t frames, uint32_t calls,
-                         uint32_t ticks, uint64_t cycles) {
+static void print_result(const char *name, uint32_t frames, uint32_t pixels,
+                         uint32_t calls, uint32_t ticks, uint64_t cycles) {
     printf("RENDERBENCH:%s frames=%u pixels=%u calls=%u ticks=%u cycles=%u:%u\n",
-           name, frames, BENCH_PIXELS, calls, ticks,
+           name, frames, pixels, calls, ticks,
            (uint32_t)(cycles >> 32), (uint32_t)cycles);
 }
 
@@ -26,6 +32,8 @@ int main(void) {
     gk_win_t win = gk_win_create_content(60, 50, BENCH_WIDTH, BENCH_HEIGHT,
                                          "Render benchmark");
     if (!win) goto fail;
+    uint32_t ticks_start;
+    uint64_t cycles_start;
 
     for (uint32_t y = 0; y < BENCH_HEIGHT; y++) {
         for (uint32_t x = 0; x < BENCH_WIDTH; x++) {
@@ -43,14 +51,8 @@ int main(void) {
     gk_canvas_blend_rect(&canvas, 30, 35, 2, 2, 0x80FF0000u);
     gk_canvas_draw_circle(&canvas, 16, 24, 9, 0x00FFFFFFu);
     gk_canvas_fill_ellipse(&canvas, 48, 24, 8, 12, 0x00FF8000u);
-    static const uint8_t glyph_a[] = {
-        255, 0, 255, 0, 0, 128, 0, 0, 255, 0, 255, 0
-    };
-    const gk_bitmap_font_t font_a = {
-        'A', 1, 3, 3, 4, 4, 4, 12, glyph_a, sizeof(glyph_a)
-    };
-    if (gk_canvas_draw_text(&canvas, &font_a, 40, 4, "A",
-                            0xFFFF00FFu) < 0) goto fail;
+    if (gk_canvas_draw_text_default(&canvas, 40, 4, "A",
+                                    0xFFFF00FFu) < 0) goto fail;
     const gk_canvas_point_t triangle[] = {{4, 4}, {20, 4}, {12, 18}};
     int32_t intersections[3];
     if (gk_canvas_fill_polygon(&canvas, triangle, 3, intersections, 3,
@@ -58,7 +60,7 @@ int main(void) {
     if (frame_pixels[35 * BENCH_WIDTH + 30] != 0x00BC5E7Bu) goto fail;
     if (frame_pixels[24 * BENCH_WIDTH + 48] != 0x00FF8000u) goto fail;
     if (frame_pixels[8 * BENCH_WIDTH + 12] != 0x0000FF00u) goto fail;
-    if (frame_pixels[4 * BENCH_WIDTH + 40] != 0x00FF00FFu) goto fail;
+    if (frame_pixels[4 * BENCH_WIDTH + 43] != 0x00FF00FFu) goto fail;
     if (gk_canvas_present(&canvas, win, 0, 0) < 0) goto fail;
     uint32_t shape_sample = 0;
     if (gk_read_pixels(win, 48, 24, 1, 1, &shape_sample) < 0 ||
@@ -69,7 +71,7 @@ int main(void) {
         (shape_sample & 0x00FFFFFFu) != 0x00010203u) goto fail;
     if (gk_read_pixels(win, 30, 35, 1, 1, &shape_sample) < 0 ||
         (shape_sample & 0x00FFFFFFu) != 0x00BC5E7Bu) goto fail;
-    if (gk_read_pixels(win, 40, 4, 1, 1, &shape_sample) < 0 ||
+    if (gk_read_pixels(win, 43, 4, 1, 1, &shape_sample) < 0 ||
         (shape_sample & 0x00FFFFFFu) != 0x00FF00FFu) goto fail;
     uint32_t padded_pixels[] = {
         0x000A0B0Cu, 0x000D0E0Fu, 0xDEADBEEFu,
@@ -83,8 +85,42 @@ int main(void) {
     if (gk_read_pixels(win, 28, 28, 1, 1, &shape_sample) < 0 ||
         (shape_sample & 0x00FFFFFFu) != 0x000A0B0Cu) goto fail;
 
-    uint32_t ticks_start = gk_ticks();
-    uint64_t cycles_start = read_cycles();
+    for (uint32_t y = 0; y < PATCH_HEIGHT; y++) {
+        for (uint32_t x = 0; x < PATCH_WIDTH; x++)
+            patch_pixels[y * PATCH_STRIDE + x] =
+                0x00550000u | (y << 8) | x;
+        for (uint32_t x = PATCH_WIDTH; x < PATCH_STRIDE; x++)
+            patch_pixels[y * PATCH_STRIDE + x] = 0xDEADBEEFu;
+    }
+    gk_canvas_t patch;
+    if (gk_canvas_init(&patch, PATCH_WIDTH, PATCH_HEIGHT, PATCH_STRIDE,
+                       patch_pixels, PATCH_STRIDE * PATCH_HEIGHT) < 0) goto fail;
+    ticks_start = gk_ticks();
+    cycles_start = read_cycles();
+    for (uint32_t frame = 0; frame < BENCH_FRAMES; frame++)
+        if (gk_canvas_present_rect(&patch, win, 24, 22, 0, 0,
+                                   PATCH_WIDTH, PATCH_HEIGHT) < 0) goto fail;
+    uint64_t partial_row_cycles = read_cycles() - cycles_start;
+    uint32_t partial_row_ticks = gk_ticks() - ticks_start;
+    print_result("partial-row", BENCH_FRAMES, PATCH_PIXELS,
+                 BENCH_FRAMES * PATCH_HEIGHT, partial_row_ticks,
+                 partial_row_cycles);
+
+    ticks_start = gk_ticks();
+    cycles_start = read_cycles();
+    for (uint32_t frame = 0; frame < BENCH_FRAMES; frame++)
+        if (gk_canvas_present_rect_atomic(
+                &patch, win, 24, 22, 0, 0, PATCH_WIDTH, PATCH_HEIGHT,
+                patch_scratch, PATCH_PIXELS) < 0) goto fail;
+    uint64_t partial_atomic_cycles = read_cycles() - cycles_start;
+    uint32_t partial_atomic_ticks = gk_ticks() - ticks_start;
+    print_result("partial-atomic", BENCH_FRAMES, PATCH_PIXELS,
+                 BENCH_FRAMES, partial_atomic_ticks, partial_atomic_cycles);
+    if (gk_read_pixels(win, 24, 22, 1, 1, &shape_sample) < 0 ||
+        (shape_sample & 0x00FFFFFFu) != patch_pixels[0]) goto fail;
+
+    ticks_start = gk_ticks();
+    cycles_start = read_cycles();
     for (uint32_t frame = 0; frame < BENCH_FRAMES; frame++) {
         for (uint32_t y = 0; y < BENCH_HEIGHT; y++) {
             for (uint32_t x = 0; x < BENCH_WIDTH; x++) {
@@ -95,7 +131,8 @@ int main(void) {
     }
     uint64_t primitive_cycles = read_cycles() - cycles_start;
     uint32_t primitive_ticks = gk_ticks() - ticks_start;
-    print_result("primitive", BENCH_FRAMES, BENCH_FRAMES * BENCH_PIXELS,
+    print_result("primitive", BENCH_FRAMES, BENCH_PIXELS,
+                 BENCH_FRAMES * BENCH_PIXELS,
                  primitive_ticks, primitive_cycles);
 
     ticks_start = gk_ticks();
@@ -104,7 +141,7 @@ int main(void) {
         if (gk_canvas_present(&canvas, win, 0, 0) < 0) goto fail;
     uint64_t bulk_cycles = read_cycles() - cycles_start;
     uint32_t bulk_ticks = gk_ticks() - ticks_start;
-    print_result("bulk", BENCH_FRAMES, BENCH_FRAMES,
+    print_result("bulk", BENCH_FRAMES, BENCH_PIXELS, BENCH_FRAMES,
                  bulk_ticks, bulk_cycles);
 
     gk_write(1, "RENDERBENCH:done\n", 17);

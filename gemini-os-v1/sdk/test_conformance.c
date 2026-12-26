@@ -386,7 +386,8 @@ static void test_canvas_text(void) {
         255, 0,   255, 0, 0, 128, 0,   0, 255, 0,   255, 0
     };
     gk_bitmap_font_t font = {
-        '?', 3, 3, 3, 4, 4, 4, 12, glyph_data, sizeof(glyph_data)
+        '?', 3, 3, 3, 4, 4, 4, 12, glyph_data, sizeof(glyph_data),
+        GK_BITMAP_FONT_COVERAGE8
     };
     gk_canvas_t canvas;
     CHECK(gk_canvas_init(&canvas, 10, 8, 10, pixels, 10 * 8) == 0);
@@ -398,12 +399,28 @@ static void test_canvas_text(void) {
     CHECK(pixels[2 * 10 + 2] == 0x004000BFu);
     CHECK(pixels[5 * 10 + 1] == 0x0080007Fu);
 
-    font.coverage_capacity--;
+    font.data_capacity--;
     CHECK(gk_canvas_draw_text(&canvas, &font, 0, 0, "A",
                               0xFFFFFFFFu) == -GK_ERR_INVAL);
-    font.coverage_capacity++;
+    font.data_capacity++;
     CHECK(gk_canvas_draw_text(&canvas, &font, 0, 0, 0,
                               0xFFFFFFFFu) == -GK_ERR_INVAL);
+
+    uint32_t default_pixels[16 * 16];
+    gk_canvas_t default_canvas;
+    CHECK(gk_canvas_init(&default_canvas, 16, 16, 16, default_pixels,
+                         16 * 16) == 0);
+    gk_canvas_clear(&default_canvas, 0);
+    CHECK(gk_canvas_draw_text_default(&default_canvas, 0, 0, "A\n?",
+                                      0xFFFFFFFFu) == 0);
+    CHECK(default_pixels[3] == 0x00FFFFFFu);
+    CHECK(default_pixels[4] == 0x00FFFFFFu);
+    CHECK(default_pixels[0] == 0);
+    CHECK(default_pixels[8 * 16 + 2] == 0x00FFFFFFu);
+    const char unsupported[] = {(char)0xFF, 0};
+    CHECK(gk_canvas_draw_text_default(&default_canvas, 8, 8, unsupported,
+                                      0xFFFFFFFFu) == 0);
+    CHECK(default_pixels[8 * 16 + 10] == 0x00FFFFFFu);
 }
 
 static void test_files(void) {

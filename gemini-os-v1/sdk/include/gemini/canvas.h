@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "gemkit.h"
+#include "canvas_font8x8.h"
+
+#define GK_BITMAP_FONT_COVERAGE8 0u
+#define GK_BITMAP_FONT_MONO1 1u
 
 // Caller-owned 32-bit RGB backing store for software-rendered window contents.
 // Drawing colors use 0x00RRGGBB; blend sources use 0xAARRGGBB. The canvas
@@ -30,8 +34,9 @@ typedef struct {
     uint32_t line_height;
     uint32_t row_stride_bytes;
     uint32_t glyph_stride_bytes;
-    const uint8_t* coverage;
-    size_t coverage_capacity;
+    const uint8_t* data;
+    size_t data_capacity;
+    uint32_t format;
 } gk_bitmap_font_t;
 
 static inline int gk_canvas_is_valid(const gk_canvas_t* canvas) {
@@ -353,22 +358,26 @@ static inline void gk_canvas_blend_rect(gk_canvas_t* canvas, int32_t x,
 }
 
 static inline int gk_bitmap_font_is_valid(const gk_bitmap_font_t* font) {
-    if (!font || !font->coverage || !font->glyph_count ||
+    if (!font || !font->data || !font->glyph_count ||
         font->first_char > 255u ||
         font->glyph_count > 256u - font->first_char ||
         !font->glyph_width || !font->glyph_height ||
         font->glyph_width > 0xFFFFu || font->glyph_height > 0xFFFFu ||
         !font->advance_x || !font->line_height ||
-        font->row_stride_bytes < font->glyph_width ||
+        font->format > GK_BITMAP_FONT_MONO1 ||
         !font->glyph_stride_bytes) return 0;
+    uint32_t min_row_bytes = font->format == GK_BITMAP_FONT_MONO1 ?
+        (font->glyph_width + 7u) / 8u : font->glyph_width;
+    if (font->row_stride_bytes < min_row_bytes) return 0;
     if ((size_t)(font->glyph_height - 1u) >
-        (SIZE_MAX - font->glyph_width) / font->row_stride_bytes) return 0;
+        (SIZE_MAX - min_row_bytes) / font->row_stride_bytes) return 0;
     size_t glyph_bytes =
         (size_t)(font->glyph_height - 1u) * font->row_stride_bytes +
-        font->glyph_width;
+        min_row_bytes;
     if (font->glyph_stride_bytes < glyph_bytes ||
-        font->glyph_count > SIZE_MAX / font->glyph_stride_bytes) return 0;
-    return font->coverage_capacity >=
+        font->glyph_count > SIZE_MAX / font->glyph_stride_bytes ||
+        !font->data) return 0;
+    return font->data_capacity >=
         (size_t)font->glyph_count * font->glyph_stride_bytes;
 }
 
@@ -403,7 +412,7 @@ static inline int32_t gk_canvas_draw_text(gk_canvas_t* canvas,
             ch = '?';
         }
         uint32_t glyph_index = ch - font->first_char;
-        const uint8_t* glyph = font->coverage +
+        const uint8_t* glyph = font->data +
                                (size_t)glyph_index * font->glyph_stride_bytes;
         uint32_t text_alpha = color_argb >> 24;
         if (text_alpha) {
@@ -413,7 +422,9 @@ static inline int32_t gk_canvas_draw_text(gk_canvas_t* canvas,
                 int64_t py = cursor_y + row;
                 if (py < 0 || py >= canvas->height) continue;
                 for (uint32_t col = 0; col < font->glyph_width; col++) {
-                    uint32_t mask = coverage[col];
+                    uint32_t mask = font->format == GK_BITMAP_FONT_MONO1 ?
+                        ((coverage[col >> 3] & (0x80u >> (col & 7u))) ? 255u : 0u) :
+                        coverage[col];
                     int64_t px = cursor_x + col;
                     if (!mask || px < 0 || px >= canvas->width) continue;
                     uint32_t alpha = (text_alpha * mask + 127u) / 255u;
@@ -426,6 +437,24 @@ static inline int32_t gk_canvas_draw_text(gk_canvas_t* canvas,
         cursor_x += font->advance_x;
     }
     return 0;
+}
+
+static inline const gk_bitmap_font_t* gk_canvas_default_font(void) {
+    static const gk_bitmap_font_t font = {
+        32, 95, 8, 8, 8, 8, 1, 8,
+        (const uint8_t*)gk_canvas_font8x8,
+        sizeof(gk_canvas_font8x8),
+        GK_BITMAP_FONT_MONO1
+    };
+    return &font;
+}
+
+static inline int32_t gk_canvas_draw_text_default(gk_canvas_t* canvas,
+                                                   int32_t x, int32_t y,
+                                                   const char* text,
+                                                   uint32_t color_argb) {
+    return gk_canvas_draw_text(canvas, gk_canvas_default_font(),
+                               x, y, text, color_argb);
 }
 
 static inline int32_t gk_canvas_transfer_rect(gk_canvas_t* canvas,

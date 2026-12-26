@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and benchmark primitive versus bulk rendering in disposable QEMU."""
+"""Build canvas demos and benchmark full-frame and partial presentation in QEMU."""
 import importlib.util
 import pathlib
 import re
@@ -37,12 +37,15 @@ def main():
         build_posix.BUILD = str(build_dir)
         build_posix.POSIX_DIR = str(apps_dir)
         benchmark = pathlib.Path(build_posix.build_app(str(ROOT / "tools" / "renderbench.c")))
+        canvasdemo = pathlib.Path(build_posix.build_app(
+            str(ROOT / "posix" / "canvasdemo.c")))
 
         spec = importlib.util.spec_from_file_location(
             "elf_permissions_renderbench", ROOT / "tools" / "test_elf_permissions.py")
         harness = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(harness)
         harness.RENDERBENCH = benchmark
+        harness.CANVASDEMO = canvasdemo
         harness.OUT = output
 
         objects = {}
@@ -65,7 +68,8 @@ def main():
 
     log = (output / "serial.log").read_bytes()
     pattern = re.compile(
-        rb"RENDERBENCH:(primitive|bulk) frames=(\d+) pixels=(\d+) calls=(\d+) "
+        rb"RENDERBENCH:(primitive|bulk|partial-row|partial-atomic) "
+        rb"frames=(\d+) pixels=(\d+) calls=(\d+) "
         rb"ticks=(\d+) cycles=(\d+):(\d+)")
     results = {}
     for match in pattern.finditer(log):
@@ -79,26 +83,37 @@ def main():
         }
 
     expected_frames, expected_pixels = 16, 64 * 48
-    if set(results) != {"primitive", "bulk"}:
+    expected_partial_pixels = 16 * 12
+    expected = {
+        "primitive": (expected_frames, expected_pixels, expected_frames * expected_pixels),
+        "bulk": (expected_frames, expected_pixels, expected_frames),
+        "partial-row": (expected_frames, expected_partial_pixels, expected_frames * 12),
+        "partial-atomic": (expected_frames, expected_partial_pixels, expected_frames),
+    }
+    if set(results) != set(expected):
         raise RuntimeError("Missing benchmark results; see " + str(output / "serial.log"))
-    primitive, bulk = results["primitive"], results["bulk"]
-    if (primitive["frames"], bulk["frames"]) != (expected_frames, expected_frames):
-        raise RuntimeError("Unexpected frame counts in benchmark output")
-    if primitive["pixels"] != expected_pixels or bulk["pixels"] != expected_pixels:
-        raise RuntimeError("Unexpected canvas dimensions in benchmark output")
-    if primitive["calls"] != expected_frames * expected_pixels or bulk["calls"] != expected_frames:
-        raise RuntimeError("Unexpected syscall counts in benchmark output")
-    if not primitive["cycles"] or not bulk["cycles"]:
-        raise RuntimeError("Cycle counter returned zero; see " + str(output / "serial.log"))
+    for name, metric in results.items():
+        if (metric["frames"], metric["pixels"], metric["calls"]) != expected[name]:
+            raise RuntimeError("Unexpected workload counts for " + name)
+        if not metric["cycles"]:
+            raise RuntimeError("Cycle counter returned zero; see " + str(output / "serial.log"))
 
-    primitive_per_frame = primitive["cycles"] // expected_frames
-    bulk_per_frame = bulk["cycles"] // expected_frames
-    print("Primitive: %u frames, %u calls, %u timer ticks, %u cycles/frame" %
-          (primitive["frames"], primitive["calls"], primitive["ticks"], primitive_per_frame))
-    print("Bulk blit: %u frames, %u calls, %u timer ticks, %u cycles/frame" %
-          (bulk["frames"], bulk["calls"], bulk["ticks"], bulk_per_frame))
-    print("Relative cycle ratio (primitive/bulk): %.2fx" %
-          (primitive_per_frame / bulk_per_frame if bulk_per_frame else 0.0))
+    def report(name, label):
+        metric = results[name]
+        cycles_per_frame = metric["cycles"] // metric["frames"]
+        print("%s: %u frames, %u calls, %u timer ticks, %u cycles/frame" %
+              (label, metric["frames"], metric["calls"], metric["ticks"],
+               cycles_per_frame))
+        return cycles_per_frame
+
+    primitive = report("primitive", "Per-pixel full frame")
+    bulk = report("bulk", "Bulk full frame")
+    partial_rows = report("partial-row", "Padded partial rows")
+    partial_atomic = report("partial-atomic", "Staged partial blit")
+    print("Full-frame cycle ratio (per-pixel/bulk): %.2fx" %
+          (primitive / bulk if bulk else 0.0))
+    print("Partial update cycle ratio (row/staged): %.2fx" %
+          (partial_rows / partial_atomic if partial_atomic else 0.0))
     print("Serial log:", output / "serial.log")
 
 

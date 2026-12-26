@@ -28,6 +28,7 @@ def main():
             pass
     try:
         run([sys.executable, "tools/generate_abi.py", "--check"])
+        run([sys.executable, "tools/generate_canvas_font.py", "--check"])
         run([
             gcc, "-std=c99", "-Wall", "-Wextra", "-Werror",
             "-DGEMKIT_HOST", "-Isdk/include",

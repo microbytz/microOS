@@ -119,7 +119,8 @@ together in a disposable QEMU image and checks their serial markers.
   `gk_canvas_init()` and provide at least `(height - 1) * stride + width`
   pixels. Drawing clips to the canvas. A tightly packed full-canvas present
   uses one `gk_blit` syscall; presenting a partial or padded-stride region
-  uploads one row per syscall. No memory is allocated by the canvas API.
+  uploads one row per syscall unless the caller uses the staged atomic
+  presentation helpers below. No memory is allocated by the canvas API.
   Circle and ellipse helpers use integer scan conversion and accept radii up
   to 65535 pixels, matching the canvas dimension limit. Polygon outlines are
   closed; filled polygons use caller-provided intersection scratch storage
@@ -128,8 +129,11 @@ together in a disposable QEMU image and checks their serial markers.
   source storage must not overlap the canvas buffer.
   `gk_canvas_blend_pixel/rect/blit` helpers take `0xAARRGGBB` source pixels
   and produce opaque `0x00RRGGBB` pixels with rounded integer compositing.
-  `gk_canvas_draw_text()` uses a caller-owned `gk_bitmap_font_t` with 8-bit
-  glyph coverage, byte-oriented characters, newline, and tab handling.
+  `gk_canvas_draw_text()` accepts caller-owned 8-bit coverage or packed
+  1-bit `gk_bitmap_font_t` data. `gk_canvas_draw_text_default()` provides the
+  bundled 8x8 printable-ASCII font, byte-oriented characters, newline/tab
+  handling, and `?` fallback. Its glyphs are generated from the kernel font;
+  `python tools/generate_canvas_font.py --check` verifies freshness.
   `gk_canvas_present_atomic()` and `gk_canvas_present_rect_atomic()` stage
   padded or partial regions in non-overlapping caller scratch memory and issue
   one bulk blit. This is a single-call frame submission, not a vsync or
@@ -188,12 +192,15 @@ After building the example, run `python tools/test_elf_permissions.py --sdk`.
 The test builds a disposable QEMU image and checks the SDK demo's serial marker
 alongside ELF protection and continued execution. Set the `QEMU` environment
 variable if QEMU is installed outside the default Windows location.
+`posix/canvasdemo.c` is the standalone interactive canvas example; the
+rendering benchmark test also boots it and checks its pixel-readback marker.
 
 ## Rendering benchmark
 
-Run `python tools/test_render_benchmark.py` to build a temporary rendering app,
-compile the current GUI and compositor sources, and boot them in a disposable
-QEMU image. It compares 16 identical 64x48 frames drawn with per-pixel syscalls
-against canvas bulk blits, reporting syscall counts, timer ticks, and raw TSC
-cycles per frame. TSC values are useful for comparing the two paths within one
-run; do not compare raw cycle values across different hosts or QEMU settings.
+Run `python tools/test_render_benchmark.py` to build temporary rendering apps,
+compile the current GUI and compositor sources, and boot them with the canvas
+demo in a disposable QEMU image. It compares 16 identical 64x48 frames drawn
+with per-pixel syscalls versus bulk blits, and 16 padded 16x12 updates sent
+row-by-row versus staged into one blit. Results include syscall counts, timer
+ticks, and raw TSC cycles per frame. TSC values are useful within one run; do
+not compare raw cycle values across different hosts or QEMU settings.

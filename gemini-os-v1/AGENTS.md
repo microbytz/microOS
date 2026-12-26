@@ -735,6 +735,17 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   ABI freshness, builds/runs the host conformance suite with -Werror, and
   compiles posix/sdkdemo.c as a freestanding i386 object.
 
+## Software canvas renderer
+- `sdk/include/gemini/canvas.h` is allocation-free; callers own the RGB
+  backing pixels, font data, polygon scratch, and staged-present scratch.
+- The default 8x8 printable ASCII bitmap is generated from the kernel font in
+  gui.c. Run `python tools/generate_canvas_font.py` after changing that table;
+  `python tools/generate_canvas_font.py --check` verifies freshness.
+- `posix/canvasdemo.c` is the visual canvas example. Run
+  `python tools/test_render_benchmark.py` for a disposable QEMU boot of the
+  demo plus full-frame and padded partial-update measurements using current
+  GUI/compositor sources. Compare raw TSC values only within one run.
+
 ## SDK 1.3 language parity (Milestone 2)
 - Generated thin surfaces: tools/generate_abi.py emits Rust constants in
   posix/rust/gemini/abi_generated.rs and Nim constants in
