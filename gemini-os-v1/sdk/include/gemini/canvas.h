@@ -16,6 +16,11 @@ typedef struct {
     size_t capacity_pixels;
 } gk_canvas_t;
 
+typedef struct {
+    int32_t x;
+    int32_t y;
+} gk_canvas_point_t;
+
 static inline int gk_canvas_is_valid(const gk_canvas_t* canvas) {
     if (!canvas || !canvas->pixels || !canvas->width || !canvas->height ||
         canvas->width > 0xFFFFu || canvas->height > 0xFFFFu ||
@@ -194,6 +199,97 @@ static inline void gk_canvas_draw_circle(gk_canvas_t* canvas, int32_t cx,
                                          int32_t cy, uint32_t radius,
                                          uint32_t color) {
     gk_canvas_draw_ellipse(canvas, cx, cy, radius, radius, color);
+}
+
+static inline int64_t gk_canvas_edge_ceil_x(gk_canvas_point_t a,
+                                            gk_canvas_point_t b,
+                                            int64_t y) {
+    int64_t x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y;
+    if (y0 > y1) {
+        int64_t t = x0; x0 = x1; x1 = t;
+        t = y0; y0 = y1; y1 = t;
+    }
+    uint64_t numerator = (uint64_t)(y - y0);
+    uint64_t denominator = (uint64_t)(y1 - y0);
+    int64_t dx = x1 - x0;
+    uint64_t abs_dx = (uint64_t)(dx < 0 ? -dx : dx);
+    uint64_t product = abs_dx * numerator;
+    uint64_t quotient = product / denominator;
+    uint64_t remainder = product % denominator;
+    if (dx >= 0)
+        return x0 + (int64_t)quotient + (remainder != 0);
+    return x0 - (int64_t)quotient;
+}
+
+static inline void gk_canvas_draw_line(gk_canvas_t* canvas, int32_t x0,
+                                       int32_t y0, int32_t x1, int32_t y1,
+                                       uint32_t color);
+
+static inline void gk_canvas_draw_polygon(gk_canvas_t* canvas,
+                                          const gk_canvas_point_t* points,
+                                          size_t point_count, uint32_t color) {
+    if (!gk_canvas_is_valid(canvas) || !points || !point_count) return;
+    if (point_count == 1) {
+        gk_canvas_set_pixel(canvas, points[0].x, points[0].y, color);
+        return;
+    }
+    size_t edge_count = point_count == 2 ? 1 : point_count;
+    for (size_t i = 0; i < edge_count; i++) {
+        size_t next = i + 1;
+        if (next == point_count) next = 0;
+        gk_canvas_draw_line(canvas, points[i].x, points[i].y,
+                            points[next].x, points[next].y, color);
+    }
+}
+
+static inline int32_t gk_canvas_fill_polygon(gk_canvas_t* canvas,
+                                              const gk_canvas_point_t* points,
+                                              size_t point_count,
+                                              int32_t* intersections,
+                                              size_t scratch_capacity,
+                                              uint32_t color) {
+    if (!gk_canvas_is_valid(canvas) || !points || point_count < 3 ||
+        !intersections || scratch_capacity < point_count)
+        return gk_error_result(GK_ERR_INVAL);
+
+    int64_t min_y = points[0].y, max_y = points[0].y;
+    for (size_t i = 1; i < point_count; i++) {
+        if (points[i].y < min_y) min_y = points[i].y;
+        if (points[i].y > max_y) max_y = points[i].y;
+    }
+    if (max_y <= 0 || min_y >= canvas->height) return 0;
+    if (min_y < 0) min_y = 0;
+    if (max_y > canvas->height) max_y = canvas->height;
+
+    for (int64_t y = min_y; y < max_y; y++) {
+        size_t count = 0;
+        for (size_t i = 0; i < point_count; i++) {
+            size_t next = i + 1;
+            if (next == point_count) next = 0;
+            int64_t y0 = points[i].y, y1 = points[next].y;
+            if (y0 == y1 || y < (y0 < y1 ? y0 : y1) ||
+                y >= (y0 > y1 ? y0 : y1)) continue;
+            intersections[count++] = (int32_t)gk_canvas_edge_ceil_x(
+                points[i], points[next], y);
+        }
+        for (size_t i = 1; i < count; i++) {
+            int32_t value = intersections[i];
+            size_t j = i;
+            while (j && intersections[j - 1] > value) {
+                intersections[j] = intersections[j - 1];
+                j--;
+            }
+            intersections[j] = value;
+        }
+        for (size_t i = 0; i + 1 < count; i += 2) {
+            int64_t left = intersections[i];
+            int64_t right = intersections[i + 1];
+            if (right > left)
+                gk_canvas_fill_rect64(canvas, left, y,
+                                      (uint64_t)(right - left), 1, color);
+        }
+    }
+    return 0;
 }
 
 static inline uint32_t gk_canvas_line_code(const gk_canvas_t* canvas,

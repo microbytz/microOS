@@ -237,6 +237,63 @@ static void test_canvas_ellipses(void) {
     CHECK(pixels[3 * 9 + 4] == 0x000A0B0Cu);
 }
 
+static void test_canvas_polygons(void) {
+    uint32_t pixels[8 * 8];
+    int32_t intersections[6];
+    gk_canvas_t canvas;
+    CHECK(gk_canvas_init(&canvas, 8, 8, 8, pixels, 8 * 8) == 0);
+
+    const gk_canvas_point_t rectangle[] = {
+        {1, 1}, {5, 1}, {5, 4}, {1, 4}
+    };
+    gk_canvas_clear(&canvas, 0);
+    CHECK(gk_canvas_fill_polygon(&canvas, rectangle, 4, intersections, 4,
+                                 0x00112233u) == 0);
+    for (uint32_t y = 0; y < 8; y++)
+        for (uint32_t x = 0; x < 8; x++)
+            CHECK(pixels[y * 8 + x] ==
+                  (x >= 1 && x < 5 && y >= 1 && y < 4 ? 0x00112233u : 0));
+    CHECK(gk_canvas_fill_polygon(&canvas, rectangle, 4, intersections, 3,
+                                 0x00FFFFFFu) == -GK_ERR_INVAL);
+    CHECK(pixels[1 * 8 + 1] == 0x00112233u);
+
+    const gk_canvas_point_t clipped[] = {
+        {-2, -2}, {4, -2}, {4, 4}, {-2, 4}
+    };
+    gk_canvas_clear(&canvas, 0);
+    CHECK(gk_canvas_fill_polygon(&canvas, clipped, 4, intersections, 4,
+                                 0x00445566u) == 0);
+    CHECK(pixels[0] == 0x00445566u);
+    CHECK(pixels[3 * 8 + 3] == 0x00445566u);
+    CHECK(pixels[3 * 8 + 4] == 0);
+
+    const gk_canvas_point_t concave[] = {
+        {1, 1}, {6, 1}, {6, 3}, {3, 3}, {3, 6}, {1, 6}
+    };
+    gk_canvas_clear(&canvas, 0);
+    CHECK(gk_canvas_fill_polygon(&canvas, concave, 6, intersections, 6,
+                                 0x00778899u) == 0);
+    CHECK(pixels[2 * 8 + 5] == 0x00778899u);
+    CHECK(pixels[4 * 8 + 2] == 0x00778899u);
+    CHECK(pixels[4 * 8 + 4] == 0);
+
+    const gk_canvas_point_t huge[] = {
+        {INT32_MIN, INT32_MIN}, {INT32_MAX, INT32_MIN},
+        {INT32_MAX, INT32_MAX}, {INT32_MIN, INT32_MAX}
+    };
+    gk_canvas_clear(&canvas, 0);
+    CHECK(gk_canvas_fill_polygon(&canvas, huge, 4, intersections, 4,
+                                 0x00010203u) == 0);
+    CHECK(pixels[0] == 0x00010203u);
+    CHECK(pixels[7 * 8 + 7] == 0x00010203u);
+
+    gk_canvas_clear(&canvas, 0);
+    gk_canvas_draw_polygon(&canvas, rectangle, 4, 0x00ABCDEFu);
+    CHECK(pixels[1 * 8 + 1] == 0x00ABCDEFu);
+    CHECK(pixels[1 * 8 + 3] == 0x00ABCDEFu);
+    CHECK(pixels[2 * 8 + 3] == 0);
+}
+
 static void test_files(void) {
     gk_host_reset();
     char priv[64];
@@ -397,6 +454,7 @@ int main(void) {
     test_gui();
     test_canvas();
     test_canvas_ellipses();
+    test_canvas_polygons();
     test_files();
     test_pipe_and_system();
     test_sockets();

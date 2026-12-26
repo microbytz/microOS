@@ -121,7 +121,9 @@ together in a disposable QEMU image and checks their serial markers.
   uses one `gk_blit` syscall; presenting a partial or padded-stride region
   uploads one row per syscall. No memory is allocated by the canvas API.
   Circle and ellipse helpers use integer scan conversion and accept radii up
-  to 65535 pixels, matching the canvas dimension limit.
+  to 65535 pixels, matching the canvas dimension limit. Polygon outlines are
+  closed; filled polygons use caller-provided intersection scratch storage
+  sized to the vertex count.
 - `SYS_PROCESS_SLEEP` consumes native kernel ticks. Use `gk_sleep_ms(ms)` or
   the `gk_sleep(ms)` alias for millisecond sleeps; use `gk_sleep_ticks()` only
   when raw tick control is intentional. Timing uses the kernel's approximately
