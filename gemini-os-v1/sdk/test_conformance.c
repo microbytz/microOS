@@ -186,6 +186,22 @@ static void test_canvas(void) {
     uint32_t padded_readback[9] = {0};
     CHECK(gk_read_pixels(win, 10, 2, 3, 3, padded_readback) == 0);
     for (uint32_t i = 0; i < 9; i++) CHECK(padded_readback[i] == 0x00010203u);
+
+    uint32_t frame_scratch[9];
+    gk_host_trace_clear();
+    CHECK(gk_canvas_present_atomic(&padded_canvas, win, 10, 2,
+                                   frame_scratch, 9) == 0);
+    CHECK(count_syscalls(GK_SYS_GUI_BLIT) == 1);
+    CHECK(gk_read_pixels(win, 10, 2, 3, 3, padded_readback) == 0);
+    for (uint32_t i = 0; i < 9; i++) CHECK(padded_readback[i] == 0x00010203u);
+    gk_host_trace_clear();
+    CHECK(gk_canvas_present_atomic(&padded_canvas, win, 10, 2,
+                                   frame_scratch, 8) == -GK_ERR_INVAL);
+    CHECK(count_syscalls(GK_SYS_GUI_BLIT) == 0);
+
+    gk_host_trace_clear();
+    CHECK(gk_canvas_present_atomic(&canvas, win, 0, 0, 0, 0) == 0);
+    CHECK(count_syscalls(GK_SYS_GUI_BLIT) == 1);
 }
 
 static void test_canvas_ellipses(void) {

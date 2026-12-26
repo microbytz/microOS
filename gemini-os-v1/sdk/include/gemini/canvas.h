@@ -637,11 +637,64 @@ static inline int32_t gk_canvas_present_rect(gk_canvas_t* canvas, gk_win_t win,
     return 0;
 }
 
+static inline int32_t gk_canvas_present_rect_atomic(
+        gk_canvas_t* canvas, gk_win_t win, int32_t dst_x, int32_t dst_y,
+        int32_t src_x, int32_t src_y, uint32_t width, uint32_t height,
+        uint32_t* scratch, size_t scratch_capacity) {
+    if (!win || !gk_canvas_is_valid(canvas))
+        return gk_error_result(GK_ERR_INVAL);
+    if (!width || !height) return 0;
+
+    int64_t sx = src_x, sy = src_y;
+    int64_t right = sx + width, bottom = sy + height;
+    int64_t dx = dst_x, dy = dst_y;
+    if (sx < 0) { dx -= sx; sx = 0; }
+    if (sy < 0) { dy -= sy; sy = 0; }
+    if (right > canvas->width) right = canvas->width;
+    if (bottom > canvas->height) bottom = canvas->height;
+    if (sx >= right || sy >= bottom) return 0;
+    if (dx < INT32_MIN || dx > INT32_MAX ||
+        dy < INT32_MIN || dy > INT32_MAX) return 0;
+
+    uint32_t copy_width = (uint32_t)(right - sx);
+    uint32_t copy_height = (uint32_t)(bottom - sy);
+    const uint32_t* first = canvas->pixels +
+                            (size_t)sy * canvas->stride + (size_t)sx;
+    if (canvas->stride == canvas->width && sx == 0 &&
+        copy_width == canvas->width)
+        return gk_blit(win, (int32_t)dx, (int32_t)dy,
+                       copy_width, copy_height, first);
+
+    if (copy_height > SIZE_MAX / copy_width)
+        return gk_error_result(GK_ERR_INVAL);
+    size_t required = (size_t)copy_width * copy_height;
+    if (!scratch || scratch_capacity < required)
+        return gk_error_result(GK_ERR_INVAL);
+    for (uint32_t row = 0; row < copy_height; row++) {
+        const uint32_t* src = first + (size_t)row * canvas->stride;
+        uint32_t* dst = scratch + (size_t)row * copy_width;
+        for (uint32_t col = 0; col < copy_width; col++) dst[col] = src[col];
+    }
+    return gk_blit(win, (int32_t)dx, (int32_t)dy,
+                   copy_width, copy_height, scratch);
+}
+
 static inline int32_t gk_canvas_present(gk_canvas_t* canvas, gk_win_t win,
                                          int32_t dst_x, int32_t dst_y) {
     if (!gk_canvas_is_valid(canvas)) return gk_error_result(GK_ERR_INVAL);
     return gk_canvas_present_rect(canvas, win, dst_x, dst_y, 0, 0,
                                   canvas->width, canvas->height);
+}
+
+static inline int32_t gk_canvas_present_atomic(gk_canvas_t* canvas,
+                                                gk_win_t win,
+                                                int32_t dst_x, int32_t dst_y,
+                                                uint32_t* scratch,
+                                                size_t scratch_capacity) {
+    if (!gk_canvas_is_valid(canvas)) return gk_error_result(GK_ERR_INVAL);
+    return gk_canvas_present_rect_atomic(canvas, win, dst_x, dst_y, 0, 0,
+                                         canvas->width, canvas->height,
+                                         scratch, scratch_capacity);
 }
 
 #endif

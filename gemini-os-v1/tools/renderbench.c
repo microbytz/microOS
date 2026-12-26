@@ -71,6 +71,17 @@ int main(void) {
         (shape_sample & 0x00FFFFFFu) != 0x00BC5E7Bu) goto fail;
     if (gk_read_pixels(win, 40, 4, 1, 1, &shape_sample) < 0 ||
         (shape_sample & 0x00FFFFFFu) != 0x00FF00FFu) goto fail;
+    uint32_t padded_pixels[] = {
+        0x000A0B0Cu, 0x000D0E0Fu, 0xDEADBEEFu,
+        0x00101112u, 0x00131415u, 0xDEADBEEFu
+    };
+    uint32_t present_scratch[4];
+    gk_canvas_t padded_canvas;
+    if (gk_canvas_init(&padded_canvas, 2, 2, 3, padded_pixels, 6) < 0 ||
+        gk_canvas_present_atomic(&padded_canvas, win, 28, 28,
+                                 present_scratch, 4) < 0) goto fail;
+    if (gk_read_pixels(win, 28, 28, 1, 1, &shape_sample) < 0 ||
+        (shape_sample & 0x00FFFFFFu) != 0x000A0B0Cu) goto fail;
 
     uint32_t ticks_start = gk_ticks();
     uint64_t cycles_start = read_cycles();
