@@ -292,6 +292,69 @@ static inline int32_t gk_canvas_fill_polygon(gk_canvas_t* canvas,
     return 0;
 }
 
+static inline int32_t gk_canvas_blit_rect(gk_canvas_t* canvas,
+                                           int32_t dst_x, int32_t dst_y,
+                                           const uint32_t* source,
+                                           uint32_t source_width,
+                                           uint32_t source_height,
+                                           uint32_t source_stride,
+                                           size_t source_capacity,
+                                           int32_t src_x, int32_t src_y,
+                                           uint32_t width, uint32_t height) {
+    if (!gk_canvas_is_valid(canvas) || !source || !source_width ||
+        !source_height || source_stride < source_width ||
+        (size_t)(source_height - 1u) >
+            (SIZE_MAX - source_width) / source_stride)
+        return gk_error_result(GK_ERR_INVAL);
+    size_t required = (size_t)(source_height - 1u) * source_stride +
+                      source_width;
+    if (source_capacity < required) return gk_error_result(GK_ERR_INVAL);
+    if (!width || !height) return 0;
+
+    int64_t sx = src_x, sy = src_y;
+    int64_t right = sx + width, bottom = sy + height;
+    int64_t dx = dst_x, dy = dst_y;
+    if (sx < 0) { dx -= sx; sx = 0; }
+    if (sy < 0) { dy -= sy; sy = 0; }
+    if (right > source_width) right = source_width;
+    if (bottom > source_height) bottom = source_height;
+    if (sx >= right || sy >= bottom) return 0;
+    if (dx < 0) { sx -= dx; dx = 0; }
+    if (dy < 0) { sy -= dy; dy = 0; }
+    if (dx >= canvas->width || dy >= canvas->height ||
+        sx >= right || sy >= bottom) return 0;
+
+    uint64_t copy_width = (uint64_t)(right - sx);
+    uint64_t copy_height = (uint64_t)(bottom - sy);
+    uint64_t dst_width = canvas->width - (uint32_t)dx;
+    uint64_t dst_height = canvas->height - (uint32_t)dy;
+    if (copy_width > dst_width) copy_width = dst_width;
+    if (copy_height > dst_height) copy_height = dst_height;
+    for (uint64_t row = 0; row < copy_height; row++) {
+        const uint32_t* src = source + (size_t)(sy + (int64_t)row) *
+                              source_stride + (size_t)sx;
+        uint32_t* dst = canvas->pixels +
+                        (size_t)(dy + (int64_t)row) * canvas->stride +
+                        (size_t)dx;
+        for (uint64_t col = 0; col < copy_width; col++)
+            dst[col] = src[col];
+    }
+    return 0;
+}
+
+static inline int32_t gk_canvas_blit(gk_canvas_t* canvas,
+                                     int32_t dst_x, int32_t dst_y,
+                                     const uint32_t* source,
+                                     uint32_t source_width,
+                                     uint32_t source_height,
+                                     uint32_t source_stride,
+                                     size_t source_capacity) {
+    return gk_canvas_blit_rect(canvas, dst_x, dst_y, source,
+                               source_width, source_height, source_stride,
+                               source_capacity, 0, 0,
+                               source_width, source_height);
+}
+
 static inline uint32_t gk_canvas_line_code(const gk_canvas_t* canvas,
                                            int64_t x, int64_t y) {
     uint32_t code = 0;

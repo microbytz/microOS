@@ -37,6 +37,9 @@ int main(void) {
     }
     if (gk_canvas_init(&canvas, BENCH_WIDTH, BENCH_HEIGHT, BENCH_WIDTH,
                        frame_pixels, BENCH_PIXELS) < 0) goto fail;
+    const uint32_t sprite[] = {0x00010203u, 0x00040506u,
+                               0x00070809u, 0x000A0B0Cu};
+    if (gk_canvas_blit(&canvas, 0, 0, sprite, 2, 2, 2, 4) < 0) goto fail;
     gk_canvas_draw_circle(&canvas, 16, 24, 9, 0x00FFFFFFu);
     gk_canvas_fill_ellipse(&canvas, 48, 24, 8, 12, 0x00FF8000u);
     const gk_canvas_point_t triangle[] = {{4, 4}, {20, 4}, {12, 18}};
@@ -51,6 +54,8 @@ int main(void) {
         (shape_sample & 0x00FFFFFFu) != 0x00FF8000u) goto fail;
     if (gk_read_pixels(win, 12, 8, 1, 1, &shape_sample) < 0 ||
         (shape_sample & 0x00FFFFFFu) != 0x0000FF00u) goto fail;
+    if (gk_read_pixels(win, 0, 0, 1, 1, &shape_sample) < 0 ||
+        (shape_sample & 0x00FFFFFFu) != 0x00010203u) goto fail;
 
     uint32_t ticks_start = gk_ticks();
     uint64_t cycles_start = read_cycles();

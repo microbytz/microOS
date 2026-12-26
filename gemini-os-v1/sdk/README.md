@@ -123,7 +123,9 @@ together in a disposable QEMU image and checks their serial markers.
   Circle and ellipse helpers use integer scan conversion and accept radii up
   to 65535 pixels, matching the canvas dimension limit. Polygon outlines are
   closed; filled polygons use caller-provided intersection scratch storage
-  sized to the vertex count.
+  sized to the vertex count. `gk_canvas_blit()` and `gk_canvas_blit_rect()`
+  copy strided caller-owned pixel images with source and destination clipping;
+  source storage must not overlap the canvas buffer.
 - `SYS_PROCESS_SLEEP` consumes native kernel ticks. Use `gk_sleep_ms(ms)` or
   the `gk_sleep(ms)` alias for millisecond sleeps; use `gk_sleep_ticks()` only
   when raw tick control is intentional. Timing uses the kernel's approximately

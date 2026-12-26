@@ -294,6 +294,40 @@ static void test_canvas_polygons(void) {
     CHECK(pixels[2 * 8 + 3] == 0);
 }
 
+static void test_canvas_blit(void) {
+    uint32_t pixels[5 * 4];
+    const uint32_t sprite[8] = {
+        1, 2, 3, 0xDEADBEEFu,
+        4, 5, 6, 0xDEADBEEFu
+    };
+    gk_canvas_t canvas;
+    CHECK(gk_canvas_init(&canvas, 5, 4, 5, pixels, 5 * 4) == 0);
+    gk_canvas_clear(&canvas, 0);
+    CHECK(gk_canvas_blit(&canvas, 1, 1, sprite, 3, 2, 4, 8) == 0);
+    CHECK(pixels[1 * 5 + 1] == 1 && pixels[1 * 5 + 3] == 3);
+    CHECK(pixels[2 * 5 + 1] == 4 && pixels[2 * 5 + 3] == 6);
+    CHECK(pixels[1 * 5 + 4] == 0);
+
+    gk_canvas_clear(&canvas, 0);
+    CHECK(gk_canvas_blit(&canvas, -1, -1, sprite, 3, 2, 4, 8) == 0);
+    CHECK(pixels[0] == 5 && pixels[1] == 6);
+    CHECK(pixels[1 * 5] == 0);
+
+    gk_canvas_clear(&canvas, 0);
+    CHECK(gk_canvas_blit_rect(&canvas, 0, 0, sprite, 3, 2, 4, 8,
+                              -1, -1, 4, 3) == 0);
+    CHECK(pixels[1 * 5 + 1] == 1);
+    CHECK(pixels[2 * 5 + 3] == 6);
+    CHECK(pixels[0] == 0);
+
+    CHECK(gk_canvas_blit(&canvas, 0, 0, sprite, 3, 2, 4, 6) == -GK_ERR_INVAL);
+    CHECK(gk_canvas_blit(&canvas, 0, 0, sprite, 3, 2, 2, 8) == -GK_ERR_INVAL);
+    CHECK(gk_canvas_blit_rect(&canvas, 0, 0, sprite, 3, 2, 4, 8,
+                              8, 8, 2, 2) == 0);
+    CHECK(gk_canvas_blit_rect(&canvas, 0, 0, sprite, 3, 2, 4, 8,
+                              0, 0, 0, 2) == 0);
+}
+
 static void test_files(void) {
     gk_host_reset();
     char priv[64];
@@ -455,6 +489,7 @@ int main(void) {
     test_canvas();
     test_canvas_ellipses();
     test_canvas_polygons();
+    test_canvas_blit();
     test_files();
     test_pipe_and_system();
     test_sockets();
