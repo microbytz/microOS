@@ -37,7 +37,13 @@ int main(void) {
     }
     if (gk_canvas_init(&canvas, BENCH_WIDTH, BENCH_HEIGHT, BENCH_WIDTH,
                        frame_pixels, BENCH_PIXELS) < 0) goto fail;
+    gk_canvas_draw_circle(&canvas, 16, 24, 9, 0x00FFFFFFu);
+    gk_canvas_fill_ellipse(&canvas, 48, 24, 8, 12, 0x00FF8000u);
+    if (frame_pixels[24 * BENCH_WIDTH + 48] != 0x00FF8000u) goto fail;
     if (gk_canvas_present(&canvas, win, 0, 0) < 0) goto fail;
+    uint32_t shape_sample = 0;
+    if (gk_read_pixels(win, 48, 24, 1, 1, &shape_sample) < 0 ||
+        (shape_sample & 0x00FFFFFFu) != 0x00FF8000u) goto fail;
 
     uint32_t ticks_start = gk_ticks();
     uint64_t cycles_start = read_cycles();

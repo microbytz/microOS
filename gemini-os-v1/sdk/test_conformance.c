@@ -188,6 +188,55 @@ static void test_canvas(void) {
     for (uint32_t i = 0; i < 9; i++) CHECK(padded_readback[i] == 0x00010203u);
 }
 
+static void test_canvas_ellipses(void) {
+    uint32_t pixels[9 * 7];
+    gk_canvas_t canvas;
+    CHECK(gk_canvas_init(&canvas, 9, 7, 9, pixels, 9 * 7) == 0);
+
+    gk_canvas_clear(&canvas, 0);
+    gk_canvas_draw_circle(&canvas, 4, 3, 2, 0x00112233u);
+    CHECK(pixels[1 * 9 + 4] == 0x00112233u);
+    CHECK(pixels[3 * 9 + 2] == 0x00112233u);
+    CHECK(pixels[3 * 9 + 6] == 0x00112233u);
+    CHECK(pixels[5 * 9 + 4] == 0x00112233u);
+    CHECK(pixels[3 * 9 + 4] == 0);
+
+    gk_canvas_clear(&canvas, 0);
+    gk_canvas_fill_ellipse(&canvas, 4, 3, 3, 2, 0x00445566u);
+    CHECK(pixels[1 * 9 + 4] == 0x00445566u);
+    CHECK(pixels[1 * 9 + 3] == 0);
+    CHECK(pixels[2 * 9 + 2] == 0x00445566u);
+    CHECK(pixels[2 * 9 + 6] == 0x00445566u);
+    CHECK(pixels[2 * 9 + 1] == 0);
+    CHECK(pixels[3 * 9 + 1] == 0x00445566u);
+    CHECK(pixels[3 * 9 + 7] == 0x00445566u);
+    CHECK(pixels[3 * 9] == 0);
+
+    gk_canvas_clear(&canvas, 0);
+    gk_canvas_draw_ellipse(&canvas, -1, -1, 2, 2, 0x00778899u);
+    CHECK(pixels[0] == 0x00778899u);
+    CHECK(pixels[1] == 0);
+
+    gk_canvas_clear(&canvas, 0);
+    gk_canvas_draw_ellipse(&canvas, 4, 3, 3, 0, 0x00ABCDEFu);
+    for (uint32_t x = 1; x <= 7; x++)
+        CHECK(pixels[3 * 9 + x] == 0x00ABCDEFu);
+    CHECK(pixels[2 * 9 + 4] == 0);
+
+    gk_canvas_clear(&canvas, 0);
+    gk_canvas_fill_ellipse(&canvas, 4, 3, 0, 2, 0x00010203u);
+    for (uint32_t y = 1; y <= 5; y++)
+        CHECK(pixels[y * 9 + 4] == 0x00010203u);
+    CHECK(pixels[3 * 9 + 3] == 0);
+
+    gk_canvas_clear(&canvas, 0);
+    gk_canvas_fill_circle(&canvas, 0, 0, 65535u, 0x000A0B0Cu);
+    CHECK(pixels[0] == 0x000A0B0Cu);
+    CHECK(pixels[6 * 9 + 8] == 0x000A0B0Cu);
+    gk_canvas_fill_circle(&canvas, 4, 3, UINT32_MAX, 0x00FFFFFFu);
+    CHECK(pixels[3 * 9 + 4] == 0x000A0B0Cu);
+}
+
 static void test_files(void) {
     gk_host_reset();
     char priv[64];
@@ -347,6 +396,7 @@ int main(void) {
     test_abi();
     test_gui();
     test_canvas();
+    test_canvas_ellipses();
     test_files();
     test_pipe_and_system();
     test_sockets();

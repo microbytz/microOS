@@ -103,6 +103,99 @@ static inline void gk_canvas_draw_rect(gk_canvas_t* canvas, int32_t x,
     }
 }
 
+static inline uint64_t gk_canvas_isqrt64(uint64_t value) {
+    uint64_t root = 0;
+    uint64_t bit = (uint64_t)1 << 62;
+    while (bit > value) bit >>= 2;
+    while (bit) {
+        if (value >= root + bit) {
+            value -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    return root;
+}
+
+// Canvas radii are capped at the SDK's 16-bit dimension limit for exact math.
+static inline void gk_canvas_fill_ellipse(gk_canvas_t* canvas, int32_t cx,
+                                          int32_t cy, uint32_t rx,
+                                          uint32_t ry, uint32_t color) {
+    if (!gk_canvas_is_valid(canvas) || rx > 0xFFFFu || ry > 0xFFFFu) return;
+    if (!ry) {
+        gk_canvas_fill_rect64(canvas, (int64_t)cx - rx, cy,
+                              (uint64_t)rx * 2u + 1u, 1, color);
+        return;
+    }
+
+    int64_t top = (int64_t)cy - ry;
+    int64_t bottom = (int64_t)cy + ry;
+    if (bottom < 0 || top >= canvas->height) return;
+    if (top < 0) top = 0;
+    if (bottom >= canvas->height) bottom = (int64_t)canvas->height - 1;
+
+    uint64_t rx_squared = (uint64_t)rx * rx;
+    uint64_t ry_squared = (uint64_t)ry * ry;
+    for (int64_t y = top; y <= bottom; y++) {
+        int64_t signed_dy = y - cy;
+        uint64_t dy = (uint64_t)(signed_dy < 0 ? -signed_dy : signed_dy);
+        uint64_t remaining = ry_squared - dy * dy;
+        uint64_t dx_squared = rx_squared * remaining / ry_squared;
+        uint64_t dx = gk_canvas_isqrt64(dx_squared);
+        int64_t left = (int64_t)cx - (int64_t)dx;
+        int64_t right = (int64_t)cx + (int64_t)dx;
+        gk_canvas_fill_rect64(canvas, left, y,
+                              (uint64_t)(right - left) + 1u, 1, color);
+    }
+}
+
+static inline void gk_canvas_draw_ellipse(gk_canvas_t* canvas, int32_t cx,
+                                          int32_t cy, uint32_t rx,
+                                          uint32_t ry, uint32_t color) {
+    if (!gk_canvas_is_valid(canvas) || rx > 0xFFFFu || ry > 0xFFFFu) return;
+    if (!ry) {
+        gk_canvas_fill_rect64(canvas, (int64_t)cx - rx, cy,
+                              (uint64_t)rx * 2u + 1u, 1, color);
+        return;
+    }
+
+    int64_t top = (int64_t)cy - ry;
+    int64_t bottom = (int64_t)cy + ry;
+    if (bottom < 0 || top >= canvas->height) return;
+    if (top < 0) top = 0;
+    if (bottom >= canvas->height) bottom = (int64_t)canvas->height - 1;
+
+    uint64_t rx_squared = (uint64_t)rx * rx;
+    uint64_t ry_squared = (uint64_t)ry * ry;
+    for (int64_t y = top; y <= bottom; y++) {
+        int64_t signed_dy = y - cy;
+        uint64_t dy = (uint64_t)(signed_dy < 0 ? -signed_dy : signed_dy);
+        uint64_t remaining = ry_squared - dy * dy;
+        uint64_t dx_squared = rx_squared * remaining / ry_squared;
+        uint64_t dx = gk_canvas_isqrt64(dx_squared);
+        int64_t left = (int64_t)cx - (int64_t)dx;
+        int64_t right = (int64_t)cx + (int64_t)dx;
+        if (left >= 0 && left < canvas->width)
+            gk_canvas_store_pixel(canvas, (uint32_t)left, (uint32_t)y, color);
+        if (right >= 0 && right < canvas->width && right != left)
+            gk_canvas_store_pixel(canvas, (uint32_t)right, (uint32_t)y, color);
+    }
+}
+
+static inline void gk_canvas_fill_circle(gk_canvas_t* canvas, int32_t cx,
+                                         int32_t cy, uint32_t radius,
+                                         uint32_t color) {
+    gk_canvas_fill_ellipse(canvas, cx, cy, radius, radius, color);
+}
+
+static inline void gk_canvas_draw_circle(gk_canvas_t* canvas, int32_t cx,
+                                         int32_t cy, uint32_t radius,
+                                         uint32_t color) {
+    gk_canvas_draw_ellipse(canvas, cx, cy, radius, radius, color);
+}
+
 static inline uint32_t gk_canvas_line_code(const gk_canvas_t* canvas,
                                            int64_t x, int64_t y) {
     uint32_t code = 0;
