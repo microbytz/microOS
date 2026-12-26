@@ -362,6 +362,34 @@ static void test_canvas_alpha(void) {
     CHECK(pixels[1] == 0x0080007Fu);
 }
 
+static void test_canvas_text(void) {
+    uint32_t pixels[10 * 8];
+    static const uint8_t glyph_data[36] = {
+        255, 0,   0,   0, 0, 255, 0,   0, 255, 0,   0,   0,
+        255, 0,   255, 0, 0, 255, 0,   0, 255, 0,   255, 0,
+        255, 0,   255, 0, 0, 128, 0,   0, 255, 0,   255, 0
+    };
+    gk_bitmap_font_t font = {
+        '?', 3, 3, 3, 4, 4, 4, 12, glyph_data, sizeof(glyph_data)
+    };
+    gk_canvas_t canvas;
+    CHECK(gk_canvas_init(&canvas, 10, 8, 10, pixels, 10 * 8) == 0);
+    gk_canvas_clear(&canvas, 0x000000FFu);
+    CHECK(gk_canvas_draw_text(&canvas, &font, 1, 1, "A\nA",
+                              0x80FF0000u) == 0);
+    CHECK(pixels[1 * 10 + 1] == 0x0080007Fu);
+    CHECK(pixels[1 * 10 + 2] == 0x000000FFu);
+    CHECK(pixels[2 * 10 + 2] == 0x004000BFu);
+    CHECK(pixels[5 * 10 + 1] == 0x0080007Fu);
+
+    font.coverage_capacity--;
+    CHECK(gk_canvas_draw_text(&canvas, &font, 0, 0, "A",
+                              0xFFFFFFFFu) == -GK_ERR_INVAL);
+    font.coverage_capacity++;
+    CHECK(gk_canvas_draw_text(&canvas, &font, 0, 0, 0,
+                              0xFFFFFFFFu) == -GK_ERR_INVAL);
+}
+
 static void test_files(void) {
     gk_host_reset();
     char priv[64];
@@ -525,6 +553,7 @@ int main(void) {
     test_canvas_polygons();
     test_canvas_blit();
     test_canvas_alpha();
+    test_canvas_text();
     test_files();
     test_pipe_and_system();
     test_sockets();

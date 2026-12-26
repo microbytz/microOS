@@ -21,6 +21,19 @@ typedef struct {
     int32_t y;
 } gk_canvas_point_t;
 
+typedef struct {
+    uint32_t first_char;
+    uint32_t glyph_count;
+    uint32_t glyph_width;
+    uint32_t glyph_height;
+    uint32_t advance_x;
+    uint32_t line_height;
+    uint32_t row_stride_bytes;
+    uint32_t glyph_stride_bytes;
+    const uint8_t* coverage;
+    size_t coverage_capacity;
+} gk_bitmap_font_t;
+
 static inline int gk_canvas_is_valid(const gk_canvas_t* canvas) {
     if (!canvas || !canvas->pixels || !canvas->width || !canvas->height ||
         canvas->width > 0xFFFFu || canvas->height > 0xFFFFu ||
@@ -337,6 +350,82 @@ static inline void gk_canvas_blend_rect(gk_canvas_t* canvas, int32_t x,
             dst[col] = alpha == 255u ? color :
                 gk_canvas_blend_rgb_value(dst[col], source_argb);
     }
+}
+
+static inline int gk_bitmap_font_is_valid(const gk_bitmap_font_t* font) {
+    if (!font || !font->coverage || !font->glyph_count ||
+        font->first_char > 255u ||
+        font->glyph_count > 256u - font->first_char ||
+        !font->glyph_width || !font->glyph_height ||
+        font->glyph_width > 0xFFFFu || font->glyph_height > 0xFFFFu ||
+        !font->advance_x || !font->line_height ||
+        font->row_stride_bytes < font->glyph_width ||
+        !font->glyph_stride_bytes) return 0;
+    if ((size_t)(font->glyph_height - 1u) >
+        (SIZE_MAX - font->glyph_width) / font->row_stride_bytes) return 0;
+    size_t glyph_bytes =
+        (size_t)(font->glyph_height - 1u) * font->row_stride_bytes +
+        font->glyph_width;
+    if (font->glyph_stride_bytes < glyph_bytes ||
+        font->glyph_count > SIZE_MAX / font->glyph_stride_bytes) return 0;
+    return font->coverage_capacity >=
+        (size_t)font->glyph_count * font->glyph_stride_bytes;
+}
+
+static inline int32_t gk_canvas_draw_text(gk_canvas_t* canvas,
+                                          const gk_bitmap_font_t* font,
+                                          int32_t x, int32_t y,
+                                          const char* text,
+                                          uint32_t color_argb) {
+    if (!gk_canvas_is_valid(canvas) || !gk_bitmap_font_is_valid(font) ||
+        !text) return gk_error_result(GK_ERR_INVAL);
+    int64_t origin_x = x, cursor_x = x, cursor_y = y;
+    uint32_t foreground = color_argb & 0x00FFFFFFu;
+    for (size_t pos = 0; text[pos]; pos++) {
+        uint32_t ch = (uint8_t)text[pos];
+        if (ch == '\r') continue;
+        if (ch == '\n') {
+            cursor_x = origin_x;
+            cursor_y += font->line_height;
+            continue;
+        }
+        if (ch == '\t') {
+            cursor_x += (int64_t)font->advance_x * 4;
+            continue;
+        }
+        if (ch < font->first_char ||
+            ch - font->first_char >= font->glyph_count) {
+            if ('?' < font->first_char ||
+                '?' - font->first_char >= font->glyph_count) {
+                cursor_x += font->advance_x;
+                continue;
+            }
+            ch = '?';
+        }
+        uint32_t glyph_index = ch - font->first_char;
+        const uint8_t* glyph = font->coverage +
+                               (size_t)glyph_index * font->glyph_stride_bytes;
+        uint32_t text_alpha = color_argb >> 24;
+        if (text_alpha) {
+            for (uint32_t row = 0; row < font->glyph_height; row++) {
+                const uint8_t* coverage = glyph +
+                    (size_t)row * font->row_stride_bytes;
+                int64_t py = cursor_y + row;
+                if (py < 0 || py >= canvas->height) continue;
+                for (uint32_t col = 0; col < font->glyph_width; col++) {
+                    uint32_t mask = coverage[col];
+                    int64_t px = cursor_x + col;
+                    if (!mask || px < 0 || px >= canvas->width) continue;
+                    uint32_t alpha = (text_alpha * mask + 127u) / 255u;
+                    uint32_t source = (alpha << 24) | foreground;
+                    gk_canvas_blend_pixel(canvas, (int32_t)px, (int32_t)py,
+                                          source);
+                }
+            }
+        }
+        cursor_x += font->advance_x;
+    }
+    return 0;
 }
 
 static inline int32_t gk_canvas_transfer_rect(gk_canvas_t* canvas,

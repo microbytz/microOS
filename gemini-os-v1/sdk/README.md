@@ -128,6 +128,8 @@ together in a disposable QEMU image and checks their serial markers.
   source storage must not overlap the canvas buffer.
   `gk_canvas_blend_pixel/rect/blit` helpers take `0xAARRGGBB` source pixels
   and produce opaque `0x00RRGGBB` pixels with rounded integer compositing.
+  `gk_canvas_draw_text()` uses a caller-owned `gk_bitmap_font_t` with 8-bit
+  glyph coverage, byte-oriented characters, newline, and tab handling.
 - `SYS_PROCESS_SLEEP` consumes native kernel ticks. Use `gk_sleep_ms(ms)` or
   the `gk_sleep(ms)` alias for millisecond sleeps; use `gk_sleep_ticks()` only
   when raw tick control is intentional. Timing uses the kernel's approximately

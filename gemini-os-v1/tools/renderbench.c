@@ -43,6 +43,14 @@ int main(void) {
     gk_canvas_blend_rect(&canvas, 30, 35, 2, 2, 0x80FF0000u);
     gk_canvas_draw_circle(&canvas, 16, 24, 9, 0x00FFFFFFu);
     gk_canvas_fill_ellipse(&canvas, 48, 24, 8, 12, 0x00FF8000u);
+    static const uint8_t glyph_a[] = {
+        255, 0, 255, 0, 0, 128, 0, 0, 255, 0, 255, 0
+    };
+    const gk_bitmap_font_t font_a = {
+        'A', 1, 3, 3, 4, 4, 4, 12, glyph_a, sizeof(glyph_a)
+    };
+    if (gk_canvas_draw_text(&canvas, &font_a, 40, 4, "A",
+                            0xFFFF00FFu) < 0) goto fail;
     const gk_canvas_point_t triangle[] = {{4, 4}, {20, 4}, {12, 18}};
     int32_t intersections[3];
     if (gk_canvas_fill_polygon(&canvas, triangle, 3, intersections, 3,
@@ -50,6 +58,7 @@ int main(void) {
     if (frame_pixels[35 * BENCH_WIDTH + 30] != 0x00BC5E7Bu) goto fail;
     if (frame_pixels[24 * BENCH_WIDTH + 48] != 0x00FF8000u) goto fail;
     if (frame_pixels[8 * BENCH_WIDTH + 12] != 0x0000FF00u) goto fail;
+    if (frame_pixels[4 * BENCH_WIDTH + 40] != 0x00FF00FFu) goto fail;
     if (gk_canvas_present(&canvas, win, 0, 0) < 0) goto fail;
     uint32_t shape_sample = 0;
     if (gk_read_pixels(win, 48, 24, 1, 1, &shape_sample) < 0 ||
@@ -60,6 +69,8 @@ int main(void) {
         (shape_sample & 0x00FFFFFFu) != 0x00010203u) goto fail;
     if (gk_read_pixels(win, 30, 35, 1, 1, &shape_sample) < 0 ||
         (shape_sample & 0x00FFFFFFu) != 0x00BC5E7Bu) goto fail;
+    if (gk_read_pixels(win, 40, 4, 1, 1, &shape_sample) < 0 ||
+        (shape_sample & 0x00FFFFFFu) != 0x00FF00FFu) goto fail;
 
     uint32_t ticks_start = gk_ticks();
     uint64_t cycles_start = read_cycles();
