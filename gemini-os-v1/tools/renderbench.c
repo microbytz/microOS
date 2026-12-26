@@ -40,12 +40,14 @@ int main(void) {
     const uint32_t sprite[] = {0x00010203u, 0x00040506u,
                                0x00070809u, 0x000A0B0Cu};
     if (gk_canvas_blit(&canvas, 0, 0, sprite, 2, 2, 2, 4) < 0) goto fail;
+    gk_canvas_blend_rect(&canvas, 30, 35, 2, 2, 0x80FF0000u);
     gk_canvas_draw_circle(&canvas, 16, 24, 9, 0x00FFFFFFu);
     gk_canvas_fill_ellipse(&canvas, 48, 24, 8, 12, 0x00FF8000u);
     const gk_canvas_point_t triangle[] = {{4, 4}, {20, 4}, {12, 18}};
     int32_t intersections[3];
     if (gk_canvas_fill_polygon(&canvas, triangle, 3, intersections, 3,
                                0x0000FF00u) < 0) goto fail;
+    if (frame_pixels[35 * BENCH_WIDTH + 30] != 0x00BC5E7Bu) goto fail;
     if (frame_pixels[24 * BENCH_WIDTH + 48] != 0x00FF8000u) goto fail;
     if (frame_pixels[8 * BENCH_WIDTH + 12] != 0x0000FF00u) goto fail;
     if (gk_canvas_present(&canvas, win, 0, 0) < 0) goto fail;
@@ -56,6 +58,8 @@ int main(void) {
         (shape_sample & 0x00FFFFFFu) != 0x0000FF00u) goto fail;
     if (gk_read_pixels(win, 0, 0, 1, 1, &shape_sample) < 0 ||
         (shape_sample & 0x00FFFFFFu) != 0x00010203u) goto fail;
+    if (gk_read_pixels(win, 30, 35, 1, 1, &shape_sample) < 0 ||
+        (shape_sample & 0x00FFFFFFu) != 0x00BC5E7Bu) goto fail;
 
     uint32_t ticks_start = gk_ticks();
     uint64_t cycles_start = read_cycles();

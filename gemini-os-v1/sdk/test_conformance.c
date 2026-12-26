@@ -328,6 +328,40 @@ static void test_canvas_blit(void) {
                               0, 0, 0, 2) == 0);
 }
 
+static void test_canvas_alpha(void) {
+    uint32_t pixels[4];
+    const uint32_t sprite[] = {
+        0x80FF0000u, 0x0000FF00u,
+        0xFFFFFFFFu, 0xFF0000FFu
+    };
+    gk_canvas_t canvas;
+    CHECK(gk_canvas_init(&canvas, 2, 2, 2, pixels, 4) == 0);
+    gk_canvas_clear(&canvas, 0x000000FFu);
+    gk_canvas_blend_pixel(&canvas, 0, 0, 0x80FF0000u);
+    CHECK(pixels[0] == 0x0080007Fu);
+    gk_canvas_blend_pixel(&canvas, 1, 0, 0x00FFFFFFu);
+    CHECK(pixels[1] == 0x000000FFu);
+    gk_canvas_blend_pixel(&canvas, 0, 1, 0xFFFF0000u);
+    CHECK(pixels[2] == 0x00FF0000u);
+
+    gk_canvas_blend_rect(&canvas, -1, 1, 2, 2, 0x8000FF00u);
+    CHECK(pixels[2] == 0x007F8000u);
+    CHECK(pixels[3] == 0x000000FFu);
+
+    gk_canvas_clear(&canvas, 0x000000FFu);
+    CHECK(gk_canvas_blend_blit(&canvas, 0, 0, sprite, 2, 2, 2, 4) == 0);
+    CHECK(pixels[0] == 0x0080007Fu);
+    CHECK(pixels[1] == 0x000000FFu);
+    CHECK(pixels[2] == 0x00FFFFFFu);
+    CHECK(pixels[3] == 0x000000FFu);
+
+    gk_canvas_clear(&canvas, 0x000000FFu);
+    CHECK(gk_canvas_blend_blit_rect(&canvas, 0, 0, sprite, 2, 2, 2, 4,
+                                    -1, 0, 2, 1) == 0);
+    CHECK(pixels[0] == 0x000000FFu);
+    CHECK(pixels[1] == 0x0080007Fu);
+}
+
 static void test_files(void) {
     gk_host_reset();
     char priv[64];
@@ -490,6 +524,7 @@ int main(void) {
     test_canvas_ellipses();
     test_canvas_polygons();
     test_canvas_blit();
+    test_canvas_alpha();
     test_files();
     test_pipe_and_system();
     test_sockets();

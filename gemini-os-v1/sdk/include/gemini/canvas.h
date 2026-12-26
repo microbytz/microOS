@@ -6,8 +6,8 @@
 #include "gemkit.h"
 
 // Caller-owned 32-bit RGB backing store for software-rendered window contents.
-// Colors use the existing 0x00RRGGBB convention; no alpha blending is applied.
-// The canvas does not allocate memory and may use a padded row stride.
+// Drawing colors use 0x00RRGGBB; blend sources use 0xAARRGGBB. The canvas
+// does not allocate memory and may use a padded row stride.
 typedef struct {
     uint32_t width;
     uint32_t height;
@@ -292,15 +292,63 @@ static inline int32_t gk_canvas_fill_polygon(gk_canvas_t* canvas,
     return 0;
 }
 
-static inline int32_t gk_canvas_blit_rect(gk_canvas_t* canvas,
-                                           int32_t dst_x, int32_t dst_y,
-                                           const uint32_t* source,
-                                           uint32_t source_width,
-                                           uint32_t source_height,
-                                           uint32_t source_stride,
-                                           size_t source_capacity,
-                                           int32_t src_x, int32_t src_y,
-                                           uint32_t width, uint32_t height) {
+static inline uint32_t gk_canvas_blend_rgb_value(uint32_t destination,
+                                                 uint32_t source_argb) {
+    uint32_t alpha = source_argb >> 24;
+    if (!alpha) return destination;
+    if (alpha == 255u) return source_argb & 0x00FFFFFFu;
+    uint32_t inverse = 255u - alpha;
+    uint32_t red = (((source_argb >> 16) & 255u) * alpha +
+                    ((destination >> 16) & 255u) * inverse + 127u) / 255u;
+    uint32_t green = (((source_argb >> 8) & 255u) * alpha +
+                      ((destination >> 8) & 255u) * inverse + 127u) / 255u;
+    uint32_t blue = ((source_argb & 255u) * alpha +
+                     (destination & 255u) * inverse + 127u) / 255u;
+    return (red << 16) | (green << 8) | blue;
+}
+
+static inline void gk_canvas_blend_pixel(gk_canvas_t* canvas, int32_t x,
+                                         int32_t y, uint32_t source_argb) {
+    if (!gk_canvas_is_valid(canvas) || x < 0 || y < 0 ||
+        (uint32_t)x >= canvas->width || (uint32_t)y >= canvas->height) return;
+    size_t index = (size_t)(uint32_t)y * canvas->stride + (uint32_t)x;
+    canvas->pixels[index] =
+        gk_canvas_blend_rgb_value(canvas->pixels[index], source_argb);
+}
+
+static inline void gk_canvas_blend_rect(gk_canvas_t* canvas, int32_t x,
+                                        int32_t y, uint32_t width,
+                                        uint32_t height, uint32_t source_argb) {
+    if (!gk_canvas_is_valid(canvas) || !width || !height ||
+        !(source_argb >> 24)) return;
+    int64_t left = x, top = y;
+    int64_t right = left + width, bottom = top + height;
+    if (right <= 0 || bottom <= 0 || left >= canvas->width ||
+        top >= canvas->height) return;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > canvas->width) right = canvas->width;
+    if (bottom > canvas->height) bottom = canvas->height;
+    uint32_t color = source_argb & 0x00FFFFFFu;
+    uint32_t alpha = source_argb >> 24;
+    for (int64_t row = top; row < bottom; row++) {
+        uint32_t* dst = canvas->pixels + (size_t)row * canvas->stride;
+        for (int64_t col = left; col < right; col++)
+            dst[col] = alpha == 255u ? color :
+                gk_canvas_blend_rgb_value(dst[col], source_argb);
+    }
+}
+
+static inline int32_t gk_canvas_transfer_rect(gk_canvas_t* canvas,
+                                              int32_t dst_x, int32_t dst_y,
+                                              const uint32_t* source,
+                                              uint32_t source_width,
+                                              uint32_t source_height,
+                                              uint32_t source_stride,
+                                              size_t source_capacity,
+                                              int32_t src_x, int32_t src_y,
+                                              uint32_t width, uint32_t height,
+                                              int alpha_blend) {
     if (!gk_canvas_is_valid(canvas) || !source || !source_width ||
         !source_height || source_stride < source_width ||
         (size_t)(source_height - 1u) >
@@ -337,9 +385,35 @@ static inline int32_t gk_canvas_blit_rect(gk_canvas_t* canvas,
                         (size_t)(dy + (int64_t)row) * canvas->stride +
                         (size_t)dx;
         for (uint64_t col = 0; col < copy_width; col++)
-            dst[col] = src[col];
+            dst[col] = alpha_blend ?
+                gk_canvas_blend_rgb_value(dst[col], src[col]) : src[col];
     }
     return 0;
+}
+
+static inline int32_t gk_canvas_blit_rect(gk_canvas_t* canvas,
+                                           int32_t dst_x, int32_t dst_y,
+                                           const uint32_t* source,
+                                           uint32_t source_width,
+                                           uint32_t source_height,
+                                           uint32_t source_stride,
+                                           size_t source_capacity,
+                                           int32_t src_x, int32_t src_y,
+                                           uint32_t width, uint32_t height) {
+    return gk_canvas_transfer_rect(canvas, dst_x, dst_y, source, source_width,
+                                   source_height, source_stride, source_capacity,
+                                   src_x, src_y, width, height, 0);
+}
+
+static inline int32_t gk_canvas_blend_blit_rect(
+        gk_canvas_t* canvas, int32_t dst_x, int32_t dst_y,
+        const uint32_t* source, uint32_t source_width,
+        uint32_t source_height, uint32_t source_stride,
+        size_t source_capacity, int32_t src_x, int32_t src_y,
+        uint32_t width, uint32_t height) {
+    return gk_canvas_transfer_rect(canvas, dst_x, dst_y, source, source_width,
+                                   source_height, source_stride, source_capacity,
+                                   src_x, src_y, width, height, 1);
 }
 
 static inline int32_t gk_canvas_blit(gk_canvas_t* canvas,
@@ -353,6 +427,19 @@ static inline int32_t gk_canvas_blit(gk_canvas_t* canvas,
                                source_width, source_height, source_stride,
                                source_capacity, 0, 0,
                                source_width, source_height);
+}
+
+static inline int32_t gk_canvas_blend_blit(gk_canvas_t* canvas,
+                                           int32_t dst_x, int32_t dst_y,
+                                           const uint32_t* source,
+                                           uint32_t source_width,
+                                           uint32_t source_height,
+                                           uint32_t source_stride,
+                                           size_t source_capacity) {
+    return gk_canvas_blend_blit_rect(canvas, dst_x, dst_y, source,
+                                     source_width, source_height,
+                                     source_stride, source_capacity, 0, 0,
+                                     source_width, source_height);
 }
 
 static inline uint32_t gk_canvas_line_code(const gk_canvas_t* canvas,

@@ -126,6 +126,8 @@ together in a disposable QEMU image and checks their serial markers.
   sized to the vertex count. `gk_canvas_blit()` and `gk_canvas_blit_rect()`
   copy strided caller-owned pixel images with source and destination clipping;
   source storage must not overlap the canvas buffer.
+  `gk_canvas_blend_pixel/rect/blit` helpers take `0xAARRGGBB` source pixels
+  and produce opaque `0x00RRGGBB` pixels with rounded integer compositing.
 - `SYS_PROCESS_SLEEP` consumes native kernel ticks. Use `gk_sleep_ms(ms)` or
   the `gk_sleep(ms)` alias for millisecond sleeps; use `gk_sleep_ticks()` only
   when raw tick control is intentional. Timing uses the kernel's approximately
