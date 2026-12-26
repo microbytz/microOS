@@ -126,7 +126,9 @@ together in a disposable QEMU image and checks their serial markers.
   closed; filled polygons use caller-provided intersection scratch storage
   sized to the vertex count. `gk_canvas_blit()` and `gk_canvas_blit_rect()`
   copy strided caller-owned pixel images with source and destination clipping;
-  source storage must not overlap the canvas buffer.
+  `gk_canvas_blit_scaled()` and `gk_canvas_blend_blit_scaled()` add clipped
+  nearest-neighbor scaling for opaque RGB and ARGB sprites. Source storage
+  must not overlap the canvas buffer.
   `gk_canvas_blend_pixel/rect/blit` helpers take `0xAARRGGBB` source pixels
   and produce opaque `0x00RRGGBB` pixels with rounded integer compositing.
   `gk_canvas_draw_text()` accepts caller-owned 8-bit coverage or packed

@@ -738,6 +738,8 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
 ## Software canvas renderer
 - `sdk/include/gemini/canvas.h` is allocation-free; callers own the RGB
   backing pixels, font data, polygon scratch, and staged-present scratch.
+  Nearest-neighbor scaled blits also remain caller-owned and clip to canvas
+  bounds; source memory must not alias the destination canvas.
 - The default 8x8 printable ASCII bitmap is generated from the kernel font in
   gui.c. Run `python tools/generate_canvas_font.py` after changing that table;
   `python tools/generate_canvas_font.py --check` verifies freshness.

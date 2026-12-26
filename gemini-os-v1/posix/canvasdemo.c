@@ -42,7 +42,8 @@ static int32_t build_scene(gk_canvas_t* canvas) {
     gk_canvas_draw_polygon(canvas, mountain,
                            sizeof(mountain) / sizeof(mountain[0]),
                            0xFFFFD166u);
-    if (gk_canvas_blend_blit(canvas, 232, 77, badge, 4, 4, 4, 16) < 0)
+    if (gk_canvas_blend_blit_scaled(canvas, 218, 76, 32, 32,
+                                    badge, 4, 4, 4, 16) < 0)
         return -1;
     gk_canvas_blend_rect(canvas, 218, 112, 64, 16, 0x705A85D6u);
     gk_canvas_draw_text_default(canvas, 230, 116, "SPRITES",
@@ -66,6 +67,8 @@ int main(void) {
     uint32_t sample = 0;
     if (gk_read_pixels(win, 66, 98, 1, 1, &sample) < 0 ||
         (sample & 0x00FFFFFFu) != 0x0038CDB9u) goto fail;
+    if (gk_read_pixels(win, 218, 76, 1, 1, &sample) < 0 ||
+        (sample & 0x00FFFFFFu) != 0x00FFD166u) goto fail;
     gk_write(1, "CANVASDEMO:passed\n", 18);
 
     uint32_t last_tick = gk_ticks();

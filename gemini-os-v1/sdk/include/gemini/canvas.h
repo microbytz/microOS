@@ -560,6 +560,72 @@ static inline int32_t gk_canvas_blend_blit(gk_canvas_t* canvas,
                                      source_width, source_height);
 }
 
+static inline int32_t gk_canvas_transfer_scaled(
+        gk_canvas_t* canvas, int32_t dst_x, int32_t dst_y,
+        uint32_t dst_width, uint32_t dst_height, const uint32_t* source,
+        uint32_t source_width, uint32_t source_height,
+        uint32_t source_stride, size_t source_capacity, int alpha_blend) {
+    if (!gk_canvas_is_valid(canvas) || !source || !source_width ||
+        !source_height || source_stride < source_width ||
+        (size_t)(source_height - 1u) >
+            (SIZE_MAX - source_width) / source_stride)
+        return gk_error_result(GK_ERR_INVAL);
+    size_t required = (size_t)(source_height - 1u) * source_stride +
+                      source_width;
+    if (source_capacity < required)
+        return gk_error_result(GK_ERR_INVAL);
+    if (!dst_width || !dst_height) return 0;
+
+    int64_t left = dst_x, top = dst_y;
+    int64_t right = left + dst_width, bottom = top + dst_height;
+    if (right <= 0 || bottom <= 0 ||
+        left >= canvas->width || top >= canvas->height) return 0;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > canvas->width) right = canvas->width;
+    if (bottom > canvas->height) bottom = canvas->height;
+
+    for (int64_t y = top; y < bottom; y++) {
+        uint64_t source_y =
+            (uint64_t)(y - (int64_t)dst_y) * source_height / dst_height;
+        uint32_t* dst = canvas->pixels + (size_t)y * canvas->stride;
+        const uint32_t* src_row =
+            source + (size_t)source_y * source_stride;
+        for (int64_t x = left; x < right; x++) {
+            uint64_t source_x =
+                (uint64_t)(x - (int64_t)dst_x) * source_width / dst_width;
+            uint32_t pixel = src_row[source_x];
+            size_t dst_index = (size_t)x;
+            dst[dst_index] = alpha_blend ?
+                gk_canvas_blend_rgb_value(dst[dst_index], pixel) : pixel;
+        }
+    }
+    return 0;
+}
+
+// Nearest-neighbor scaling. Source storage must not overlap canvas pixels.
+static inline int32_t gk_canvas_blit_scaled(
+        gk_canvas_t* canvas, int32_t dst_x, int32_t dst_y,
+        uint32_t dst_width, uint32_t dst_height, const uint32_t* source,
+        uint32_t source_width, uint32_t source_height,
+        uint32_t source_stride, size_t source_capacity) {
+    return gk_canvas_transfer_scaled(canvas, dst_x, dst_y, dst_width,
+                                     dst_height, source, source_width,
+                                     source_height, source_stride,
+                                     source_capacity, 0);
+}
+
+static inline int32_t gk_canvas_blend_blit_scaled(
+        gk_canvas_t* canvas, int32_t dst_x, int32_t dst_y,
+        uint32_t dst_width, uint32_t dst_height, const uint32_t* source,
+        uint32_t source_width, uint32_t source_height,
+        uint32_t source_stride, size_t source_capacity) {
+    return gk_canvas_transfer_scaled(canvas, dst_x, dst_y, dst_width,
+                                     dst_height, source, source_width,
+                                     source_height, source_stride,
+                                     source_capacity, 1);
+}
+
 static inline uint32_t gk_canvas_line_code(const gk_canvas_t* canvas,
                                            int64_t x, int64_t y) {
     uint32_t code = 0;

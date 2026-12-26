@@ -344,6 +344,46 @@ static void test_canvas_blit(void) {
                               0, 0, 0, 2) == 0);
 }
 
+static void test_canvas_scaled_blit(void) {
+    uint32_t pixels[6 * 5];
+    const uint32_t source[] = {
+        0x00FF0000u, 0x0000FF00u, 0xDEADBEEFu,
+        0x000000FFu, 0x00FFFFFFu, 0xDEADBEEFu
+    };
+    gk_canvas_t canvas;
+    CHECK(gk_canvas_init(&canvas, 6, 5, 6, pixels, 6 * 5) == 0);
+    gk_canvas_clear(&canvas, 0);
+    CHECK(gk_canvas_blit_scaled(&canvas, 1, 0, 4, 4, source,
+                                2, 2, 3, 6) == 0);
+    CHECK(pixels[0] == 0);
+    CHECK(pixels[1] == 0x00FF0000u && pixels[2] == 0x00FF0000u);
+    CHECK(pixels[3] == 0x0000FF00u && pixels[4] == 0x0000FF00u);
+    CHECK(pixels[2 * 6 + 1] == 0x000000FFu);
+    CHECK(pixels[3 * 6 + 4] == 0x00FFFFFFu);
+
+    gk_canvas_clear(&canvas, 0);
+    CHECK(gk_canvas_blit_scaled(&canvas, -2, -1, 4, 4, source,
+                                2, 2, 3, 6) == 0);
+    CHECK(pixels[0] == 0x0000FF00u);
+    CHECK(pixels[1] == 0x0000FF00u);
+    CHECK(pixels[6] == 0x00FFFFFFu);
+    CHECK(pixels[7] == 0x00FFFFFFu);
+    CHECK(gk_canvas_blit_scaled(&canvas, 0, 0, 2, 2, source,
+                                2, 2, 3, 4) == -GK_ERR_INVAL);
+
+    uint32_t alpha_pixels[4 * 2];
+    const uint32_t alpha_source[] = {0x80FF0000u, 0x0000FF00u};
+    gk_canvas_t alpha_canvas;
+    CHECK(gk_canvas_init(&alpha_canvas, 4, 2, 4, alpha_pixels, 4 * 2) == 0);
+    gk_canvas_clear(&alpha_canvas, 0x000000FFu);
+    CHECK(gk_canvas_blend_blit_scaled(&alpha_canvas, 0, 0, 4, 2,
+                                      alpha_source, 2, 1, 2, 2) == 0);
+    CHECK(alpha_pixels[0] == 0x0080007Fu);
+    CHECK(alpha_pixels[1] == 0x0080007Fu);
+    CHECK(alpha_pixels[2] == 0x000000FFu);
+    CHECK(alpha_pixels[7] == 0x000000FFu);
+}
+
 static void test_canvas_alpha(void) {
     uint32_t pixels[4];
     const uint32_t sprite[] = {
@@ -585,6 +625,7 @@ int main(void) {
     test_canvas_ellipses();
     test_canvas_polygons();
     test_canvas_blit();
+    test_canvas_scaled_blit();
     test_canvas_alpha();
     test_canvas_text();
     test_files();
