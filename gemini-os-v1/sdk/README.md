@@ -131,8 +131,9 @@ together in a disposable QEMU image and checks their serial markers.
   `gk_canvas_draw_text()` uses a caller-owned `gk_bitmap_font_t` with 8-bit
   glyph coverage, byte-oriented characters, newline, and tab handling.
   `gk_canvas_present_atomic()` and `gk_canvas_present_rect_atomic()` stage
-  padded or partial regions in caller scratch memory and issue one bulk blit;
-  this is the explicit frame boundary without requiring a new kernel syscall.
+  padded or partial regions in non-overlapping caller scratch memory and issue
+  one bulk blit. This is a single-call frame submission, not a vsync or
+  hardware page-flip guarantee, and needs no new kernel syscall.
 - `SYS_PROCESS_SLEEP` consumes native kernel ticks. Use `gk_sleep_ms(ms)` or
   the `gk_sleep(ms)` alias for millisecond sleeps; use `gk_sleep_ticks()` only
   when raw tick control is intentional. Timing uses the kernel's approximately
