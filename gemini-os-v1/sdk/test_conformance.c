@@ -461,6 +461,40 @@ static void test_canvas_text(void) {
     CHECK(gk_canvas_draw_text_default(&default_canvas, 8, 8, unsupported,
                                       0xFFFFFFFFu) == 0);
     CHECK(default_pixels[8 * 16 + 10] == 0x00FFFFFFu);
+
+    uint32_t composed_pixels[40 * 8], decomposed_pixels[40 * 8];
+    gk_canvas_t composed_canvas, decomposed_canvas;
+    CHECK(gk_canvas_init(&composed_canvas, 40, 8, 40, composed_pixels,
+                         40 * 8) == 0);
+    CHECK(gk_canvas_init(&decomposed_canvas, 40, 8, 40, decomposed_pixels,
+                         40 * 8) == 0);
+    gk_canvas_clear(&composed_canvas, 0);
+    gk_canvas_clear(&decomposed_canvas, 0);
+    CHECK(gk_canvas_draw_text_default(&composed_canvas, 0, 0, "caf\xC3\xA9",
+                                      0xFFFFFFFFu) == 0);
+    CHECK(gk_canvas_draw_text_default(&decomposed_canvas, 0, 0,
+                                      "cafe\xCC\x81", 0xFFFFFFFFu) == 0);
+    CHECK(composed_pixels[28] == 0x00FFFFFFu);
+    CHECK(memcmp(composed_pixels, decomposed_pixels,
+                 sizeof(composed_pixels)) == 0);
+
+    uint32_t custom_accent_pixel[1] = {0};
+    gk_canvas_t custom_accent_canvas;
+    gk_bitmap_font_t custom_accent_font = {
+        0x00E9, 1, 1, 1, 1, 1, 1, 1,
+        (const uint8_t[]){255}, 1, GK_BITMAP_FONT_COVERAGE8
+    };
+    CHECK(gk_canvas_init(&custom_accent_canvas, 1, 1, 1,
+                         custom_accent_pixel, 1) == 0);
+    CHECK(gk_canvas_draw_text_utf8(&custom_accent_canvas,
+                                   &custom_accent_font, 0, 0,
+                                   "\xC3\xA9", 2, 0xFFFFFFFFu) == 0);
+    CHECK(custom_accent_pixel[0] == 0x00FFFFFFu);
+
+    gk_canvas_clear(&composed_canvas, 0);
+    CHECK(gk_canvas_draw_text_default(&composed_canvas, 0, 0,
+                                      "\xF0\x9F\x98\x80", 0xFFFFFFFFu) == 0);
+    CHECK(composed_pixels[2] == 0x00FFFFFFu);
 }
 
 static void test_files(void) {

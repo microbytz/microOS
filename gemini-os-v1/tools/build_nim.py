@@ -13,6 +13,8 @@ NIM = NIM_HOME / 'bin' / ('nim.exe' if os.name == 'nt' else 'nim')
 SRC = ROOT / 'posix' / 'nim'
 BUILD = ROOT / 'nim_build'
 LIBC = ROOT / 'libc'
+SDK_INCLUDE = ROOT / 'sdk' / 'include'
+APP_DIR = ROOT / 'posix'
 
 
 def run(args):
@@ -21,11 +23,12 @@ def run(args):
 
 
 def build(src):
-    elf = ROOT / 'posix' / (src.stem.upper() + '.ELF')
+    elf = APP_DIR / (src.stem.upper() + '.ELF')
     # Include the complete local Nim source tree so imported modules rebuild too.
     deps = [Path(__file__), NIM, ROOT / 'tools' / 'posix.ld',
             *SRC.rglob('*.nim'), *SRC.rglob('*.c'), *SRC.rglob('*.h'),
-            *LIBC.glob('*')]
+            *LIBC.glob('*'), ROOT / 'sdk' / 'canvas_bridge.c',
+            *SDK_INCLUDE.rglob('*.h')]
     if elf.exists() and all(p.stat().st_mtime <= elf.stat().st_mtime
                             for p in deps if p.is_file()):
         print('[nim] up to date:', elf, flush=True)
@@ -46,7 +49,7 @@ def build(src):
              '-fno-stack-protector', '-fno-stack-check', '-mno-stack-arg-probe',
              '-U_WIN32', '-UWIN32', '-U__WIN32__', '-U__MINGW32__',
              '-U__MINGW64__', '-Os', '-I' + str(LIBC), '-I' + str(NIM_HOME / 'lib'),
-             '-I' + str(cache), '-I' + str(SRC)]
+             '-I' + str(cache), '-I' + str(SRC), '-I' + str(SDK_INCLUDE)]
     objects = []
     for cfile in sorted(cache.glob('*.c')):
         obj = out / (cfile.name + '.o')
@@ -63,9 +66,12 @@ def build(src):
     run(['gcc', *flags, '-c', LIBC / 'libc.c', '-o', libc])
     runtime = out / 'runtime.o'
     run(['gcc', *flags, '-c', SRC / 'gemini_nim_runtime.c', '-o', runtime])
+    canvas_bridge = out / 'canvas_bridge.o'
+    run(['gcc', *flags, '-c', ROOT / 'sdk' / 'canvas_bridge.c',
+         '-o', canvas_bridge])
     pe = out / 'app.exe'
     run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', ROOT / 'tools' / 'posix.ld',
-         crt, libc, sj, runtime, *objects, '-o', pe])
+         crt, libc, sj, runtime, canvas_bridge, *objects, '-o', pe])
     run(['objcopy', '--strip-all', '-O', 'elf32-i386', pe, elf])
     data = elf.read_bytes()
     if data[:5] != b'\x7fELF\x01' or int.from_bytes(data[18:20], 'little') != 3:

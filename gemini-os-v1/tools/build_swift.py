@@ -10,6 +10,8 @@ WORK = ROOT.parent
 SRC = ROOT / 'posix' / 'swift'
 BUILD = ROOT / 'swift_build'
 PROBE = WORK / 'swift-probe'
+SDK_INCLUDE = ROOT / 'sdk' / 'include'
+APP_DIR = ROOT / 'posix'
 
 
 def main():
@@ -29,27 +31,33 @@ def main():
     runtime = BUILD / 'runtime.o'
     apps = sorted(p for p in SRC.glob('*.swift') if p.name != 'Gemini.swift')
     deps = [Path(__file__), swiftc, SRC / 'Gemini.swift', SRC / 'runtime.c',
+            ROOT / 'sdk' / 'canvas_bridge.c', *SDK_INCLUDE.rglob('*.h'),
             SRC / 'gemini.ld', lib / 'embedded/Swift.swiftmodule/i686-unknown-none-elf.swiftmodule',
             lib / 'shims/module.modulemap']
-    pending = [src for src in apps if not (ROOT / 'posix' / (src.stem.upper() + '.ELF')).exists()
+    pending = [src for src in apps if not (APP_DIR / (src.stem.upper() + '.ELF')).exists()
                or max(p.stat().st_mtime for p in [src, *deps]) >
-               (ROOT / 'posix' / (src.stem.upper() + '.ELF')).stat().st_mtime]
+               (APP_DIR / (src.stem.upper() + '.ELF')).stat().st_mtime]
     if not pending:
         print('[swift] up to date')
         return 0
     run([bindir / 'clang.exe', '-target', 'i686-unknown-none-elf', '-ffreestanding',
          '-fno-builtin', '-fno-stack-protector', '-fno-pic', '-mstackrealign',
-         '-Os', '-c', SRC / 'runtime.c', '-o', runtime])
+         '-Os', '-I', SDK_INCLUDE, '-c', SRC / 'runtime.c', '-o', runtime])
+    canvas_bridge = BUILD / 'canvas_bridge.o'
+    run([bindir / 'clang.exe', '-target', 'i686-unknown-none-elf', '-ffreestanding',
+         '-fno-builtin', '-fno-stack-protector', '-fno-pic', '-mstackrealign',
+         '-Os', '-I', SDK_INCLUDE, '-c', ROOT / 'sdk' / 'canvas_bridge.c',
+         '-o', canvas_bridge])
     for src in pending:
         obj = BUILD / (src.stem + '.o')
-        out = ROOT / 'posix' / (src.stem.upper() + '.ELF')
+        out = APP_DIR / (src.stem.upper() + '.ELF')
         run([swiftc, '-target', 'i686-unknown-none-elf', '-enable-experimental-feature', 'Embedded',
              '-wmo', '-parse-as-library', '-O', '-module-name', src.stem,
              '-module-cache-path', BUILD / 'module-cache', '-I', lib / 'embedded',
              '-Xcc', '-fmodule-map-file=' + str(lib / 'shims/module.modulemap'),
              '-emit-object', SRC / 'Gemini.swift', src, '-o', obj])
         run([bindir / 'lld.exe', '-flavor', 'gnu', '-m', 'elf_i386', '-T', SRC / 'gemini.ld',
-             '--gc-sections', '--strip-all', obj, runtime, '-o', out])
+             '--gc-sections', '--strip-all', obj, runtime, canvas_bridge, '-o', out])
         print('[swift]', out.name, 'built')
     return 0
 

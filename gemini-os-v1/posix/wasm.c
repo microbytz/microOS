@@ -23,6 +23,10 @@
 #include "gemkit.h"
 #include "gemini/system.h"
 
+#define GEMINI_CANVAS_NO_PRESENT_SYSCALL
+#include "../sdk/canvas_bridge.c"
+#undef GEMINI_CANVAS_NO_PRESENT_SYSCALL
+
 // ---- WASI preview1 errno -------------------------------------------------
 enum {
     WASI_OK = 0,        WASI_ACCES = 2,      WASI_AGAIN = 6,      WASI_BADF = 8,
@@ -1020,6 +1024,138 @@ m3ApiRawFunction(gemini_blit) {
         width, height, pixels));
 }
 
+typedef struct {
+    uint32_t width, height, stride, pixels_offset, capacity_pixels;
+} wasm_canvas_view_t;
+
+typedef struct {
+    uint32_t first_char, glyph_count, glyph_width, glyph_height;
+    uint32_t advance_x, line_height, row_stride_bytes, glyph_stride_bytes;
+    uint32_t data_offset, data_capacity, format;
+} wasm_bitmap_font_t;
+
+typedef struct {
+    uint32_t op;
+    int32_t a[8];
+    uint32_t u[8];
+    uint32_t source_offset;
+    uint32_t source_width, source_height, source_stride, source_capacity;
+    uint32_t points_offset, point_count;
+    uint32_t intersections_offset, intersection_capacity;
+    uint32_t font_offset;
+    uint32_t text_offset, text_length;
+    uint32_t color, window;
+    uint32_t present_scratch_offset, present_scratch_capacity;
+} wasm_canvas_request_t;
+
+m3ApiRawFunction(gemini_canvas_dispatch) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, view_offset);
+    m3ApiGetArg(uint32_t, request_offset);
+    uint8_t* view_bytes = (uint8_t*)m3ApiOffsetToPtr(view_offset);
+    uint8_t* request_bytes = (uint8_t*)m3ApiOffsetToPtr(request_offset);
+    m3ApiCheckMem(view_bytes, sizeof(wasm_canvas_view_t));
+    m3ApiCheckMem(request_bytes, sizeof(wasm_canvas_request_t));
+
+    const wasm_canvas_view_t* guest_view = (const wasm_canvas_view_t*)view_bytes;
+    const wasm_canvas_request_t* guest_req =
+        (const wasm_canvas_request_t*)request_bytes;
+    uint64_t canvas_bytes = (uint64_t)guest_view->capacity_pixels * 4u;
+    if (!guest_view->pixels_offset || canvas_bytes > UINT32_MAX)
+        m3ApiReturn(-GK_ERR_INVAL);
+    uint32_t* canvas_pixels =
+        (uint32_t*)m3ApiOffsetToPtr(guest_view->pixels_offset);
+    m3ApiCheckMem(canvas_pixels, (uint32_t)canvas_bytes);
+
+    gk_canvas_t canvas = {
+        guest_view->width, guest_view->height, guest_view->stride,
+        canvas_pixels, guest_view->capacity_pixels
+    };
+    gk_canvas_request_t request;
+    memset(&request, 0, sizeof(request));
+    request.op = guest_req->op;
+    memcpy(request.a, guest_req->a, sizeof(request.a));
+    memcpy(request.u, guest_req->u, sizeof(request.u));
+    request.source_width = guest_req->source_width;
+    request.source_height = guest_req->source_height;
+    request.source_stride = guest_req->source_stride;
+    request.source_capacity = guest_req->source_capacity;
+    request.point_count = guest_req->point_count;
+    request.intersection_capacity = guest_req->intersection_capacity;
+    request.text_length = guest_req->text_length;
+    request.color = guest_req->color;
+    request.window = (gk_win_t)(uintptr_t)guest_req->window;
+    request.present_scratch_capacity = guest_req->present_scratch_capacity;
+    gk_bitmap_font_t native_font;
+
+    if (guest_req->source_capacity) {
+        uint64_t bytes = (uint64_t)guest_req->source_capacity * 4u;
+        if (!guest_req->source_offset || bytes > UINT32_MAX)
+            m3ApiReturn(-GK_ERR_INVAL);
+        request.source = (const uint32_t*)m3ApiOffsetToPtr(
+            guest_req->source_offset);
+        m3ApiCheckMem(request.source, (uint32_t)bytes);
+    }
+    if (guest_req->point_count) {
+        uint64_t bytes = (uint64_t)guest_req->point_count *
+                         sizeof(gk_canvas_point_t);
+        if (!guest_req->points_offset || bytes > UINT32_MAX)
+            m3ApiReturn(-GK_ERR_INVAL);
+        request.points = (const gk_canvas_point_t*)m3ApiOffsetToPtr(
+            guest_req->points_offset);
+        m3ApiCheckMem(request.points, (uint32_t)bytes);
+    }
+    if (guest_req->intersection_capacity) {
+        uint64_t bytes = (uint64_t)guest_req->intersection_capacity * 4u;
+        if (!guest_req->intersections_offset || bytes > UINT32_MAX)
+            m3ApiReturn(-GK_ERR_INVAL);
+        request.intersections = (int32_t*)m3ApiOffsetToPtr(
+            guest_req->intersections_offset);
+        m3ApiCheckMem(request.intersections, (uint32_t)bytes);
+    }
+    if (guest_req->font_offset) {
+        m3ApiCheckMem(m3ApiOffsetToPtr(guest_req->font_offset),
+                      sizeof(wasm_bitmap_font_t));
+        const wasm_bitmap_font_t* guest_font =
+            (const wasm_bitmap_font_t*)m3ApiOffsetToPtr(guest_req->font_offset);
+        native_font.first_char = guest_font->first_char;
+        native_font.glyph_count = guest_font->glyph_count;
+        native_font.glyph_width = guest_font->glyph_width;
+        native_font.glyph_height = guest_font->glyph_height;
+        native_font.advance_x = guest_font->advance_x;
+        native_font.line_height = guest_font->line_height;
+        native_font.row_stride_bytes = guest_font->row_stride_bytes;
+        native_font.glyph_stride_bytes = guest_font->glyph_stride_bytes;
+        native_font.data_capacity = guest_font->data_capacity;
+        native_font.format = guest_font->format;
+        if (guest_font->data_capacity) {
+            if (!guest_font->data_offset)
+                m3ApiReturn(-GK_ERR_INVAL);
+            native_font.data = (const uint8_t*)m3ApiOffsetToPtr(
+                guest_font->data_offset);
+            m3ApiCheckMem(native_font.data, guest_font->data_capacity);
+        } else {
+            native_font.data = 0;
+        }
+        request.font = &native_font;
+    }
+    if (guest_req->text_length) {
+        if (!guest_req->text_offset)
+            m3ApiReturn(-GK_ERR_INVAL);
+        request.text = (const uint8_t*)m3ApiOffsetToPtr(guest_req->text_offset);
+        m3ApiCheckMem(request.text, guest_req->text_length);
+    }
+    if (guest_req->present_scratch_capacity) {
+        uint64_t bytes = (uint64_t)guest_req->present_scratch_capacity * 4u;
+        if (!guest_req->present_scratch_offset || bytes > UINT32_MAX)
+            m3ApiReturn(-GK_ERR_INVAL);
+        request.present_scratch = (uint32_t*)m3ApiOffsetToPtr(
+            guest_req->present_scratch_offset);
+        m3ApiCheckMem(request.present_scratch, (uint32_t)bytes);
+    }
+    m3ApiReturn(gk_canvas_bridge_dispatch(&canvas, &request));
+}
+
 m3ApiRawFunction(gemini_read_pixels) {
     m3ApiReturnType(int32_t);
     m3ApiGetArg(uint32_t, win);
@@ -1101,6 +1237,12 @@ static void link_gemini(IM3Module mod) {
     m3_LinkRawFunction(mod, "gemini", "draw_string",           "i(iii*ii)", &gemini_draw_string);
     m3_LinkRawFunction(mod, "gemini", "set_pixel",             "i(iiii)",   &gemini_set_pixel);
     m3_LinkRawFunction(mod, "gemini", "blit",                  "i(iiiii*)", &gemini_blit);
+    /* TinyGo passes these guest pointers as i32 linear-memory offsets. */
+    M3Result canvas_link = m3_LinkRawFunction(
+        mod, "gemini", "canvas_dispatch", "i(ii)", &gemini_canvas_dispatch);
+    if (canvas_link) {
+        fprintf(stderr, "wasm: canvas dispatch link failed: %s\n", canvas_link);
+    }
     m3_LinkRawFunction(mod, "gemini", "read_pixels",           "i(iiiii*)", &gemini_read_pixels);
     m3_LinkRawFunction(mod, "gemini", "poll_event",            "i(i*)",     &gemini_poll_event);
     m3_LinkRawFunction(mod, "gemini", "set_title",             "i(i*i)",    &gemini_set_title);

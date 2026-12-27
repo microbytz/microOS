@@ -100,6 +100,31 @@ The SDK 1.3 GUI surface is available beyond C/C++:
 `posix/luagfx.lua` and `posix/phpgfx.php` implement the same window/drawing/
 blit/readback smoke test. `python tools/test_language_parity.py` boots them
 together in a disposable QEMU image and checks their serial markers.
+Each binding also provides a caller-buffer canvas with clipped RGB drawing:
+pixels, rectangles, lines, circles/ellipses, polygons, opaque and alpha sprite
+blits (including nearest-neighbor scaling), ARGB blending, bitmap-font text,
+and partial or staged atomic presentation. Rust, Nim and Embedded Swift link
+the shared allocation-free C canvas bridge; TinyGo/WASM dispatches to that
+bridge through a checked wasm3 import. Lua and PHP provide equivalent runtime
+helpers and load their generated default font payloads from `/APPS`. Rust
+borrows a mutable slice, TinyGo and Nim retain the caller's slice/sequence,
+Swift borrows an `UnsafeMutableBufferPointer` that must outlive the canvas,
+Lua retains a table, and PHP stores an array using copy-on-write semantics.
+The shared subset caps canvases at 1,048,576 pixels. Text APIs decode UTF-8
+and include a compact 8x8 Latin-1 bitmap; common decomposed Latin accents are
+composed while drawing. Malformed UTF-8 and code points outside Latin-1 use
+the `?` glyph. Custom bitmap fonts address code points 0..255. Atomic
+presentation stages partial/padded regions for one bulk blit, not a vsync or
+page-flip guarantee. The C SDK remains the complete reference API.
+Constructors are `gui::Canvas::new` (Rust), `gemini.NewCanvas` (TinyGo),
+`newCanvas` (Nim), `GeminiCanvas` (Swift), `gemini.newCanvas` (Lua), and
+`GeminiCanvas::fromPixels` (PHP). Run
+`python tools/test_canvas_language_parity.py` to build the native/wasm demos
+and the current WASM.ELF host driver in temporary directories, then verify
+primitive, blend, sprite, text, and partial-present readbacks for all six
+languages in QEMU without replacing the tracked app artifacts.
+`python tools/generate_language_canvas_font.py --check` verifies the Lua/PHP
+default-font payloads.
 
 ## API notes
 
@@ -132,10 +157,14 @@ together in a disposable QEMU image and checks their serial markers.
   `gk_canvas_blend_pixel/rect/blit` helpers take `0xAARRGGBB` source pixels
   and produce opaque `0x00RRGGBB` pixels with rounded integer compositing.
   `gk_canvas_draw_text()` accepts caller-owned 8-bit coverage or packed
-  1-bit `gk_bitmap_font_t` data. `gk_canvas_draw_text_default()` provides the
-  bundled 8x8 printable-ASCII font, byte-oriented characters, newline/tab
-  handling, and `?` fallback. Its glyphs are generated from the kernel font;
-  `python tools/generate_canvas_font.py --check` verifies freshness.
+  1-bit `gk_bitmap_font_t` data for byte-oriented text. The UTF-8-aware
+  `gk_canvas_draw_text_utf8()` accepts an explicit byte length and an optional
+  custom font; `gk_canvas_draw_text_default()` is its null-terminated bundled
+  font wrapper. The 8x8 font covers ASCII and Latin-1, supports common
+  precomposed/decomposed accents, and uses `?` for malformed UTF-8 or
+  unsupported Unicode. Newline and tab handling are included. Its ASCII
+  glyphs are generated from the kernel font; run
+  `python tools/generate_canvas_font.py --check` to verify freshness.
   `gk_canvas_present_atomic()` and `gk_canvas_present_rect_atomic()` stage
   padded or partial regions in non-overlapping caller scratch memory and issue
   one bulk blit. This is a single-call frame submission, not a vsync or

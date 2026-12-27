@@ -201,14 +201,25 @@ def build_rust_app(src, gemini_rlib):
     run(['nasm', '-f', 'win32', os.path.join(LIBC, 'setjmp.asm'), '-o', setjmp_o])
     libc_o = os.path.join(BUILD, 'libc.o')
     run(['gcc'] + CFLAGS + ['-c', os.path.join(LIBC, 'libc.c'), '-o', libc_o])
+    canvas_bridge_o = build_canvas_bridge()
     pe = os.path.join(BUILD, name + '.tmp.exe')
     run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', LDSCRIPT,
-         crt0_o, libc_o, setjmp_o, ar_out, '-o', pe])
+         crt0_o, libc_o, setjmp_o, ar_out, canvas_bridge_o, '-o', pe])
     elf = os.path.join(POSIX_DIR, name.upper() + '.ELF')
     run(['objcopy', '--strip-all', '-O', 'elf32-i386', pe, elf])
     d = open(elf, 'rb').read()
     assert d[:4] == b'\x7fELF', 'objcopy did not produce ELF'
     print(f'[rust] {name}: {len(d)} bytes -> {os.path.basename(elf)}')
+
+
+def build_canvas_bridge():
+    """Compile the shared SDK canvas implementation for native language apps."""
+    src = os.path.join(ROOT, 'sdk', 'canvas_bridge.c')
+    out = os.path.join(BUILD, 'canvas_bridge.o')
+    headers = glob.glob(os.path.join(ROOT, 'sdk', 'include', 'gemini', '*.h'))
+    if stale(out, [src] + headers):
+        run(['gcc'] + CFLAGS + ['-c', src, '-o', out])
+    return out
 
 
 def find_kotlinc_js():

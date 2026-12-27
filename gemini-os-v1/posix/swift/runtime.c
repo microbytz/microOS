@@ -5,6 +5,43 @@ typedef unsigned int u32;
 typedef unsigned long long u64;
 typedef unsigned int size_t;
 
+static u32 canvas_demo_pixels[32 * 16];
+u32 *gemini_canvas_demo_buffer(void) { return canvas_demo_pixels; }
+typedef struct { int x, y; } swift_canvas_point_t;
+static swift_canvas_point_t canvas_demo_triangle[3] = {
+    {12, 10}, {16, 10}, {14, 14}
+};
+static swift_canvas_point_t canvas_demo_outline[4] = {
+    {23, 2}, {27, 2}, {27, 6}, {23, 6}
+};
+static int canvas_demo_intersections[3];
+static u32 canvas_demo_padded_sprite[6] = {
+    0xabcdef, 0x223344, 0xdeadbeef,
+    0x556677, 0x8899aa, 0xdeadbeef
+};
+static u32 canvas_demo_sprite[4] = {
+    0x11aa22, 0x223344, 0x445566, 0x667788
+};
+static u32 canvas_demo_blit_pixels[4] = {
+    0xcc8844, 0x4488cc, 0x4488cc, 0xcc8844
+};
+static u32 canvas_demo_argb_sprite[1] = {0x80ff0000};
+static u32 canvas_demo_partial_scratch[27 * 6];
+static unsigned char canvas_demo_coverage[1] = {255};
+void *gemini_canvas_demo_triangle(void) { return canvas_demo_triangle; }
+void *gemini_canvas_demo_outline(void) { return canvas_demo_outline; }
+int *gemini_canvas_demo_intersections(void) { return canvas_demo_intersections; }
+u32 *gemini_canvas_demo_padded_sprite(void) { return canvas_demo_padded_sprite; }
+u32 *gemini_canvas_demo_sprite(void) { return canvas_demo_sprite; }
+u32 *gemini_canvas_demo_blit_pixels(void) { return canvas_demo_blit_pixels; }
+u32 *gemini_canvas_demo_argb_sprite(void) { return canvas_demo_argb_sprite; }
+u32 *gemini_canvas_demo_partial_scratch(void) {
+    return canvas_demo_partial_scratch;
+}
+unsigned char *gemini_canvas_demo_coverage(void) {
+    return canvas_demo_coverage;
+}
+
 static int syscall3(u32 n, u32 a, u32 b, u32 c) {
     int r;
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "b"(a), "c"(b), "d"(c) : "memory");
@@ -123,6 +160,45 @@ int gemini_gui_beep(u32 freq_hz) { return gk_beep(freq_hz); }
 void gemini_write(const unsigned char *bytes, size_t count) {
     syscall3(24,1,(u32)bytes,count);
 }
+
+u64 __udivmoddi4(u64 n, u64 d, u64 *r) {
+    u64 q=0, rem=0;
+    for (int i=63;i>=0;i--) {
+        rem=(rem<<1)|((n>>i)&1);
+        if (rem>=d) { rem-=d; q|=((u64)1<<i); }
+    }
+    if (r) *r=rem;
+    return q;
+}
+long long __divmoddi4(long long n, long long d, long long *r) {
+    int ns=n<0, ds=d<0;
+    u64 un=ns?-(u64)n:(u64)n;
+    u64 ud=ds?-(u64)d:(u64)d;
+    u64 ur, uq=__udivmoddi4(un,ud,&ur);
+    if (ns^ds) uq=(u64)-(long long)uq;
+    if (ns) ur=(u64)-(long long)ur;
+    if (r) *r=(long long)ur;
+    return (long long)uq;
+}
+long long __divdi3(long long n, long long d) {
+    long long r;
+    return __divmoddi4(n,d,&r);
+}
+u64 __udivdi3(u64 n, u64 d) {
+    u64 r;
+    return __udivmoddi4(n,d,&r);
+}
+long long __moddi3(long long n, long long d) {
+    long long r;
+    __divmoddi4(n,d,&r);
+    return r;
+}
+u64 __umoddi3(u64 n, u64 d) {
+    u64 r;
+    __udivmoddi4(n,d,&r);
+    return r;
+}
+
 extern int gemini_swift_main(void);
 __attribute__((noreturn)) void _start(void) {
     finish(gemini_swift_main());

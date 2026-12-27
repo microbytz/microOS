@@ -13,6 +13,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 TEST = ROOT / 'nim_build' / 'language_parity_test'
+APP_DIR = ROOT / 'posix'
 QEMU = Path(os.environ.get('QEMU', 'C:/Program Files/qemu/qemu-system-x86_64.exe'))
 
 DIRECT = [
@@ -25,15 +26,31 @@ DIRECT = [
 ]
 PAYLOADS = [
     ('GOGFX.WASM', ROOT / 'posix' / 'GOGFX.WASM'),
+    ('GEMCANVAS.LUA', ROOT / 'posix' / 'gemcanvas.lua'),
+    ('GEMCANVAS.PHP', ROOT / 'posix' / 'gemcanvas.php'),
+    ('GEMCANVASFONT.LUA', ROOT / 'posix' / 'gemcanvasfont.lua'),
+    ('GEMCANVASFONT.PHP', ROOT / 'posix' / 'gemcanvasfont.php'),
     ('LUAGFX.LUA', ROOT / 'posix' / 'luagfx.lua'),
     ('PHPGFX.PHP', ROOT / 'posix' / 'phpgfx.php'),
 ]
 MARKERS = [
+    b'RUSTGFX:canvas',
+    b'RUSTGFX:advanced',
     b'RUSTGFX:done',
+    b'NIMGFX:canvas',
+    b'NIMGFX:advanced',
     b'NIMGFX:done',
+    b'SWIFTGFX:canvas',
+    b'SWIFTGFX:advanced',
     b'SWIFTGFX:done',
+    b'GOGFX:canvas',
+    b'GOGFX:advanced',
     b'GOGFX:done',
+    b'LUAGFX:canvas',
+    b'LUAGFX:advanced',
     b'LUAGFX:done',
+    b'PHPGFX:canvas',
+    b'PHPGFX:advanced',
     b'PHPGFX:done',
 ]
 
@@ -68,7 +85,7 @@ def launcher_lines():
 
 def main():
     TEST.mkdir(parents=True, exist_ok=True)
-    files = [(name, ROOT / 'posix' / name) for name in DIRECT] + PAYLOADS
+    files = [(name, APP_DIR / name) for name in DIRECT] + PAYLOADS
     missing = [str(path) for _name, path in files if not path.exists()]
     if missing:
         raise SystemExit('Build the parity applications first: ' + ', '.join(missing))

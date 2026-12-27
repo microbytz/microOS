@@ -585,6 +585,115 @@ pub mod gui {
         raw: u32,
     }
 
+    #[repr(C)]
+    struct NativeCanvasView {
+        width: u32,
+        height: u32,
+        stride: u32,
+        pixels: *mut u32,
+        capacity_pixels: usize,
+    }
+
+    #[repr(C)]
+    struct NativeCanvasRequest {
+        op: u32,
+        a: [i32; 8],
+        u: [u32; 8],
+        source: *const u32,
+        source_width: u32,
+        source_height: u32,
+        source_stride: u32,
+        source_capacity: usize,
+        points: *const CanvasPoint,
+        point_count: usize,
+        intersections: *mut i32,
+        intersection_capacity: usize,
+        font: *const NativeBitmapFont,
+        text: *const u8,
+        text_length: usize,
+        color: u32,
+        window: *mut core::ffi::c_void,
+        present_scratch: *mut u32,
+        present_scratch_capacity: usize,
+    }
+
+    #[repr(C)]
+    struct NativeBitmapFont {
+        first_char: u32,
+        glyph_count: u32,
+        glyph_width: u32,
+        glyph_height: u32,
+        advance_x: u32,
+        line_height: u32,
+        row_stride_bytes: u32,
+        glyph_stride_bytes: u32,
+        data: *const u8,
+        data_capacity: usize,
+        format: u32,
+    }
+
+    unsafe extern "C" {
+        fn gk_canvas_bridge_dispatch(
+            canvas: *mut NativeCanvasView,
+            request: *const NativeCanvasRequest,
+        ) -> i32;
+    }
+
+    const OP_CLEAR: u32 = 1;
+    const OP_SET_PIXEL: u32 = 2;
+    const OP_FILL_RECT: u32 = 3;
+    const OP_DRAW_RECT: u32 = 4;
+    const OP_DRAW_LINE: u32 = 5;
+    const OP_FILL_ELLIPSE: u32 = 6;
+    const OP_DRAW_ELLIPSE: u32 = 7;
+    const OP_DRAW_POLYGON: u32 = 8;
+    const OP_FILL_POLYGON: u32 = 9;
+    const OP_BLEND_PIXEL: u32 = 10;
+    const OP_BLEND_RECT: u32 = 11;
+    const OP_BLIT_RECT: u32 = 12;
+    const OP_BLEND_BLIT_RECT: u32 = 13;
+    const OP_BLIT_SCALED: u32 = 14;
+    const OP_BLEND_BLIT_SCALED: u32 = 15;
+    const OP_DRAW_TEXT: u32 = 16;
+    const OP_DRAW_TEXT_DEFAULT: u32 = 17;
+    const OP_PRESENT: u32 = 18;
+    const OP_PRESENT_RECT: u32 = 19;
+    const OP_PRESENT_ATOMIC: u32 = 20;
+    const OP_PRESENT_RECT_ATOMIC: u32 = 21;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct CanvasPoint {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    pub struct BitmapFont<'a> {
+        raw: NativeBitmapFont,
+        _data: core::marker::PhantomData<&'a [u8]>,
+    }
+
+    impl<'a> BitmapFont<'a> {
+        #[allow(clippy::too_many_arguments)]
+        pub fn new(first_char: u32, glyph_count: u32, glyph_width: u32,
+                   glyph_height: u32, advance_x: u32, line_height: u32,
+                   row_stride_bytes: u32, glyph_stride_bytes: u32,
+                   data: &'a [u8], format: u32) -> Result<Self, Errno> {
+            let raw = NativeBitmapFont {
+                first_char, glyph_count, glyph_width, glyph_height, advance_x,
+                line_height, row_stride_bytes, glyph_stride_bytes,
+                data: data.as_ptr(), data_capacity: data.len(), format,
+            };
+            Ok(Self { raw, _data: core::marker::PhantomData })
+        }
+    }
+
+    pub struct Canvas<'a> {
+        width: u32,
+        height: u32,
+        pixels: &'a mut [u32],
+    }
+
     fn syscall5(num: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
         let ret: u32;
         unsafe {
@@ -712,6 +821,297 @@ pub mod gui {
         pub fn maximize(self) -> Result<(), Errno> { self.state(abi::WIN_MAXIMIZE) }
         pub fn restore(self) -> Result<(), Errno> { self.state(abi::WIN_RESTORE) }
         pub fn hide(self) -> Result<(), Errno> { self.state(abi::WIN_HIDE) }
+    }
+
+    impl<'a> Canvas<'a> {
+        pub fn new(width: u32, height: u32,
+                   pixels: &'a mut [u32]) -> Result<Canvas<'a>, Errno> {
+            if width == 0 || height == 0 || width > 0xffff || height > 0xffff {
+                return Err(Errno(Errno::INVAL));
+            }
+            let needed = (width as usize).checked_mul(height as usize)
+                .ok_or(Errno(Errno::INVAL))?;
+            if needed > 1024 * 1024 || pixels.len() < needed {
+                return Err(Errno(Errno::INVAL));
+            }
+            Ok(Canvas { width, height, pixels: &mut pixels[..needed] })
+        }
+
+        fn dispatch(&mut self, request: &NativeCanvasRequest) -> Result<(), Errno> {
+            let mut view = NativeCanvasView {
+                width: self.width,
+                height: self.height,
+                stride: self.width,
+                pixels: self.pixels.as_mut_ptr(),
+                capacity_pixels: self.pixels.len(),
+            };
+            let rc = unsafe {
+                gk_canvas_bridge_dispatch(&mut view, request)
+            };
+            if rc < 0 { Err(Errno(-rc)) } else { Ok(()) }
+        }
+
+        fn request(op: u32, color: u32) -> NativeCanvasRequest {
+            NativeCanvasRequest {
+                op, a: [0; 8], u: [0; 8],
+                source: core::ptr::null(), source_width: 0,
+                source_height: 0, source_stride: 0, source_capacity: 0,
+                points: core::ptr::null(), point_count: 0,
+                intersections: core::ptr::null_mut(), intersection_capacity: 0,
+                font: core::ptr::null(), text: core::ptr::null(),
+                text_length: 0, color, window: core::ptr::null_mut(),
+                present_scratch: core::ptr::null_mut(),
+                present_scratch_capacity: 0,
+            }
+        }
+
+        pub fn clear(&mut self, color: u32) {
+            let request = Self::request(OP_CLEAR, color);
+            let _ = self.dispatch(&request);
+        }
+
+        pub fn set_pixel(&mut self, x: i32, y: i32, color: u32) {
+            let mut request = Self::request(OP_SET_PIXEL, color);
+            request.a[0] = x;
+            request.a[1] = y;
+            let _ = self.dispatch(&request);
+        }
+
+        pub fn fill_rect(&mut self, x: i32, y: i32, width: u32,
+                         height: u32, color: u32) {
+            let mut request = Self::request(OP_FILL_RECT, color);
+            request.a[0] = x;
+            request.a[1] = y;
+            request.u[0] = width;
+            request.u[1] = height;
+            let _ = self.dispatch(&request);
+        }
+
+        pub fn draw_rect(&mut self, x: i32, y: i32, width: u32,
+                         height: u32, color: u32) {
+            let mut request = Self::request(OP_DRAW_RECT, color);
+            request.a[0] = x;
+            request.a[1] = y;
+            request.u[0] = width;
+            request.u[1] = height;
+            let _ = self.dispatch(&request);
+        }
+
+        pub fn draw_line(&mut self, x0: i32, y0: i32, x1: i32,
+                         y1: i32, color: u32) {
+            let mut request = Self::request(OP_DRAW_LINE, color);
+            request.a[..4].copy_from_slice(&[x0, y0, x1, y1]);
+            let _ = self.dispatch(&request);
+        }
+
+        pub fn fill_ellipse(&mut self, cx: i32, cy: i32, rx: u32,
+                            ry: u32, color: u32) {
+            let mut request = Self::request(OP_FILL_ELLIPSE, color);
+            request.a[0] = cx;
+            request.a[1] = cy;
+            request.u[0] = rx;
+            request.u[1] = ry;
+            let _ = self.dispatch(&request);
+        }
+
+        pub fn draw_ellipse(&mut self, cx: i32, cy: i32, rx: u32,
+                            ry: u32, color: u32) {
+            let mut request = Self::request(OP_DRAW_ELLIPSE, color);
+            request.a[0] = cx;
+            request.a[1] = cy;
+            request.u[0] = rx;
+            request.u[1] = ry;
+            let _ = self.dispatch(&request);
+        }
+
+        pub fn fill_circle(&mut self, cx: i32, cy: i32, radius: u32,
+                           color: u32) {
+            self.fill_ellipse(cx, cy, radius, radius, color);
+        }
+
+        pub fn draw_circle(&mut self, cx: i32, cy: i32, radius: u32,
+                           color: u32) {
+            self.draw_ellipse(cx, cy, radius, radius, color);
+        }
+
+        pub fn draw_polygon(&mut self, points: &[CanvasPoint], color: u32) {
+            let mut request = Self::request(OP_DRAW_POLYGON, color);
+            request.points = points.as_ptr();
+            request.point_count = points.len();
+            let _ = self.dispatch(&request);
+        }
+
+        pub fn fill_polygon(&mut self, points: &[CanvasPoint],
+                            intersections: &mut [i32],
+                            color: u32) -> Result<(), Errno> {
+            let mut request = Self::request(OP_FILL_POLYGON, color);
+            request.points = points.as_ptr();
+            request.point_count = points.len();
+            request.intersections = intersections.as_mut_ptr();
+            request.intersection_capacity = intersections.len();
+            self.dispatch(&request)
+        }
+
+        pub fn blend_pixel(&mut self, x: i32, y: i32, argb: u32) {
+            let mut request = Self::request(OP_BLEND_PIXEL, argb);
+            request.a[0] = x;
+            request.a[1] = y;
+            let _ = self.dispatch(&request);
+        }
+
+        pub fn blend_rect(&mut self, x: i32, y: i32, width: u32,
+                          height: u32, argb: u32) {
+            let mut request = Self::request(OP_BLEND_RECT, argb);
+            request.a[0] = x;
+            request.a[1] = y;
+            request.u[0] = width;
+            request.u[1] = height;
+            let _ = self.dispatch(&request);
+        }
+
+        fn sprite_request(op: u32, dst_x: i32, dst_y: i32,
+                          source: &[u32], source_width: u32,
+                          source_height: u32, source_stride: u32,
+                          color: u32) -> NativeCanvasRequest {
+            let mut request = Self::request(op, color);
+            request.a[0] = dst_x;
+            request.a[1] = dst_y;
+            request.source = source.as_ptr();
+            request.source_width = source_width;
+            request.source_height = source_height;
+            request.source_stride = source_stride;
+            request.source_capacity = source.len();
+            request
+        }
+
+        pub fn blit_rect(&mut self, dst_x: i32, dst_y: i32,
+                         source: &[u32], source_width: u32,
+                         source_height: u32, source_stride: u32,
+                         src_x: i32, src_y: i32, width: u32,
+                         height: u32) -> Result<(), Errno> {
+            let mut request = Self::sprite_request(
+                OP_BLIT_RECT, dst_x, dst_y, source, source_width,
+                source_height, source_stride, 0);
+            request.a[2] = src_x;
+            request.a[3] = src_y;
+            request.u[0] = width;
+            request.u[1] = height;
+            self.dispatch(&request)
+        }
+
+        pub fn blend_blit_rect(&mut self, dst_x: i32, dst_y: i32,
+                               source: &[u32], source_width: u32,
+                               source_height: u32, source_stride: u32,
+                               src_x: i32, src_y: i32, width: u32,
+                               height: u32) -> Result<(), Errno> {
+            let mut request = Self::sprite_request(
+                OP_BLEND_BLIT_RECT, dst_x, dst_y, source, source_width,
+                source_height, source_stride, 0);
+            request.a[2] = src_x;
+            request.a[3] = src_y;
+            request.u[0] = width;
+            request.u[1] = height;
+            self.dispatch(&request)
+        }
+
+        pub fn blit_scaled(&mut self, dst_x: i32, dst_y: i32,
+                           dst_width: u32, dst_height: u32,
+                           source: &[u32], source_width: u32,
+                           source_height: u32, source_stride: u32)
+                           -> Result<(), Errno> {
+            let mut request = Self::sprite_request(
+                OP_BLIT_SCALED, dst_x, dst_y, source, source_width,
+                source_height, source_stride, 0);
+            request.u[0] = dst_width;
+            request.u[1] = dst_height;
+            self.dispatch(&request)
+        }
+
+        pub fn blend_blit_scaled(&mut self, dst_x: i32, dst_y: i32,
+                                 dst_width: u32, dst_height: u32,
+                                 source: &[u32], source_width: u32,
+                                 source_height: u32, source_stride: u32)
+                                 -> Result<(), Errno> {
+            let mut request = Self::sprite_request(
+                OP_BLEND_BLIT_SCALED, dst_x, dst_y, source, source_width,
+                source_height, source_stride, 0);
+            request.u[0] = dst_width;
+            request.u[1] = dst_height;
+            self.dispatch(&request)
+        }
+
+        pub fn draw_text(&mut self, font: &BitmapFont, x: i32, y: i32,
+                         text: &str, color_argb: u32) -> Result<(), Errno> {
+            let mut request = Self::request(OP_DRAW_TEXT, color_argb);
+            request.a[0] = x;
+            request.a[1] = y;
+            request.font = &font.raw;
+            request.text = text.as_ptr();
+            request.text_length = text.len();
+            self.dispatch(&request)
+        }
+
+        pub fn draw_text_default(&mut self, x: i32, y: i32, text: &str,
+                                 color_argb: u32) -> Result<(), Errno> {
+            let mut request = Self::request(OP_DRAW_TEXT_DEFAULT, color_argb);
+            request.a[0] = x;
+            request.a[1] = y;
+            request.text = text.as_ptr();
+            request.text_length = text.len();
+            self.dispatch(&request)
+        }
+
+        pub fn present_rect(&mut self, window: Window, dst_x: i32,
+                            dst_y: i32, src_x: i32, src_y: i32,
+                            width: u32, height: u32) -> Result<(), Errno> {
+            let mut request = Self::request(OP_PRESENT_RECT, 0);
+            request.a[..4].copy_from_slice(&[dst_x, dst_y, src_x, src_y]);
+            request.u[0] = width;
+            request.u[1] = height;
+            request.window = window.raw as usize as *mut core::ffi::c_void;
+            self.dispatch(&request)
+        }
+
+        pub fn present_rect_atomic(&mut self, window: Window, dst_x: i32,
+                                   dst_y: i32, src_x: i32, src_y: i32,
+                                   width: u32, height: u32,
+                                   scratch: &mut [u32]) -> Result<(), Errno> {
+            let mut request = Self::request(OP_PRESENT_RECT_ATOMIC, 0);
+            request.a[..4].copy_from_slice(&[dst_x, dst_y, src_x, src_y]);
+            request.u[0] = width;
+            request.u[1] = height;
+            request.window = window.raw as usize as *mut core::ffi::c_void;
+            request.present_scratch = scratch.as_mut_ptr();
+            request.present_scratch_capacity = scratch.len();
+            self.dispatch(&request)
+        }
+
+        pub fn present(&self, window: Window, x: i32, y: i32) -> Result<(), Errno> {
+            let mut view = NativeCanvasView {
+                width: self.width,
+                height: self.height,
+                stride: self.width,
+                pixels: self.pixels.as_ptr() as *mut u32,
+                capacity_pixels: self.pixels.len(),
+            };
+            let mut request = Self::request(OP_PRESENT, 0);
+            request.a[0] = x;
+            request.a[1] = y;
+            request.window = window.raw as usize as *mut core::ffi::c_void;
+            let rc = unsafe { gk_canvas_bridge_dispatch(&mut view, &request) };
+            if rc < 0 { Err(Errno(-rc)) } else { Ok(()) }
+        }
+
+        pub fn present_atomic(&mut self, window: Window, x: i32, y: i32,
+                              scratch: &mut [u32]) -> Result<(), Errno> {
+            let mut request = Self::request(OP_PRESENT_ATOMIC, 0);
+            request.a[0] = x;
+            request.a[1] = y;
+            request.window = window.raw as usize as *mut core::ffi::c_void;
+            request.present_scratch = scratch.as_mut_ptr();
+            request.present_scratch_capacity = scratch.len();
+            self.dispatch(&request)
+        }
     }
 
     pub fn ticks() -> u32 { syscall5(abi::SYS_GET_TICKS, 0, 0, 0, 0, 0) }

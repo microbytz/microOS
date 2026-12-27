@@ -13,6 +13,72 @@ type
 
   GeminiWindow* = distinct uint32
 
+  GeminiCanvas* = object
+    width: uint32
+    height: uint32
+    pixels*: seq[uint32]
+
+  GeminiCanvasPoint* {.bycopy.} = object
+    x*, y*: int32
+
+  GeminiBitmapFont* {.bycopy.} = object
+    firstChar*, glyphCount*, glyphWidth*, glyphHeight*: uint32
+    advanceX*, lineHeight*, rowStrideBytes*, glyphStrideBytes*: uint32
+    data*: ptr uint8
+    dataCapacity*: csize_t
+    format*: uint32
+
+  NativeCanvasView {.bycopy.} = object
+    width, height, stride: uint32
+    pixels: ptr uint32
+    capacityPixels: csize_t
+
+  NativeCanvasRequest {.bycopy.} = object
+    op: uint32
+    a: array[8, int32]
+    u: array[8, uint32]
+    source: ptr uint32
+    sourceWidth, sourceHeight, sourceStride: uint32
+    sourceCapacity: csize_t
+    points: ptr GeminiCanvasPoint
+    pointCount: csize_t
+    intersections: ptr int32
+    intersectionCapacity: csize_t
+    font: ptr GeminiBitmapFont
+    text: ptr uint8
+    textLength: csize_t
+    color: uint32
+    window: pointer
+    presentScratch: ptr uint32
+    presentScratchCapacity: csize_t
+
+const
+  CanvasClear = 1'u32
+  CanvasSetPixel = 2'u32
+  CanvasFillRect = 3'u32
+  CanvasDrawRect = 4'u32
+  CanvasDrawLine = 5'u32
+  CanvasFillEllipse = 6'u32
+  CanvasDrawEllipse = 7'u32
+  CanvasDrawPolygon = 8'u32
+  CanvasFillPolygon = 9'u32
+  CanvasBlendPixel = 10'u32
+  CanvasBlendRect = 11'u32
+  CanvasBlitRect = 12'u32
+  CanvasBlendBlitRect = 13'u32
+  CanvasBlitScaled = 14'u32
+  CanvasBlendBlitScaled = 15'u32
+  CanvasDrawText = 16'u32
+  CanvasDrawTextDefault = 17'u32
+  CanvasPresent = 18'u32
+  CanvasPresentRect = 19'u32
+  CanvasPresentAtomic = 20'u32
+  CanvasPresentRectAtomic = 21'u32
+
+proc geminiCanvasBridgeDispatch(canvas: ptr NativeCanvasView,
+                                request: ptr NativeCanvasRequest): int32
+  {.importc: "gk_canvas_bridge_dispatch", cdecl.}
+
 proc gemnim_win_create(x, y: int32, width, height: uint32, title: cstring): int32
   {.importc, cdecl.}
 proc gemnim_win_create_content(x, y: int32, width, height: uint32, title: cstring): int32
@@ -82,3 +148,233 @@ proc windowState*(win: GeminiWindow, operation: uint32): int32 =
 proc ticks*(): uint32 = gemnim_ticks()
 proc sleepMs*(ms: uint32) = gemnim_sleep_ms(ms)
 proc beep*(freqHz: uint32): int32 = gemnim_beep(freqHz)
+
+proc newCanvas*(width, height: uint32, pixels: seq[uint32]): GeminiCanvas =
+  let area = uint64(width) * uint64(height)
+  if width == 0 or height == 0 or width > 0xffff'u32 or height > 0xffff'u32 or
+      area > 1024'u64 * 1024'u64 or area > uint64(high(int)) or
+      area > uint64(pixels.len):
+    return
+  result.width = width
+  result.height = height
+  result.pixels = pixels
+
+proc isValid*(canvas: GeminiCanvas): bool =
+  canvas.width != 0 and canvas.height != 0 and
+    canvas.width <= 0xffff'u32 and canvas.height <= 0xffff'u32 and
+    uint64(canvas.width) * uint64(canvas.height) <= 1024'u64 * 1024'u64 and
+    uint64(canvas.width) * uint64(canvas.height) <= uint64(canvas.pixels.len)
+
+proc width*(canvas: GeminiCanvas): uint32 = canvas.width
+proc height*(canvas: GeminiCanvas): uint32 = canvas.height
+
+proc request(op: uint32, color: uint32): NativeCanvasRequest =
+  result.op = op
+  result.color = color
+
+proc dispatch(canvas: var GeminiCanvas,
+              req: var NativeCanvasRequest): int32 =
+  if not canvas.isValid: return -22
+  var view = NativeCanvasView(width: canvas.width, height: canvas.height,
+    stride: canvas.width, pixels: addr canvas.pixels[0],
+    capacityPixels: csize_t(canvas.pixels.len))
+  geminiCanvasBridgeDispatch(addr view, addr req)
+
+proc clear*(canvas: var GeminiCanvas, color: uint32) =
+  var req = request(CanvasClear, color)
+  discard canvas.dispatch(req)
+
+proc setPixel*(canvas: var GeminiCanvas, x, y: int32, color: uint32) =
+  var req = request(CanvasSetPixel, color)
+  req.a[0] = x
+  req.a[1] = y
+  discard canvas.dispatch(req)
+
+proc fillRect*(canvas: var GeminiCanvas, x, y: int32,
+               width, height, color: uint32) =
+  var req = request(CanvasFillRect, color)
+  req.a[0] = x
+  req.a[1] = y
+  req.u[0] = width
+  req.u[1] = height
+  discard canvas.dispatch(req)
+
+proc drawRect*(canvas: var GeminiCanvas, x, y: int32,
+               width, height, color: uint32) =
+  var req = request(CanvasDrawRect, color)
+  req.a[0] = x
+  req.a[1] = y
+  req.u[0] = width
+  req.u[1] = height
+  discard canvas.dispatch(req)
+
+proc drawLine*(canvas: var GeminiCanvas, x0, y0, x1, y1: int32,
+               color: uint32) =
+  var req = request(CanvasDrawLine, color)
+  req.a[0] = x0
+  req.a[1] = y0
+  req.a[2] = x1
+  req.a[3] = y1
+  discard canvas.dispatch(req)
+
+proc fillEllipse*(canvas: var GeminiCanvas, cx, cy: int32,
+                  rx, ry, color: uint32) =
+  var req = request(CanvasFillEllipse, color)
+  req.a[0] = cx
+  req.a[1] = cy
+  req.u[0] = rx
+  req.u[1] = ry
+  discard canvas.dispatch(req)
+
+proc drawEllipse*(canvas: var GeminiCanvas, cx, cy: int32,
+                  rx, ry, color: uint32) =
+  var req = request(CanvasDrawEllipse, color)
+  req.a[0] = cx
+  req.a[1] = cy
+  req.u[0] = rx
+  req.u[1] = ry
+  discard canvas.dispatch(req)
+
+proc fillCircle*(canvas: var GeminiCanvas, cx, cy: int32,
+                 radius, color: uint32) =
+  canvas.fillEllipse(cx, cy, radius, radius, color)
+
+proc drawCircle*(canvas: var GeminiCanvas, cx, cy: int32,
+                 radius, color: uint32) =
+  canvas.drawEllipse(cx, cy, radius, radius, color)
+
+proc drawPolygon*(canvas: var GeminiCanvas, points: openArray[GeminiCanvasPoint],
+                  color: uint32) =
+  var req = request(CanvasDrawPolygon, color)
+  if points.len > 0:
+    req.points = unsafeAddr points[0]
+  req.pointCount = csize_t(points.len)
+  discard canvas.dispatch(req)
+
+proc fillPolygon*(canvas: var GeminiCanvas, points: openArray[GeminiCanvasPoint],
+                  intersections: var seq[int32], color: uint32): int32 =
+  var req = request(CanvasFillPolygon, color)
+  if points.len > 0:
+    req.points = unsafeAddr points[0]
+  req.pointCount = csize_t(points.len)
+  if intersections.len > 0:
+    req.intersections = addr intersections[0]
+  req.intersectionCapacity = csize_t(intersections.len)
+  canvas.dispatch(req)
+
+proc blendPixel*(canvas: var GeminiCanvas, x, y: int32, colorArgb: uint32) =
+  var req = request(CanvasBlendPixel, colorArgb)
+  req.a[0] = x
+  req.a[1] = y
+  discard canvas.dispatch(req)
+
+proc blendRect*(canvas: var GeminiCanvas, x, y: int32,
+                width, height, colorArgb: uint32) =
+  var req = request(CanvasBlendRect, colorArgb)
+  req.a[0] = x
+  req.a[1] = y
+  req.u[0] = width
+  req.u[1] = height
+  discard canvas.dispatch(req)
+
+proc blitRect*(canvas: var GeminiCanvas, dstX, dstY: int32,
+               source: openArray[uint32], sourceWidth, sourceHeight,
+               sourceStride: uint32, srcX, srcY: int32,
+               width, height: uint32, blend = false): int32 =
+  var req = request(if blend: CanvasBlendBlitRect else: CanvasBlitRect, 0)
+  req.a[0] = dstX
+  req.a[1] = dstY
+  req.a[2] = srcX
+  req.a[3] = srcY
+  req.u[0] = width
+  req.u[1] = height
+  req.source = if source.len > 0: unsafeAddr source[0] else: nil
+  req.sourceWidth = sourceWidth
+  req.sourceHeight = sourceHeight
+  req.sourceStride = sourceStride
+  req.sourceCapacity = csize_t(source.len)
+  canvas.dispatch(req)
+
+proc blitScaled*(canvas: var GeminiCanvas, dstX, dstY: int32,
+                 dstWidth, dstHeight: uint32, source: openArray[uint32],
+                 sourceWidth, sourceHeight, sourceStride: uint32,
+                 blend = false): int32 =
+  var req = request(if blend: CanvasBlendBlitScaled else: CanvasBlitScaled, 0)
+  req.a[0] = dstX
+  req.a[1] = dstY
+  req.u[0] = dstWidth
+  req.u[1] = dstHeight
+  req.source = if source.len > 0: unsafeAddr source[0] else: nil
+  req.sourceWidth = sourceWidth
+  req.sourceHeight = sourceHeight
+  req.sourceStride = sourceStride
+  req.sourceCapacity = csize_t(source.len)
+  canvas.dispatch(req)
+
+proc drawTextDefault*(canvas: var GeminiCanvas, x, y: int32,
+                      text: string, colorArgb: uint32): int32 =
+  var req = request(CanvasDrawTextDefault, colorArgb)
+  req.a[0] = x
+  req.a[1] = y
+  req.text = cast[ptr uint8](text.cstring)
+  req.textLength = csize_t(text.len)
+  canvas.dispatch(req)
+
+proc drawText*(canvas: var GeminiCanvas, font: var GeminiBitmapFont,
+               x, y: int32, text: string, colorArgb: uint32): int32 =
+  var req = request(CanvasDrawText, colorArgb)
+  req.a[0] = x
+  req.a[1] = y
+  req.font = addr font
+  req.text = cast[ptr uint8](text.cstring)
+  req.textLength = csize_t(text.len)
+  canvas.dispatch(req)
+
+proc presentRect*(canvas: var GeminiCanvas, win: GeminiWindow,
+                  dstX, dstY, srcX, srcY: int32,
+                  width, height: uint32): int32 =
+  var req = request(CanvasPresentRect, 0)
+  req.a[0] = dstX
+  req.a[1] = dstY
+  req.a[2] = srcX
+  req.a[3] = srcY
+  req.u[0] = width
+  req.u[1] = height
+  req.window = cast[pointer](uint32(win))
+  canvas.dispatch(req)
+
+proc presentRectAtomic*(canvas: var GeminiCanvas, win: GeminiWindow,
+                        dstX, dstY, srcX, srcY: int32,
+                        width, height: uint32,
+                        scratch: var seq[uint32]): int32 =
+  var req = request(CanvasPresentRectAtomic, 0)
+  req.a[0] = dstX
+  req.a[1] = dstY
+  req.a[2] = srcX
+  req.a[3] = srcY
+  req.u[0] = width
+  req.u[1] = height
+  req.window = cast[pointer](uint32(win))
+  if scratch.len > 0:
+    req.presentScratch = addr scratch[0]
+  req.presentScratchCapacity = csize_t(scratch.len)
+  canvas.dispatch(req)
+
+proc present*(canvas: var GeminiCanvas, win: GeminiWindow,
+              x = 0'i32, y = 0'i32): int32 =
+  var req = request(CanvasPresent, 0)
+  req.a[0] = x
+  req.a[1] = y
+  req.window = cast[pointer](uint32(win))
+  canvas.dispatch(req)
+
+proc presentAtomic*(canvas: var GeminiCanvas, win: GeminiWindow,
+                    x, y: int32, scratch: var seq[uint32]): int32 =
+  var req = request(CanvasPresentAtomic, 0)
+  req.a[0] = x
+  req.a[1] = y
+  req.window = cast[pointer](uint32(win))
+  if scratch.len > 0:
+    req.presentScratch = addr scratch[0]
+  req.presentScratchCapacity = csize_t(scratch.len)
+  canvas.dispatch(req)

@@ -441,7 +441,7 @@ static inline int32_t gk_canvas_draw_text(gk_canvas_t* canvas,
 
 static inline const gk_bitmap_font_t* gk_canvas_default_font(void) {
     static const gk_bitmap_font_t font = {
-        32, 95, 8, 8, 8, 8, 1, 8,
+        32, 224, 8, 8, 8, 8, 1, 8,
         (const uint8_t*)gk_canvas_font8x8,
         sizeof(gk_canvas_font8x8),
         GK_BITMAP_FONT_MONO1
@@ -449,12 +449,178 @@ static inline const gk_bitmap_font_t* gk_canvas_default_font(void) {
     return &font;
 }
 
+static inline uint32_t gk_canvas_utf8_decode(const uint8_t* text, size_t length,
+                                            size_t* position) {
+    size_t start = *position;
+    uint8_t a = text[start];
+    if (a < 0x80u) {
+        *position = start + 1;
+        return a;
+    }
+
+    uint32_t codepoint;
+    size_t count;
+    if (a >= 0xC2u && a <= 0xDFu) {
+        codepoint = a & 0x1Fu;
+        count = 2;
+    } else if (a >= 0xE0u && a <= 0xEFu) {
+        codepoint = a & 0x0Fu;
+        count = 3;
+    } else if (a >= 0xF0u && a <= 0xF4u) {
+        codepoint = a & 0x07u;
+        count = 4;
+    } else {
+        *position = start + 1;
+        return '?';
+    }
+    if (count > length - start) {
+        *position = start + 1;
+        return '?';
+    }
+    for (size_t i = 1; i < count; i++) {
+        uint8_t next = text[start + i];
+        if ((next & 0xC0u) != 0x80u) {
+            *position = start + 1;
+            return '?';
+        }
+        codepoint = (codepoint << 6) | (next & 0x3Fu);
+    }
+    if ((count == 3 && codepoint < 0x800u) ||
+        (count == 4 && codepoint < 0x10000u) ||
+        (codepoint >= 0xD800u && codepoint <= 0xDFFFu) ||
+        codepoint > 0x10FFFFu) {
+        *position = start + count;
+        return '?';
+    }
+    *position = start + count;
+    return codepoint;
+}
+
+static inline uint32_t gk_canvas_compose_latin1(uint32_t base,
+                                               uint32_t mark) {
+    switch (mark) {
+    case 0x0300:
+        switch (base) {
+        case 'A': return 0x00C0; case 'E': return 0x00C8;
+        case 'I': return 0x00CC; case 'O': return 0x00D2;
+        case 'U': return 0x00D9; case 'a': return 0x00E0;
+        case 'e': return 0x00E8; case 'i': return 0x00EC;
+        case 'o': return 0x00F2; case 'u': return 0x00F9;
+        }
+        break;
+    case 0x0301:
+        switch (base) {
+        case 'A': return 0x00C1; case 'E': return 0x00C9;
+        case 'I': return 0x00CD; case 'O': return 0x00D3;
+        case 'U': return 0x00DA; case 'Y': return 0x00DD;
+        case 'a': return 0x00E1; case 'e': return 0x00E9;
+        case 'i': return 0x00ED; case 'o': return 0x00F3;
+        case 'u': return 0x00FA; case 'y': return 0x00FD;
+        }
+        break;
+    case 0x0302:
+        switch (base) {
+        case 'A': return 0x00C2; case 'E': return 0x00CA;
+        case 'I': return 0x00CE; case 'O': return 0x00D4;
+        case 'U': return 0x00DB; case 'a': return 0x00E2;
+        case 'e': return 0x00EA; case 'i': return 0x00EE;
+        case 'o': return 0x00F4; case 'u': return 0x00FB;
+        }
+        break;
+    case 0x0303:
+        switch (base) {
+        case 'A': return 0x00C3; case 'N': return 0x00D1;
+        case 'O': return 0x00D5; case 'a': return 0x00E3;
+        case 'n': return 0x00F1; case 'o': return 0x00F5;
+        }
+        break;
+    case 0x0308:
+        switch (base) {
+        case 'A': return 0x00C4; case 'E': return 0x00CB;
+        case 'I': return 0x00CF; case 'O': return 0x00D6;
+        case 'U': return 0x00DC; case 'a': return 0x00E4;
+        case 'e': return 0x00EB; case 'i': return 0x00EF;
+        case 'o': return 0x00F6; case 'u': return 0x00FC;
+        case 'y': return 0x00FF;
+        }
+        break;
+    case 0x030A:
+        if (base == 'A') return 0x00C5;
+        if (base == 'a') return 0x00E5;
+        break;
+    case 0x0327:
+        if (base == 'C') return 0x00C7;
+        if (base == 'c') return 0x00E7;
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+// UTF-8 input renders ASCII and Latin-1 glyphs; unsupported scalars and
+// malformed sequences use the font's '?' glyph. Common decomposed Latin
+// accents are composed without allocating or normalizing the input string.
+static inline int32_t gk_canvas_draw_text_utf8(
+        gk_canvas_t* canvas, const gk_bitmap_font_t* font,
+        int32_t x, int32_t y, const char* text, size_t text_length,
+        uint32_t color_argb) {
+    if (!gk_canvas_is_valid(canvas) || (!text && text_length))
+        return gk_error_result(GK_ERR_INVAL);
+    if (!font) font = gk_canvas_default_font();
+    if (!gk_bitmap_font_is_valid(font))
+        return gk_error_result(GK_ERR_INVAL);
+
+    const uint8_t* bytes = (const uint8_t*)text;
+    int64_t origin_x = x, cursor_x = x, cursor_y = y;
+    size_t position = 0;
+    while (position < text_length) {
+        uint32_t codepoint =
+            gk_canvas_utf8_decode(bytes, text_length, &position);
+        if (codepoint == '\r') continue;
+        if (codepoint == '\n') {
+            cursor_x = origin_x;
+            cursor_y += font->line_height;
+            continue;
+        }
+        if (codepoint == '\t') {
+            cursor_x += (int64_t)font->advance_x * 4;
+            continue;
+        }
+        if (codepoint >= 0x0300u && codepoint <= 0x036Fu) continue;
+
+        size_t next_position = position;
+        if (position < text_length) {
+            uint32_t mark =
+                gk_canvas_utf8_decode(bytes, text_length, &next_position);
+            uint32_t composed = gk_canvas_compose_latin1(codepoint, mark);
+            if (composed) {
+                codepoint = composed;
+                position = next_position;
+            }
+        }
+        if (codepoint > 255u) codepoint = '?';
+        if (cursor_x >= INT32_MIN && cursor_x <= INT32_MAX &&
+            cursor_y >= INT32_MIN && cursor_y <= INT32_MAX) {
+            char glyph[2] = {(char)codepoint, 0};
+            int32_t result = gk_canvas_draw_text(
+                canvas, font, (int32_t)cursor_x, (int32_t)cursor_y, glyph,
+                color_argb);
+            if (result < 0) return result;
+        }
+        cursor_x += font->advance_x;
+    }
+    return 0;
+}
+
 static inline int32_t gk_canvas_draw_text_default(gk_canvas_t* canvas,
                                                    int32_t x, int32_t y,
                                                    const char* text,
                                                    uint32_t color_argb) {
-    return gk_canvas_draw_text(canvas, gk_canvas_default_font(),
-                               x, y, text, color_argb);
+    if (!text) return gk_error_result(GK_ERR_INVAL);
+    size_t length = 0;
+    while (text[length]) length++;
+    return gk_canvas_draw_text_utf8(canvas, 0, x, y, text, length, color_argb);
 }
 
 static inline int32_t gk_canvas_transfer_rect(gk_canvas_t* canvas,

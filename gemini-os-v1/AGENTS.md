@@ -740,9 +740,12 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   backing pixels, font data, polygon scratch, and staged-present scratch.
   Nearest-neighbor scaled blits also remain caller-owned and clip to canvas
   bounds; source memory must not alias the destination canvas.
-- The default 8x8 printable ASCII bitmap is generated from the kernel font in
-  gui.c. Run `python tools/generate_canvas_font.py` after changing that table;
-  `python tools/generate_canvas_font.py --check` verifies freshness.
+- The default 8x8 Latin-1 bitmap uses ASCII glyphs generated from the kernel
+  font in gui.c plus generated accent/symbol variants. Text entrypoints decode
+  UTF-8; common decomposed Latin accents are composed, while malformed input
+  and scalars outside Latin-1 use `?`. Run
+  `python tools/generate_canvas_font.py` after changing the kernel table or
+  accent mappings; `--check` verifies freshness.
 - `posix/canvasdemo.c` is the visual canvas example. Run
   `python tools/test_render_benchmark.py` for a disposable QEMU boot of the
   demo plus full-frame and padded partial-update measurements using current
@@ -769,8 +772,9 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
 - Nim GUI: posix/nim/gemini.nim exports the generated ABI constants and calls
   the C shim gemini_nim_runtime.c. build with python tools/build_nim.py.
 - Swift GUI: posix/swift/Gemini.swift wraps posix/swift/runtime.c; build with
-  python tools/build_swift.py. StaticString is used for embedded-Swift string
-  literals; keep the API ASCII/literal oriented unless runtime support grows.
+  python tools/build_swift.py. Canvas text passes StaticString UTF-8 bytes to
+  the shared decoder; keep convenience APIs literal-oriented unless dynamic
+  Embedded Swift string support is specifically implemented.
 - Lua GUI: posix/lua.c installs a global `gemini` table. CRITICAL: vendor Lua
   is compiled with -DLUA_USE_C89 (32-bit long lua_Integer on i386), so the
   posix/lua.c driver MUST use the same define. Otherwise luaL_newlib in the
@@ -780,10 +784,27 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   tools/build_php.py (`gemini` in EXTS). Rebuilds are expensive; objects are
   cached in php_build. posix/luagfx.lua and posix/phpgfx.php are payload
   scripts and build_apps.py ships root-level .LUA/.PHP files.
+- Canvas parity: Rust, TinyGo, Nim, Embedded Swift, Lua and PHP expose clipped
+  caller-buffer drawing for lines, circles/ellipses, polygons, opaque and
+  alpha-blended sprites (including scaling), bitmap text and partial/atomic
+  presentation. Rust/Nim/Swift link sdk/canvas_bridge.c; TinyGo routes through
+  the checked wasm3 canvas_dispatch import in posix/wasm.c; Lua/PHP use
+  GEMCANVAS.LUA/PHP plus generated GEMCANVASFONT.LUA/PHP payloads. The common
+  font is 8x8 Latin-1 and text APIs decode UTF-8; unsupported scalars use
+  `?`. Atomic presentation is one bulk blit, not vsync/page flipping. The
+  shared subset limits buffers to 1,048,576 pixels; run
+  `python tools/generate_language_canvas_font.py --check` to verify the
+  generated Lua/PHP font payloads.
+- `python tools/test_canvas_language_parity.py` compiles native/wasm demos in
+  temporary output directories and reuses the disposable language-parity QEMU
+  harness. It also rebuilds the WASM.ELF host driver against current
+  posix/wasm.c so new wasm3 imports are exercised. Do not rebuild the tracked
+  language ELF/WASM payloads in place.
 - QEMU parity harness: python tools/test_language_parity.py builds a
-  disposable kernel, injects RUSTGFX/NIMGFX/SWIFTGFX/WASM/LUA/PHP plus
-  GOGFX.WASM/LUAGFX.LUA/PHPGFX.PHP, and expects RUSTGFX:done, NIMGFX:done,
-  SWIFTGFX:done, GOGFX:done, LUAGFX:done and PHPGFX:done.
+  disposable kernel and injects RUSTGFX/NIMGFX/SWIFTGFX/WASM/LUA/PHP,
+  GEMCANVAS helpers/fonts, and the language demos. The canvas parity runner
+  builds native/WASM outputs in temporary directories and checks the
+  `*:advanced` readback markers plus each runtime's `*:done` marker.
 - ELF stripping: objcopy now uses --strip-all for generated PE-to-ELF
   applications, and the Swift linker uses --strip-all. Kernel ELF loading
   only needs program headers/alloc sections; symtabs, strtabs and debug data
