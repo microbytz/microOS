@@ -152,7 +152,7 @@ proc beep*(freqHz: uint32): int32 = gemnim_beep(freqHz)
 proc newCanvas*(width, height: uint32, pixels: seq[uint32]): GeminiCanvas =
   let area = uint64(width) * uint64(height)
   if width == 0 or height == 0 or width > 0xffff'u32 or height > 0xffff'u32 or
-      area > 1024'u64 * 1024'u64 or area > uint64(high(int)) or
+      area > uint64(GUI_MAX_BLIT_PIXELS) or area > uint64(high(int)) or
       area > uint64(pixels.len):
     return
   result.width = width
@@ -162,7 +162,7 @@ proc newCanvas*(width, height: uint32, pixels: seq[uint32]): GeminiCanvas =
 proc isValid*(canvas: GeminiCanvas): bool =
   canvas.width != 0 and canvas.height != 0 and
     canvas.width <= 0xffff'u32 and canvas.height <= 0xffff'u32 and
-    uint64(canvas.width) * uint64(canvas.height) <= 1024'u64 * 1024'u64 and
+    uint64(canvas.width) * uint64(canvas.height) <= uint64(GUI_MAX_BLIT_PIXELS) and
     uint64(canvas.width) * uint64(canvas.height) <= uint64(canvas.pixels.len)
 
 proc width*(canvas: GeminiCanvas): uint32 = canvas.width

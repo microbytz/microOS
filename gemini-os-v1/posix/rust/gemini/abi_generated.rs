@@ -151,6 +151,7 @@ pub const WIN_TITLE_BAR_HEIGHT: u32 = 20;
 pub const WIN_BORDER_THICKNESS: u32 = 1;
 pub const WIN_MIN_OUTER_WIDTH: u32 = 40;
 pub const WIN_MIN_OUTER_HEIGHT: u32 = 30;
+pub const GUI_MAX_BLIT_PIXELS: u32 = 4194304;
 
 pub const ERR_NONE: i32 = 0;
 pub const ERR_PERM: i32 = 1;

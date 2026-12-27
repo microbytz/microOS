@@ -153,7 +153,7 @@ public struct GeminiCanvas {
                  pixels: UnsafeMutableBufferPointer<UInt32>) {
         let area = UInt64(width) * UInt64(height)
         if width == 0 || height == 0 || width > 0xffff || height > 0xffff ||
-            area > 1024 * 1024 || area > UInt64(Int32.max) ||
+            area > 4_194_304 || area > UInt64(Int32.max) ||
             area > UInt64(pixels.count) || pixels.baseAddress == nil {
             return nil
         }

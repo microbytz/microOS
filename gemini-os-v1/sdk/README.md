@@ -110,9 +110,15 @@ helpers and load their generated default font payloads from `/APPS`. Rust
 borrows a mutable slice, TinyGo and Nim retain the caller's slice/sequence,
 Swift borrows an `UnsafeMutableBufferPointer` that must outlive the canvas,
 Lua retains a table, and PHP stores an array using copy-on-write semantics.
-The shared subset caps canvases at 1,048,576 pixels. Text APIs decode UTF-8
-and include a compact 8x8 Latin-1 bitmap; common decomposed Latin accents are
-composed while drawing. Malformed UTF-8 and code points outside Latin-1 use
+The shared subset caps canvases at 4,194,304 pixels (16 MiB of RGB data),
+matching the kernel's `GK_GUI_MAX_BLIT_PIXELS` single-transfer limit. Width
+and height each remain 16-bit ABI fields. The C reference can describe larger
+backing stores for custom chunked presentation, but no single tightly packed
+bulk transfer may exceed that limit. This is an upper bound rather than an
+allocation guarantee: runtime overhead and the 32 MiB user heap can lower the
+largest canvas a particular language or program can hold. Text APIs decode
+UTF-8 and include a compact 8x8 Latin-1 bitmap; common decomposed Latin
+accents are composed while drawing. Malformed UTF-8 and code points outside Latin-1 use
 the `?` glyph. Custom bitmap fonts address code points 0..255. Atomic
 presentation stages partial/padded regions for one bulk blit, not a vsync or
 page-flip guarantee. The C SDK remains the complete reference API.

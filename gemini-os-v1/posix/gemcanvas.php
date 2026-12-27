@@ -1,6 +1,8 @@
 <?php
 final class GeminiCanvas
 {
+    private const MAX_BLIT_PIXELS = 4194304;
+
     private int $width;
     private int $height;
     private array $pixels;
@@ -30,7 +32,7 @@ final class GeminiCanvas
     public static function fromPixels(int $width, int $height, array $pixels): ?self
     {
         if ($width < 1 || $height < 1 || $width > 65535 || $height > 65535 ||
-            $width > intdiv(1048576, $height) || count($pixels) < $width * $height) {
+            $width > intdiv(self::MAX_BLIT_PIXELS, $height) || count($pixels) < $width * $height) {
             return null;
         }
         return new self($width, $height, $pixels);

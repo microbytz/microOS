@@ -74,11 +74,12 @@ static int lg_blit(lua_State* L) {
     uint32_t w = (uint32_t)lg_checkint(L, 4);
     uint32_t h = (uint32_t)lg_checkint(L, 5);
     luaL_checktype(L, 6, LUA_TTABLE);
-    size_t count = (size_t)w * (size_t)h;
-    if (!w || !h || count > 1024u * 1024u) {
+    if (!w || !h || w > 0xFFFFu || h > 0xFFFFu ||
+        (uint64_t)w * h > GK_GUI_MAX_BLIT_PIXELS) {
         lua_pushinteger(L, -GK_ERR_INVAL);
         return 1;
     }
+    size_t count = (size_t)w * (size_t)h;
     uint32_t* pixels = (uint32_t*)malloc(count * sizeof(uint32_t));
     if (!pixels) {
         lua_pushinteger(L, -GK_ERR_NOMEM);
@@ -101,11 +102,12 @@ static int lg_read_pixels(lua_State* L) {
     int y = lg_checkint(L, 3);
     uint32_t w = (uint32_t)lg_checkint(L, 4);
     uint32_t h = (uint32_t)lg_checkint(L, 5);
-    size_t count = (size_t)w * (size_t)h;
-    if (!w || !h || count > 1024u * 1024u) {
+    if (!w || !h || w > 0xFFFFu || h > 0xFFFFu ||
+        (uint64_t)w * h > GK_GUI_MAX_BLIT_PIXELS) {
         lua_pushnil(L);
         return 1;
     }
+    size_t count = (size_t)w * (size_t)h;
     uint32_t* pixels = (uint32_t*)malloc(count * sizeof(uint32_t));
     if (!pixels) {
         lua_pushnil(L);

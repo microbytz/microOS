@@ -271,6 +271,7 @@
 #define GK_WIN_BORDER_THICKNESS      1u
 #define GK_WIN_MIN_OUTER_WIDTH       40u
 #define GK_WIN_MIN_OUTER_HEIGHT      30u
+#define GK_GUI_MAX_BLIT_PIXELS       4194304u
 
 /* Typed positive errno values. Syscalls return the negative of these on failure. */
 typedef enum {

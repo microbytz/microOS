@@ -388,7 +388,9 @@ static uint32_t gui_dispatch(uint32_t num, uint32_t a1, uint32_t a2,
         return 0;
     }
     if (num == GK_SYS_GUI_BLIT || num == GK_SYS_GUI_READ) {
-        if (!width || !height || !a5) return host_neg(GK_ERR_FAULT);
+        if (!width || !height || !a5 ||
+            (uint64_t)width * height > GK_GUI_MAX_BLIT_PIXELS)
+            return host_neg(GK_ERR_FAULT);
         uint32_t* user = (uint32_t*)gk_host_ptr(a5);
         int dx = (int)a2, dy = (int)a3;
         for (uint32_t row = 0; row < height; row++) {

@@ -1018,7 +1018,7 @@ m3ApiRawFunction(gemini_blit) {
     m3ApiGetArg(uint32_t, height);
     m3ApiGetArgMem(uint32_t*, pixels);
     uint64_t bytes = (uint64_t)width * (uint64_t)height * 4u;
-    if (bytes > 16u * 1024u * 1024u) m3ApiReturn(-GK_ERR_INVAL);
+    if (bytes > (uint64_t)GK_GUI_MAX_BLIT_PIXELS * 4u) m3ApiReturn(-GK_ERR_INVAL);
     if (bytes) m3ApiCheckMem(pixels, (uint32_t)bytes);
     m3ApiReturn(gk_blit((gk_win_t)(uintptr_t)win, (int)x, (int)y,
         width, height, pixels));
@@ -1165,7 +1165,7 @@ m3ApiRawFunction(gemini_read_pixels) {
     m3ApiGetArg(uint32_t, height);
     m3ApiGetArgMem(uint32_t*, pixels);
     uint64_t bytes = (uint64_t)width * (uint64_t)height * 4u;
-    if (bytes > 16u * 1024u * 1024u) m3ApiReturn(-GK_ERR_INVAL);
+    if (bytes > (uint64_t)GK_GUI_MAX_BLIT_PIXELS * 4u) m3ApiReturn(-GK_ERR_INVAL);
     if (bytes) m3ApiCheckMem(pixels, (uint32_t)bytes);
     m3ApiReturn(gk_read_pixels((gk_win_t)(uintptr_t)win, (int)x, (int)y,
         width, height, pixels));

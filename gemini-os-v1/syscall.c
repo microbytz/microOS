@@ -747,7 +747,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (!w || !syscall_window_owned(regs, w)) { ret = (uint32_t)-1; break; }
             uint32_t bw = (uint16_t)(arg4 >> 16), bh = (uint16_t)(arg4 & 0xFFFF);
             uint64_t need = (uint64_t)bw * bh * 4;
-            if (!bw || !bh || need > 0x400000 ||
+            if (!bw || !bh || need > (uint64_t)GK_GUI_MAX_BLIT_PIXELS * 4u ||
                 !user_mem_check((const void*)regs->edi, (uint32_t)need)) {
                 ret = (uint32_t)-14; break;
             }
@@ -762,7 +762,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (!w || !syscall_window_owned(regs, w)) { ret = (uint32_t)-1; break; }
             uint32_t bw = (uint16_t)(arg4 >> 16), bh = (uint16_t)(arg4 & 0xFFFF);
             uint64_t need = (uint64_t)bw * bh * 4;
-            if (!bw || !bh || need > 0x400000 ||
+            if (!bw || !bh || need > (uint64_t)GK_GUI_MAX_BLIT_PIXELS * 4u ||
                 !user_mem_check_write((const void*)regs->edi, (uint32_t)need)) {
                 ret = (uint32_t)-14; break;
             }

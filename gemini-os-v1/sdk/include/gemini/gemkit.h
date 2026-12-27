@@ -173,7 +173,9 @@ static inline int32_t gk_poll_event(gk_win_t win, gk_event_t* ev) {
 }
 
 // Bulk pixel upload: pixels must be tightly packed 32-bit ARGB in row-major
-// order, width*height elements. This is the fast path for canvases and games.
+// order, width*height elements. Width and height are 16-bit ABI fields, and
+// width*height must not exceed GK_GUI_MAX_BLIT_PIXELS. This is the fast path
+// for canvases and games.
 static inline int32_t gk_blit(gk_win_t win, int x, int y,
                               uint32_t width, uint32_t height, const uint32_t* pixels) {
     return (int32_t)gk_syscall5(GK_SYS_GUI_BLIT,
@@ -182,7 +184,8 @@ static inline int32_t gk_blit(gk_win_t win, int x, int y,
         GK_PTR32(pixels));
 }
 
-// Bulk pixel readback in the same tightly packed ARGB format.
+// Bulk pixel readback in the same tightly packed ARGB format, with the same
+// dimension and GK_GUI_MAX_BLIT_PIXELS limits as gk_blit.
 static inline int32_t gk_read_pixels(gk_win_t win, int x, int y,
                                      uint32_t width, uint32_t height, uint32_t* pixels) {
     return (int32_t)gk_syscall5(GK_SYS_GUI_READ,

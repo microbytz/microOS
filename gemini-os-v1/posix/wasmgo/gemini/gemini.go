@@ -35,6 +35,8 @@ const (
 	WinHide        = 4
 )
 
+const MaxBlitPixels = 4194304
+
 //go:wasmimport gemini window_create
 func hostWindowCreate(x, y, width, height uint32, titlePtr unsafe.Pointer, titleLen uint32) uint32
 
@@ -167,7 +169,7 @@ type canvasNativeRequest struct {
 func NewCanvas(width, height uint32, pixels []uint32) (*Canvas, int32) {
 	count := uint64(width) * uint64(height)
 	if width == 0 || height == 0 || width > 0xffff || height > 0xffff ||
-		count > 1024*1024 || uint64(len(pixels)) < count {
+		count > MaxBlitPixels || uint64(len(pixels)) < count {
 		return nil, -22
 	}
 	return &Canvas{width: width, height: height, pixels: pixels[:int(count)]}, 0

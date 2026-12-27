@@ -897,6 +897,10 @@
     {
       "name": "GK_WIN_MIN_OUTER_HEIGHT",
       "value": 30
+    },
+    {
+      "name": "GK_GUI_MAX_BLIT_PIXELS",
+      "value": 4194304
     }
   ],
   "errors": [

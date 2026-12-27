@@ -23,6 +23,8 @@ local utf8Compose = {
     [0x750308] = 0x00FC, [0x790301] = 0x00FD, [0x790308] = 0x00FF
 }
 
+local MAX_BLIT_PIXELS = 4194304
+
 local function decodeUtf8(text, pos)
     local a = text:byte(pos)
     if not a then return 0x3F, pos + 1 end
@@ -50,7 +52,7 @@ function gemini.newCanvas(width, height, pixels)
     if type(width) ~= "number" or type(height) ~= "number" or
        width < 1 or height < 1 or width > 65535 or height > 65535 or
        width ~= math.floor(width) or height ~= math.floor(height) or
-       width > math.floor(1048576 / height) or type(pixels) ~= "table" or
+       width > math.floor(MAX_BLIT_PIXELS / height) or type(pixels) ~= "table" or
        #pixels < width * height then
         return nil
     end

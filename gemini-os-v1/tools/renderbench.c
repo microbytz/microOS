@@ -1,5 +1,6 @@
 #include <gemini/gemini.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #define BENCH_WIDTH 64u
 #define BENCH_HEIGHT 48u
@@ -9,6 +10,9 @@
 #define PATCH_HEIGHT 12u
 #define PATCH_STRIDE 20u
 #define PATCH_PIXELS (PATCH_WIDTH * PATCH_HEIGHT)
+#define CAP_TEST_WIDTH 2048u
+#define CAP_TEST_HEIGHT 2048u
+#define CAP_TEST_PIXELS ((CAP_TEST_WIDTH + 1u) * CAP_TEST_HEIGHT)
 
 static uint32_t frame_pixels[BENCH_PIXELS];
 static uint32_t patch_pixels[PATCH_STRIDE * PATCH_HEIGHT];
@@ -84,6 +88,34 @@ int main(void) {
                                  present_scratch, 4) < 0) goto fail;
     if (gk_read_pixels(win, 28, 28, 1, 1, &shape_sample) < 0 ||
         (shape_sample & 0x00FFFFFFu) != 0x000A0B0Cu) goto fail;
+
+    if (GK_GUI_MAX_BLIT_PIXELS != CAP_TEST_WIDTH * CAP_TEST_HEIGHT) goto fail;
+    uint32_t* cap_pixels =
+        (uint32_t*)malloc(CAP_TEST_PIXELS * sizeof(uint32_t));
+    if (!cap_pixels) goto fail;
+    for (uint32_t i = 0; i < CAP_TEST_PIXELS; i += 1024u) cap_pixels[i] = 0;
+    cap_pixels[CAP_TEST_PIXELS - 1u] = 0;
+    for (uint32_t y = 0; y < BENCH_HEIGHT; y++)
+        for (uint32_t x = 0; x < BENCH_WIDTH; x++)
+            cap_pixels[y * CAP_TEST_WIDTH + x] =
+                frame_pixels[y * BENCH_WIDTH + x];
+    if (gk_blit(win, 0, 0, CAP_TEST_WIDTH, CAP_TEST_HEIGHT, cap_pixels) < 0 ||
+        gk_read_pixels(win, BENCH_WIDTH - 1u, BENCH_HEIGHT - 1u, 1, 1,
+                       &shape_sample) < 0 ||
+        (shape_sample & 0x00FFFFFFu) !=
+            frame_pixels[(BENCH_HEIGHT - 1u) * BENCH_WIDTH + BENCH_WIDTH - 1u]) {
+        free(cap_pixels);
+        goto fail;
+    }
+    if (gk_blit(win, 0, 0, CAP_TEST_WIDTH + 1u, CAP_TEST_HEIGHT,
+                cap_pixels) != -GK_ERR_FAULT ||
+        gk_read_pixels(win, 0, 0, CAP_TEST_WIDTH + 1u, CAP_TEST_HEIGHT,
+                       cap_pixels) != -GK_ERR_FAULT) {
+        free(cap_pixels);
+        goto fail;
+    }
+    free(cap_pixels);
+    gk_write(1, "RENDERBENCH:cap\n", 16);
 
     for (uint32_t y = 0; y < PATCH_HEIGHT; y++) {
         for (uint32_t x = 0; x < PATCH_WIDTH; x++)

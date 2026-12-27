@@ -813,7 +813,8 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   GEMCANVAS.LUA/PHP plus generated GEMCANVASFONT.LUA/PHP payloads. The common
   font is 8x8 Latin-1 and text APIs decode UTF-8; unsupported scalars use
   `?`. Atomic presentation is one bulk blit, not vsync/page flipping. The
-  shared subset limits buffers to 1,048,576 pixels; run
+  shared subset limits buffers to 4,194,304 pixels (16MiB of RGB data), the
+  same GK_GUI_MAX_BLIT_PIXELS limit enforced by SYS_GUI_BLIT/READ; run
   `python tools/generate_language_canvas_font.py --check` to verify the
   generated Lua/PHP font payloads.
 - `python tools/test_canvas_language_parity.py` compiles native/wasm demos in

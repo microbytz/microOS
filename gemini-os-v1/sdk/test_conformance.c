@@ -202,6 +202,13 @@ static void test_canvas(void) {
     gk_host_trace_clear();
     CHECK(gk_canvas_present_atomic(&canvas, win, 0, 0, 0, 0) == 0);
     CHECK(count_syscalls(GK_SYS_GUI_BLIT) == 1);
+
+    uint32_t one_pixel = 0;
+    CHECK(GK_GUI_MAX_BLIT_PIXELS == 2048u * 2048u);
+    CHECK(gk_blit(win, -70000, 0, 2048, 2048, &one_pixel) == 0);
+    CHECK(gk_read_pixels(win, -70000, 0, 2048, 2048, &one_pixel) == 0);
+    CHECK(gk_blit(win, -70000, 0, 2049, 2048, &one_pixel) == -GK_ERR_FAULT);
+    CHECK(gk_read_pixels(win, -70000, 0, 2049, 2048, &one_pixel) == -GK_ERR_FAULT);
 }
 
 static void test_canvas_ellipses(void) {

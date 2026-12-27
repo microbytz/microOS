@@ -831,7 +831,7 @@ pub mod gui {
             }
             let needed = (width as usize).checked_mul(height as usize)
                 .ok_or(Errno(Errno::INVAL))?;
-            if needed > 1024 * 1024 || pixels.len() < needed {
+            if needed > abi::GUI_MAX_BLIT_PIXELS as usize || pixels.len() < needed {
                 return Err(Errno(Errno::INVAL));
             }
             Ok(Canvas { width, height, pixels: &mut pixels[..needed] })

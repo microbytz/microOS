@@ -118,7 +118,8 @@ PHP_FUNCTION(gemini_blit)
         Z_PARAM_ARRAY(pixels)
     ZEND_PARSE_PARAMETERS_END();
 
-    if (width <= 0 || height <= 0 || (uint64_t)width * (uint64_t)height > 1024u * 1024u) {
+    if (width <= 0 || height <= 0 || width > 0xFFFF || height > 0xFFFF ||
+        (uint64_t)width > (uint64_t)GK_GUI_MAX_BLIT_PIXELS / (uint64_t)height) {
         RETURN_LONG(-GK_ERR_INVAL);
     }
     size_t count = (size_t)width * (size_t)height;
@@ -149,7 +150,8 @@ PHP_FUNCTION(gemini_read_pixels)
         Z_PARAM_LONG(height)
     ZEND_PARSE_PARAMETERS_END();
 
-    if (width <= 0 || height <= 0 || (uint64_t)width * (uint64_t)height > 1024u * 1024u) {
+    if (width <= 0 || height <= 0 || width > 0xFFFF || height > 0xFFFF ||
+        (uint64_t)width > (uint64_t)GK_GUI_MAX_BLIT_PIXELS / (uint64_t)height) {
         RETURN_FALSE;
     }
     size_t count = (size_t)width * (size_t)height;
