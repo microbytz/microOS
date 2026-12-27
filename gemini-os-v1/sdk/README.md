@@ -236,8 +236,9 @@ row-by-row versus staged into one blit. Results include syscall counts, timer
 ticks, and raw TSC cycles per frame. The same boot enables temporary
 compositor counters and reports an end-to-end mixed demo+benchmark workload:
 composed frames, frame-clock ticks, approximate fps, cycles per composed frame,
-damage regions and pixels per frame, and copied bytes. The interactive canvas
-demo intentionally runs concurrently, so this is a realistic multi-window
-workload rather than an isolated microbenchmark. TSC values are useful within
+damage regions and pixels per frame, and presentation bytes copied. The
+interactive canvas demo intentionally runs concurrently, so this is a
+realistic multi-window workload rather than an isolated microbenchmark. TSC
+values are useful within
 one run; do not compare raw cycle values across different hosts or QEMU
 settings.

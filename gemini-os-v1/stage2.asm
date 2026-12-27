@@ -157,8 +157,10 @@ load_kernel:
 .use_remaining:
     mov [sectors_to_read], ax
 
-    ; DAP at 0x0600. Buffer N is physical 0x50000 + N*0x10000;
-    ; a 127-sector chunk is 65024 bytes and stays inside its 64KiB slot.
+    ; DAP at 0x0600. Buffer N is physical 0x10000 + N*0x10000.
+    ; Keep the slots below 0x50000; high conventional memory may be used by
+    ; the BIOS or EBDA. A 127-sector chunk is 65024 bytes and stays inside
+    ; its 64KiB slot.
     mov byte  [0x0600], 0x10
     mov byte  [0x0601], 0
     mov ax, [sectors_to_read]
@@ -166,7 +168,7 @@ load_kernel:
     mov word  [0x0604], 0x0000
     mov ax, [batch_count]
     shl ax, 12
-    add ax, 0x5000
+    add ax, 0x1000
     mov word  [0x0606], ax
     mov ax, [disk_start_sector]
     mov word  [0x0608], ax
@@ -258,8 +260,8 @@ copy_loaded_batch:
     jae .pm_batch_done
 
     mov esi, ebx
-    shl esi, 16                 ; chunks use 64KiB slots from 0x50000
-    add esi, 0x50000
+    shl esi, 16                 ; chunks use 64KiB slots from 0x10000
+    add esi, 0x10000
     mov edi, [dest_linear]
     movzx ecx, word [batch_sectors + ebx*2]
     shl ecx, 7                  ; sectors * 128 dwords

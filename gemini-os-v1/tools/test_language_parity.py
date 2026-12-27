@@ -3,7 +3,9 @@
 
 The normal application self-test burst is left disabled. This harness injects
 only the runtime executables and payload scripts needed for the six parity
-apps, then launches them immediately after filesystem initialization.
+apps, then launches them immediately after filesystem initialization. The
+harness exercises the native disk-boot path by default; set
+GEMINI_PRELOAD_KERNEL=1 only when boot latency is not under test.
 """
 import os
 from pathlib import Path
@@ -148,8 +150,9 @@ void apps_restore_snapshot(void) {
     run(['objcopy', '-O', 'binary', '-j', '.text', TEST / 'kernel.tmp', TEST / 'kernel.bin'])
     size = (TEST / 'kernel.bin').stat().st_size
     sectors = (size + 511) // 512
+    preload_kernel = bool(os.environ.get('GEMINI_PRELOAD_KERNEL'))
     for source, fmt, output in [('stage2.asm', 'bin', 'stage2.bin'), ('boot.asm', 'bin', 'boot.bin')]:
-        preloaded = ['-DKERNEL_PRELOADED=1'] if source == 'stage2.asm' else []
+        preloaded = ['-DKERNEL_PRELOADED=1'] if source == 'stage2.asm' and preload_kernel else []
         run(['nasm', '-f', fmt, '-DKERNEL_SECTORS=' + str(sectors), *preloaded,
              source, '-o', TEST / output])
     image = TEST / 'test.img'
@@ -160,12 +163,13 @@ void apps_restore_snapshot(void) {
 
     log = TEST / 'serial.log'
     log.write_bytes(b'')
-    proc = subprocess.Popen([str(QEMU), '-machine', 'pc,accel=tcg', '-cpu', 'max',
-                             '-m', '512M',
-                             '-device', 'loader,file=' + str(TEST / 'kernel.bin') + ',addr=0x200000',
-                             '-drive', 'file=' + str(image) + ',format=raw,if=ide,snapshot=on',
-                             '-display', 'none', '-serial', 'file:' + str(log),
-                             '-monitor', 'none', '-no-reboot', '-no-shutdown'], cwd=ROOT)
+    qemu_args = [str(QEMU), '-machine', 'pc,accel=tcg', '-cpu', 'max', '-m', '512M']
+    if preload_kernel:
+        qemu_args += ['-device', 'loader,file=' + str(TEST / 'kernel.bin') + ',addr=0x200000']
+    qemu_args += ['-drive', 'file=' + str(image) + ',format=raw,if=ide,snapshot=on',
+                  '-display', 'none', '-serial', 'file:' + str(log),
+                  '-monitor', 'none', '-no-reboot', '-no-shutdown']
+    proc = subprocess.Popen(qemu_args, cwd=ROOT)
     try:
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline and proc.poll() is None:

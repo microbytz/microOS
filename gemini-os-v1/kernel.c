@@ -36,7 +36,7 @@ volatile uint32_t timer_ticks = 0;
 volatile uint32_t frame_clock_ticks = 0;
 static uint32_t legacy_pit_phase = 0;
 static frame_pacer_t desktop_pacer = {0};
-#ifdef GEMINI_COMPOSITOR_STATS
+#if GEMINI_COMPOSITOR_STATS
 static inline uint64_t compstat_read_cycles(void) {
     uint32_t low, high;
     __asm__ volatile("rdtsc" : "=a"(low), "=d"(high) : : "memory");
@@ -1328,13 +1328,13 @@ void kernel_main() {
                 __asm__ volatile("cli" ::: "memory");
                 gui_redraw_requested = 0;
                 __asm__ volatile("sti" ::: "memory");
-#ifdef GEMINI_COMPOSITOR_STATS
+#if GEMINI_COMPOSITOR_STATS
                 uint64_t compstat_start = compstat_read_cycles();
 #endif
                 begin_gui_redraw();
                 process_pending_redraw();
                 end_gui_redraw();
-#ifdef GEMINI_COMPOSITOR_STATS
+#if GEMINI_COMPOSITOR_STATS
                 {
                     uint64_t elapsed = compstat_read_cycles() - compstat_start;
                     uint32_t stat_frames, stat_regions, stat_pixels;

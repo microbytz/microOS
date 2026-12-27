@@ -293,11 +293,6 @@ void apps_restore_snapshot(void) {
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline and proc.poll() is None:
             data = log.read_bytes()
-            compstat_done = True
-            if COMPOSITOR_STATS:
-                done_pos = data.find(b"RENDERBENCH:done")
-                compstat_done = (done_pos >= 0 and
-                                 data.count(b"COMPSTAT:frame", done_pos) >= 1)
             if any(marker in data for marker in (b"SIGFAULT:FAIL", b"NETTEST:FAIL", b"SDKDEMO:FAIL", b"RENDERBENCH:FAIL", b"CANVASDEMO:FAIL", b"ELFPROT:FAIL", b"OOMTEST:FAIL", b"VALIDTEST:FAIL",
                                                   b"CRASHTEST:FAIL", b"LOGTEST:FAIL")):
                 raise RuntimeError("ELF permissions test failed; see " + str(log))
@@ -308,7 +303,6 @@ void apps_restore_snapshot(void) {
                         for line in data.splitlines())))
                     and (not SDK or b"SDKDEMO:passed" in data)
                     and (not RENDERBENCH or b"RENDERBENCH:done" in data)
-                    and compstat_done
                     and (not CANVASDEMO or b"CANVASDEMO:passed" in data)
                     and (not NETWORK or b"NETTEST:passed" in data)
                     and (not swift or b"SWIFT:sum=55" in data)

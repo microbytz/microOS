@@ -51,13 +51,14 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   gk_win_create/gk_fill_rect/gk_draw_string/gk_set_pixel/gk_poll_event/
   gk_beep - every native-GUI language integration uses it.
 - stage2 batches up to four BIOS EDD chunks (127 sectors maximum each) into
-  64KiB slots at 0x50000-0x8ffff and copies each batch to 0x200000 in one
-  protected-mode visit. Native disk boot is correct but slow under QEMU TCG
-  because BIOS disk I/O is expensive under emulation; the 6.7MB parity
-  kernel took about 87 seconds. Do not use EDD counts above 127 as a
-  shortcut: they are outside the spec, and a 1024-sector SeaBIOS probe
-  returned success but produced a
-  corrupt kernel. QEMU test harnesses may define KERNEL_PRELOADED and use
+  64KiB slots at 0x10000-0x4ffff and copies each batch to 0x200000 in one
+  protected-mode visit. The low range is deliberate: with slots at
+  0x50000-0x8ffff the 6.7MB parity kernel took about 87 seconds under QEMU
+  TCG; after moving them low it reached kernel-initialization-complete in
+  about 16 seconds. Do not use EDD counts above 127 as a shortcut: they are
+  outside the spec, and a 1024-sector SeaBIOS probe returned success but
+  produced a corrupt kernel. The parity harness exercises native disk boot by
+  default; set GEMINI_PRELOAD_KERNEL=1 to use KERNEL_PRELOADED and QEMU's
   `-device loader,file=kernel.bin,addr=0x200000` when boot latency is not the
   feature under test.
 
@@ -762,8 +763,8 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   GUI/compositor sources. With GEMINI_COMPOSITOR_STATS=1 the kernel emits
   COMPSTAT lines and the runner reports a mixed multi-window end-to-end
   compositor workload (frames, frame-clock ticks, cycles, damage regions,
-  pixels and copied bytes). The interactive demo runs concurrently by design.
-  Compare raw TSC values only within one run.
+  pixels and presentation-copy bytes). The interactive demo runs concurrently
+  by design. Compare raw TSC values only within one run.
 
 ## SDK 1.3 language parity (Milestone 2)
 - Generated thin surfaces: tools/generate_abi.py emits Rust constants in

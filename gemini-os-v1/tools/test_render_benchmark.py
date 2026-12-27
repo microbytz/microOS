@@ -139,10 +139,11 @@ def main():
     stats = [stat_entry(match) for match in stat_pattern.finditer(log)]
     before = [entry for entry in stats if entry["pos"] < start_pos]
     measured = [entry for entry in stats if start_pos < entry["pos"] < done_pos]
+    if not before:
+        raise RuntimeError("No compositor baseline before benchmark; see " + str(output / "serial.log"))
     if not measured:
         raise RuntimeError("No compositor frames measured; see " + str(output / "serial.log"))
-    zero = {"frames": 0, "regions": 0, "pixels": 0, "tick": 0}
-    baseline = before[-1] if before else zero
+    baseline = before[-1]
     final = measured[-1]
     frames = final["frames"] - baseline["frames"]
     regions = final["regions"] - baseline["regions"]
@@ -158,7 +159,7 @@ def main():
     print("End-to-end compositor (mixed demo+bench workload): "
           "%u frames in %u ticks (%.2f fps), "
           "%u cycles/frame, %.2f regions/frame, %.1f pixels/frame, "
-          "%u bytes copied" %
+          "%u presentation bytes copied" %
           (frames, ticks, fps, cycles // frames,
            regions / frames, pixels / frames, copy_bytes))
     print("Serial log:", output / "serial.log")
