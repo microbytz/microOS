@@ -17,7 +17,8 @@ import build_posix
 def compile_kernel_object(name, output):
     command = [
         shutil.which("gcc"), "-m32", "-ffreestanding", "-mgeneral-regs-only",
-        "-mno-80387", "-DNETWORK_ENABLED", "-I", str(ROOT),
+        "-mno-80387", "-DNETWORK_ENABLED", "-DGEMINI_COMPOSITOR_STATS=1",
+        "-I", str(ROOT),
         "-I", str(ROOT / "vendor" / "bearssl-0.6" / "inc"),
         "-c", str(ROOT / (name + ".c")), "-o", str(output),
     ]
@@ -47,6 +48,7 @@ def main():
         harness.RENDERBENCH = benchmark
         harness.CANVASDEMO = canvasdemo
         harness.OUT = output
+        harness.COMPOSITOR_STATS = True
 
         objects = {}
         for name in ("gui", "desktop"):
@@ -114,6 +116,51 @@ def main():
           (primitive / bulk if bulk else 0.0))
     print("Partial update cycle ratio (row/staged): %.2fx" %
           (partial_rows / partial_atomic if partial_atomic else 0.0))
+
+    stat_pattern = re.compile(
+        rb"COMPSTAT:frame cycles=([0-9A-F]{16}) frames=([0-9A-F]{8}) "
+        rb"regions=([0-9A-F]{8}) pixels=([0-9A-F]{8}) tick=([0-9A-F]{8})")
+    start_pos = log.find(b"RENDERBENCH:start")
+    done_pos = log.find(b"RENDERBENCH:done")
+    if start_pos < 0 or done_pos < 0:
+        raise RuntimeError("Missing renderbench phase markers; see " + str(output / "serial.log"))
+
+    def stat_entry(match):
+        cycles, frames, regions, pixels, tick = match.groups()
+        return {
+            "pos": match.start(),
+            "cycles": int(cycles, 16),
+            "frames": int(frames, 16),
+            "regions": int(regions, 16),
+            "pixels": int(pixels, 16),
+            "tick": int(tick, 16),
+        }
+
+    stats = [stat_entry(match) for match in stat_pattern.finditer(log)]
+    before = [entry for entry in stats if entry["pos"] < start_pos]
+    measured = [entry for entry in stats if start_pos < entry["pos"] < done_pos]
+    if not measured:
+        raise RuntimeError("No compositor frames measured; see " + str(output / "serial.log"))
+    zero = {"frames": 0, "regions": 0, "pixels": 0, "tick": 0}
+    baseline = before[-1] if before else zero
+    final = measured[-1]
+    frames = final["frames"] - baseline["frames"]
+    regions = final["regions"] - baseline["regions"]
+    pixels = final["pixels"] - baseline["pixels"]
+    ticks = (final["tick"] - baseline["tick"]) & 0xFFFFFFFF
+    cycles = sum(entry["cycles"] for entry in measured)
+    if not frames or not pixels or not cycles:
+        raise RuntimeError("Compositor counters did not advance; see " + str(output / "serial.log"))
+    bpp_match = re.search(rb"bpp=0x([0-9A-Fa-f]+)", log)
+    bytes_per_pixel = ((int(bpp_match.group(1), 16) + 7) // 8) if bpp_match else 3
+    copy_bytes = pixels * bytes_per_pixel
+    fps = (frames * 100.0 / ticks) if ticks else 0.0
+    print("End-to-end compositor (mixed demo+bench workload): "
+          "%u frames in %u ticks (%.2f fps), "
+          "%u cycles/frame, %.2f regions/frame, %.1f pixels/frame, "
+          "%u bytes copied" %
+          (frames, ticks, fps, cycles // frames,
+           regions / frames, pixels / frames, copy_bytes))
     print("Serial log:", output / "serial.log")
 
 

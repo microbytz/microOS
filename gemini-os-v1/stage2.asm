@@ -59,7 +59,9 @@ KERNEL_SECTORS equ 6000
     mov al, 10
     out dx, al
 
+%ifndef KERNEL_PRELOADED
     call load_kernel
+%endif
 
     mov dx, 0x3F8
     mov al, 'O'
@@ -81,6 +83,9 @@ BOOT_DRIVE db 0
 remaining_sectors dw 0
 dest_linear dd 0
 sectors_to_read dw 0
+max_read_sectors dw 127
+batch_count dw 0
+batch_sectors times 4 dw 0
 disk_start_sector dw 5  ; boot=0, stage2=1-4, kernel=5+
 
 ; ---- 16-BIT CODE ----
@@ -127,25 +132,42 @@ set_vesa_mode:
 load_kernel:
     mov word [remaining_sectors], KERNEL_SECTORS
     mov dword [dest_linear], KERNEL_OFFSET
+    mov word [batch_count], 0
 
 .load_loop:
+    ; Read up to four BIOS-sized chunks into separate 64KiB-aligned
+    ; conventional-memory buffers, then copy all of them in one protected-mode
+    ; visit. Repeated real/protected-mode transitions are expensive under
+    ; emulation, so batching reduces large-kernel load time.
+    mov ax, [batch_count]
+    cmp ax, 4
+    jae .copy_batch
+
     mov ax, [remaining_sectors]
     cmp ax, 0
-    je .load_done
+    jne .read_chunk
+    cmp word [batch_count], 0
+    jne .copy_batch
+    jmp .load_done
 
-    cmp ax, 64
+.read_chunk:
+    cmp ax, [max_read_sectors]
     jbe .use_remaining
-    mov ax, 64
+    mov ax, [max_read_sectors]
 .use_remaining:
     mov [sectors_to_read], ax
 
-    ; DAP at 0x0600 — buffer at physical 0x50000 (seg 0x5000)
+    ; DAP at 0x0600. Buffer N is physical 0x50000 + N*0x10000;
+    ; a 127-sector chunk is 65024 bytes and stays inside its 64KiB slot.
     mov byte  [0x0600], 0x10
     mov byte  [0x0601], 0
     mov ax, [sectors_to_read]
     mov word  [0x0602], ax
     mov word  [0x0604], 0x0000
-    mov word  [0x0606], 0x5000
+    mov ax, [batch_count]
+    shl ax, 12
+    add ax, 0x5000
+    mov word  [0x0606], ax
     mov ax, [disk_start_sector]
     mov word  [0x0608], ax
     mov word  [0x060A], 0
@@ -174,31 +196,47 @@ load_kernel:
     pop cx
     dec cx
     jnz .read_retry
-    jmp disk_error
+
+    ; Some BIOSes reject large EDD transfers. Fall back to the traditional
+    ; 64-sector chunks once, rather than failing the boot.
+    cmp word [max_read_sectors], 127
+    jne disk_error
+    cmp word [sectors_to_read], 64
+    jbe disk_error
+    mov word [max_read_sectors], 64
+    mov ax, 64
+    mov [sectors_to_read], ax
+    mov word [0x0602], ax
+    mov cx, 3
+    jmp .read_retry
 
 .read_success:
     pop dx
     pop cx
 
-    call enable_a20
-    call copy_loaded_block
-
+    mov di, [batch_count]
+    shl di, 1
     mov ax, [sectors_to_read]
-    movzx eax, ax
-    shl eax, 9
-    add [dest_linear], eax
+    mov [batch_sectors + di], ax
+    inc word [batch_count]
 
     mov ax, [sectors_to_read]
     add [disk_start_sector], ax
     sub [remaining_sectors], ax
     jmp .load_loop
 
+.copy_batch:
+    call enable_a20
+    call copy_loaded_batch
+    mov word [batch_count], 0
+    jmp .load_loop
+
 .load_done:
     ret
 
-; Copy BIOS buffer (phys 0x50000) -> [dest_linear] via a brief protected-mode
+; Copy the batched BIOS buffers to [dest_linear] via one protected-mode
 ; visit. Real mode cannot write above the 64KB segment limit even with A20.
-copy_loaded_block:
+copy_loaded_batch:
     cli
     lgdt [gdt_descriptor]
 
@@ -213,13 +251,28 @@ copy_loaded_block:
     mov ds, ax
     mov es, ax
 
-    mov esi, 0x50000
+    xor ebx, ebx
+.pm_batch_loop:
+    movzx eax, word [batch_count]
+    cmp ebx, eax
+    jae .pm_batch_done
+
+    mov esi, ebx
+    shl esi, 16                 ; chunks use 64KiB slots from 0x50000
+    add esi, 0x50000
     mov edi, [dest_linear]
-    movzx ecx, word [sectors_to_read]
+    movzx ecx, word [batch_sectors + ebx*2]
     shl ecx, 7                  ; sectors * 128 dwords
     cld
     rep movsd
 
+    movzx eax, word [batch_sectors + ebx*2]
+    shl eax, 9
+    add [dest_linear], eax
+    inc ebx
+    jmp .pm_batch_loop
+
+.pm_batch_done:
     ; Load 16-bit CS while still in protected mode, then clear PE.
     jmp CODE16_SEG:.pm16_leave
 

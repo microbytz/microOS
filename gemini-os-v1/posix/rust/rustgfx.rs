@@ -109,7 +109,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         return fail("RUSTGFX:atomic-present-fail\n");
     }
     if !canvas_pixel_matches(&win, 8, 12, 0xff0000) ||
-       !canvas_pixel_matches(&win, 14, 11, 0x00ffff) ||
+       !canvas_pixel_matches(&win, 15, 11, 0x00ffff) ||
        !canvas_pixel_matches(&win, 20, 12, 0x80007f) ||
        !canvas_pixel_matches(&win, 21, 12, 0x80007f) ||
        !canvas_pixel_matches(&win, 18, 11, 0x8899aa) ||

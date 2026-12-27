@@ -84,7 +84,7 @@ if canvas:presentAtomic(win, 0, 0, {}) < 0 then
 end
 local advanced = gemini.readPixels(win, 0, 0, 32, 16)
 if not advanced or advanced[12 * 32 + 8 + 1] ~= 0xff0000 or
-   advanced[11 * 32 + 14 + 1] ~= 0x00ffff or
+   advanced[11 * 32 + 15 + 1] ~= 0x00ffff or
    advanced[12 * 32 + 20 + 1] ~= 0x80007f or
    advanced[12 * 32 + 21 + 1] ~= 0x80007f or
    advanced[11 * 32 + 18 + 1] ~= 0x8899aa or

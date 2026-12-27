@@ -16,6 +16,7 @@ SDK = ROOT / "posix" / "SDKDEMO.ELF" if "--sdk" in sys.argv else None
 NETWORK = ROOT / "posix" / "NETDIAG.ELF" if "--network" in sys.argv else None
 RENDERBENCH = ROOT / "posix" / "RENDERBENCH.ELF" if "--renderbench" in sys.argv else None
 CANVASDEMO = ROOT / "posix" / "CANVASDEMO.ELF" if "--canvasdemo" in sys.argv else None
+COMPOSITOR_STATS = "--compositor-stats" in sys.argv
 OUT = ROOT / "nim_build" / ("signal_test" if SIGNAL else "network_test" if NETWORK else "render_benchmark_test" if RENDERBENCH else "canvas_demo_test" if CANVASDEMO else "sdk_test" if SDK else "crash_recovery_test" if CRASH else
                            "syscall_validation_test" if VALIDATION else
                            "oom_recovery_test" if OOM else "elf_permissions_test")
@@ -214,6 +215,8 @@ void apps_restore_snapshot(void) {
           CANVASDEMO.as_posix() + '"\n' if CANVASDEMO else ""), encoding="utf-8")
     flags = ["gcc", "-m32", "-ffreestanding", "-mgeneral-regs-only", "-mno-80387",
              "-DNETWORK_ENABLED", "-I" + str(ROOT)]
+    if COMPOSITOR_STATS:
+        flags.append("-DGEMINI_COMPOSITOR_STATS=1")
     for name in ("kernel", "snapshot"):
         run(*flags, "-c", OUT / (name + ".c"), "-o", OUT / (name + ".o"))
     for name in ("process", "elf", "linux", "vesa", "util", "isr", "signal"):
@@ -290,6 +293,11 @@ void apps_restore_snapshot(void) {
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline and proc.poll() is None:
             data = log.read_bytes()
+            compstat_done = True
+            if COMPOSITOR_STATS:
+                done_pos = data.find(b"RENDERBENCH:done")
+                compstat_done = (done_pos >= 0 and
+                                 data.count(b"COMPSTAT:frame", done_pos) >= 1)
             if any(marker in data for marker in (b"SIGFAULT:FAIL", b"NETTEST:FAIL", b"SDKDEMO:FAIL", b"RENDERBENCH:FAIL", b"CANVASDEMO:FAIL", b"ELFPROT:FAIL", b"OOMTEST:FAIL", b"VALIDTEST:FAIL",
                                                   b"CRASHTEST:FAIL", b"LOGTEST:FAIL")):
                 raise RuntimeError("ELF permissions test failed; see " + str(log))
@@ -300,6 +308,7 @@ void apps_restore_snapshot(void) {
                         for line in data.splitlines())))
                     and (not SDK or b"SDKDEMO:passed" in data)
                     and (not RENDERBENCH or b"RENDERBENCH:done" in data)
+                    and compstat_done
                     and (not CANVASDEMO or b"CANVASDEMO:passed" in data)
                     and (not NETWORK or b"NETTEST:passed" in data)
                     and (not swift or b"SWIFT:sum=55" in data)

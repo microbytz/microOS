@@ -208,6 +208,7 @@ int gui_clip_bounds(uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y1);
 int gui_point_visible(uint32_t x, uint32_t y);
 uint8_t* gui_render_buffer(void);
 void gui_present_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+void gui_get_compositor_stats(uint32_t *frames, uint32_t *regions, uint32_t *pixels);
 void gui_request_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 
 // Window functions

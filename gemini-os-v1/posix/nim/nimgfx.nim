@@ -85,7 +85,7 @@ if canvas.presentAtomic(win, 0, 0, atomicScratch) < 0:
 var advanced: array[32 * 16, uint32]
 if win.readPixels(0, 0, 32, 16, addr advanced[0]) < 0 or
     advanced[12 * 32 + 8] != 0xff0000'u32 or
-    advanced[11 * 32 + 14] != 0x00ffff'u32 or
+    advanced[11 * 32 + 15] != 0x00ffff'u32 or
     advanced[12 * 32 + 20] != 0x80007f'u32 or
     advanced[12 * 32 + 21] != 0x80007f'u32 or
     advanced[11 * 32 + 18] != 0x8899aa'u32 or

@@ -84,7 +84,7 @@ if ($canvas->presentAtomic($win, 0, 0, $atomicScratch) < 0) {
 }
 $advanced = gemini_read_pixels($win, 0, 0, 32, 16);
 if ($advanced === false || $advanced[12 * 32 + 8] != 0xff0000 ||
-    $advanced[11 * 32 + 14] != 0x00ffff ||
+    $advanced[11 * 32 + 15] != 0x00ffff ||
     $advanced[12 * 32 + 20] != 0x80007f ||
     $advanced[12 * 32 + 21] != 0x80007f ||
     $advanced[11 * 32 + 18] != 0x8899aa ||

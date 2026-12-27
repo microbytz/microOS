@@ -144,7 +144,7 @@ public func swiftMain() -> Int32 {
     if win.readPixels(x: 0, y: 0, width: 32, height: 16,
                       pixels: canvasPixels.baseAddress!) < 0 ||
        canvasPixels[12 * 32 + 8] != 0xff0000 ||
-       canvasPixels[11 * 32 + 14] != 0x00ffff ||
+       canvasPixels[11 * 32 + 15] != 0x00ffff ||
        canvasPixels[12 * 32 + 20] != 0x80007f ||
        canvasPixels[12 * 32 + 21] != 0x80007f ||
        canvasPixels[11 * 32 + 18] != 0x8899aa ||

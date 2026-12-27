@@ -616,6 +616,17 @@ void gui_request_taskbar_redraw(void) {
 typedef comp_damage_rect_t gui_damage_t;
 static gui_damage_t damage[GUI_MAX_DAMAGE];
 static int damage_count;
+#ifdef GEMINI_COMPOSITOR_STATS
+static uint32_t compositor_stat_frames;
+static uint32_t compositor_stat_regions;
+static uint32_t compositor_stat_pixels;
+
+void gui_get_compositor_stats(uint32_t *frames, uint32_t *regions, uint32_t *pixels) {
+    if (frames) *frames = compositor_stat_frames;
+    if (regions) *regions = compositor_stat_regions;
+    if (pixels) *pixels = compositor_stat_pixels;
+}
+#endif
 
 void gui_request_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     uint32_t sw = get_screen_width(), sh = get_screen_height();
@@ -880,6 +891,10 @@ static void compose_region(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (x >= sw || y >= sh || !w || !h) return;
     if (w > sw - x) w = sw - x;
     if (h > sh - y) h = sh - y;
+#ifdef GEMINI_COMPOSITOR_STATS
+    compositor_stat_regions++;
+    compositor_stat_pixels += w * h;
+#endif
     comp_rect_t region = {x, y, x + w, y + h};
     set_clip_rect(x, y, w, h);
     draw_desktop();
@@ -910,6 +925,9 @@ void redraw_desktop() { gui_request_full_redraw(); }
 // Light redraw: blit dirty/focused windows (+ taskbar when needed).
 // Full redraw: restore wallpaper (close/move/minimize/etc).
 void process_pending_redraw() {
+#ifdef GEMINI_COMPOSITOR_STATS
+    compositor_stat_frames++;
+#endif
     // Capture all dirty windows before composing any region.
     for (int i = 0; i < window_count; i++) {
         window_t *win = windows[i];

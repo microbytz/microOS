@@ -95,6 +95,8 @@ int main(void) {
     gk_canvas_t patch;
     if (gk_canvas_init(&patch, PATCH_WIDTH, PATCH_HEIGHT, PATCH_STRIDE,
                        patch_pixels, PATCH_STRIDE * PATCH_HEIGHT) < 0) goto fail;
+    gk_sleep_ms(250);
+    gk_write(1, "RENDERBENCH:start\n", 18);
     ticks_start = gk_ticks();
     cycles_start = read_cycles();
     for (uint32_t frame = 0; frame < BENCH_FRAMES; frame++)
@@ -144,6 +146,7 @@ int main(void) {
     print_result("bulk", BENCH_FRAMES, BENCH_PIXELS, BENCH_FRAMES,
                  bulk_ticks, bulk_cycles);
 
+    gk_sleep_ms(250);
     gk_write(1, "RENDERBENCH:done\n", 17);
     return 0;
 

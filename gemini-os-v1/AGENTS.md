@@ -50,6 +50,16 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
 - posix/gemkit.h is the shared ring-3 syscall surface (int 0x80):
   gk_win_create/gk_fill_rect/gk_draw_string/gk_set_pixel/gk_poll_event/
   gk_beep - every native-GUI language integration uses it.
+- stage2 batches up to four BIOS EDD chunks (127 sectors maximum each) into
+  64KiB slots at 0x50000-0x8ffff and copies each batch to 0x200000 in one
+  protected-mode visit. Native disk boot is correct but slow under QEMU TCG
+  because BIOS disk I/O is expensive under emulation; the 6.7MB parity
+  kernel took about 87 seconds. Do not use EDD counts above 127 as a
+  shortcut: they are outside the spec, and a 1024-sector SeaBIOS probe
+  returned success but produced a
+  corrupt kernel. QEMU test harnesses may define KERNEL_PRELOADED and use
+  `-device loader,file=kernel.bin,addr=0x200000` when boot latency is not the
+  feature under test.
 
 ## language runtimes (MicroPython + Gemini BASIC) and the qemu harness
 - MicroPython: vendored 1.24.1 port; MPY.ELF ~1.61MB after moving the GC heap
@@ -749,7 +759,11 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
 - `posix/canvasdemo.c` is the visual canvas example. Run
   `python tools/test_render_benchmark.py` for a disposable QEMU boot of the
   demo plus full-frame and padded partial-update measurements using current
-  GUI/compositor sources. Compare raw TSC values only within one run.
+  GUI/compositor sources. With GEMINI_COMPOSITOR_STATS=1 the kernel emits
+  COMPSTAT lines and the runner reports a mixed multi-window end-to-end
+  compositor workload (frames, frame-clock ticks, cycles, damage regions,
+  pixels and copied bytes). The interactive demo runs concurrently by design.
+  Compare raw TSC values only within one run.
 
 ## SDK 1.3 language parity (Milestone 2)
 - Generated thin surfaces: tools/generate_abi.py emits Rust constants in

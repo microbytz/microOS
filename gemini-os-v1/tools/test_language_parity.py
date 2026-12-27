@@ -149,7 +149,9 @@ void apps_restore_snapshot(void) {
     size = (TEST / 'kernel.bin').stat().st_size
     sectors = (size + 511) // 512
     for source, fmt, output in [('stage2.asm', 'bin', 'stage2.bin'), ('boot.asm', 'bin', 'boot.bin')]:
-        run(['nasm', '-f', fmt, '-DKERNEL_SECTORS=' + str(sectors), source, '-o', TEST / output])
+        preloaded = ['-DKERNEL_PRELOADED=1'] if source == 'stage2.asm' else []
+        run(['nasm', '-f', fmt, '-DKERNEL_SECTORS=' + str(sectors), *preloaded,
+             source, '-o', TEST / output])
     image = TEST / 'test.img'
     with image.open('wb') as f:
         for name in ('boot.bin', 'stage2.bin', 'kernel.bin'):
@@ -159,7 +161,9 @@ void apps_restore_snapshot(void) {
     log = TEST / 'serial.log'
     log.write_bytes(b'')
     proc = subprocess.Popen([str(QEMU), '-machine', 'pc,accel=tcg', '-cpu', 'max',
-                             '-m', '512M', '-drive', 'file=' + str(image) + ',format=raw,if=ide,snapshot=on',
+                             '-m', '512M',
+                             '-device', 'loader,file=' + str(TEST / 'kernel.bin') + ',addr=0x200000',
+                             '-drive', 'file=' + str(image) + ',format=raw,if=ide,snapshot=on',
                              '-display', 'none', '-serial', 'file:' + str(log),
                              '-monitor', 'none', '-no-reboot', '-no-shutdown'], cwd=ROOT)
     try:

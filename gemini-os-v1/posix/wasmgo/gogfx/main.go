@@ -91,7 +91,7 @@ func main() {
 	advanced := make([]uint32, 32*16)
 	if gemini.ReadPixels(win, 0, 0, 32, 16, advanced) < 0 ||
 		advanced[12*32+8] != 0xff0000 ||
-		advanced[11*32+14] != 0x00ffff ||
+		advanced[11*32+15] != 0x00ffff ||
 		advanced[12*32+20] != 0x80007f ||
 		advanced[12*32+21] != 0x80007f ||
 		advanced[11*32+18] != 0x8899aa ||

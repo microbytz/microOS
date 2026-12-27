@@ -95,14 +95,21 @@ def main():
             ("LUAGFX.LUA", ROOT / "posix" / "luagfx.lua"),
             ("PHPGFX.PHP", ROOT / "posix" / "phpgfx.php"),
         ]
+        log_copy = ROOT / "nim_build" / "canvas_language_parity_serial.log"
         try:
             harness.main()
         except BaseException:
             log = harness.TEST / "serial.log"
             if log.exists():
+                log_copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(log, log_copy)
                 print("--- QEMU serial tail ---")
                 print("\n".join(log.read_text(errors="replace").splitlines()[-100:]))
             raise
+        log = harness.TEST / "serial.log"
+        if log.exists():
+            log_copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(log, log_copy)
 
 
 if __name__ == "__main__":

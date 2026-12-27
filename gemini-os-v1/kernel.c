@@ -36,6 +36,25 @@ volatile uint32_t timer_ticks = 0;
 volatile uint32_t frame_clock_ticks = 0;
 static uint32_t legacy_pit_phase = 0;
 static frame_pacer_t desktop_pacer = {0};
+#ifdef GEMINI_COMPOSITOR_STATS
+static inline uint64_t compstat_read_cycles(void) {
+    uint32_t low, high;
+    __asm__ volatile("rdtsc" : "=a"(low), "=d"(high) : : "memory");
+    return ((uint64_t)high << 32) | low;
+}
+
+static void compstat_write_hex64(uint64_t value) {
+    static const char digits[] = "0123456789ABCDEF";
+    for (int shift = 60; shift >= 0; shift -= 4)
+        serial_write_char(digits[(value >> shift) & 15]);
+}
+
+static void compstat_write_hex32(uint32_t value) {
+    static const char digits[] = "0123456789ABCDEF";
+    for (int shift = 28; shift >= 0; shift -= 4)
+        serial_write_char(digits[(value >> shift) & 15]);
+}
+#endif
 // Mouse display state: last shown coordinates and a pending flag
 volatile int32_t mouse_last_shown_x = 400;
 volatile int32_t mouse_last_shown_y = 300;
@@ -1309,9 +1328,30 @@ void kernel_main() {
                 __asm__ volatile("cli" ::: "memory");
                 gui_redraw_requested = 0;
                 __asm__ volatile("sti" ::: "memory");
+#ifdef GEMINI_COMPOSITOR_STATS
+                uint64_t compstat_start = compstat_read_cycles();
+#endif
                 begin_gui_redraw();
                 process_pending_redraw();
                 end_gui_redraw();
+#ifdef GEMINI_COMPOSITOR_STATS
+                {
+                    uint64_t elapsed = compstat_read_cycles() - compstat_start;
+                    uint32_t stat_frames, stat_regions, stat_pixels;
+                    gui_get_compositor_stats(&stat_frames, &stat_regions, &stat_pixels);
+                    serial_write_string("COMPSTAT:frame cycles=");
+                    compstat_write_hex64(elapsed);
+                    serial_write_string(" frames=");
+                    compstat_write_hex32(stat_frames);
+                    serial_write_string(" regions=");
+                    compstat_write_hex32(stat_regions);
+                    serial_write_string(" pixels=");
+                    compstat_write_hex32(stat_pixels);
+                    serial_write_string(" tick=");
+                    compstat_write_hex32(frame_clock_ticks);
+                    serial_write_string("\r\n");
+                }
+#endif
                 // Match the cursor position actually saved by the renderer.
                 __asm__ volatile("cli" ::: "memory");
                 uint32_t cx, cy;
