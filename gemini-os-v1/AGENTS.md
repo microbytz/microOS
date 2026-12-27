@@ -243,9 +243,15 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   FS_META_*/FS_DATA_LBA_* derive from the constants; kernel .o files
   are always recompiled (no header staleness issue). VERIFIED: all 11
   FSTEST checks PASS again.
-- KNOWN LIMIT (harmless): fs_sync returns -1 (AUTOTEST_CREATE_FAIL)
-  because the ~3.3MB on-disk data region can't hold the ~20MB snapshot -
-  fresh-init + re-inject every boot; app files never actually persist.
+- Persistence model: boot payloads injected with fs_inject_embedded_file
+  are recreated each boot and omitted from GEMFS2 metadata while unmodified,
+  so the full embedded snapshot does not consume data sectors. A persisted
+  file has a valid disk allocation and must never be overwritten by embedded
+  injection; user edits clear FS_EMBEDDED through fs_mark_dirty and are
+  written to the data region. Verify with python tools/test_fs_persistence.py
+  (two native QEMU boots: an APPDATA file and an edited embedded file both
+  survive). Known remaining semantic limit: deleting an embedded payload is
+  not tombstoned, so it is recreated on the next boot.
 
 ## NASM assembly pipeline (posix/asm/*.asm -> .ELF)
 - No new toolchain: nasm -f win32 emits COFF objects that link through

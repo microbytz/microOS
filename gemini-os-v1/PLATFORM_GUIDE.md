@@ -10,6 +10,15 @@ half their lifetime. An expired lease falls back to the previous configuration.
 Use `NETDIAG dhcp on` or `NETDIAG dhcp off` to save the boot policy.
 `NETDIAG dhcp policy` shows the saved selection. Start and stop remain temporary.
 
+## Filesystem persistence
+
+Normal file creation, write and deletion paths trigger `fs_sync()`, so user
+files and configuration survive reboots. Boot-payload files are different:
+unmodified embedded files are recreated from the kernel image on each boot instead of
+consuming filesystem data sectors. Editing an embedded file makes that edited
+copy persistent, and later boot injection preserves it. Deleting an embedded
+boot payload is not tombstoned yet; the payload is recreated on the next boot.
+
 ## Application permissions
 
 Desktop launches of external native executables ask for network access.
@@ -114,6 +123,7 @@ python tools/test_dhcp.py --e1000
 python tools/test_dhcp.py --ctor
 python tools/test_dhcp.py --debug
 python tools/test_package_sign.py
+python tools/test_fs_persistence.py
 ```
 
 The QEMU tests build disposable images using the normal kernel objects. Set

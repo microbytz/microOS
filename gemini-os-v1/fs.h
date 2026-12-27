@@ -91,6 +91,8 @@ fs_node_t* fs_create_file(fs_node_t* parent, const char* name, uint32_t size);
 // injectors — keeps them off fs_node_t internals so the struct layout can
 // change without recompiling generated code.
 int fs_inject_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32_t size);
+// Embedded snapshot injection recreates missing boot payloads but preserves
+// any persisted on-disk copy so user edits survive reboots.
 int fs_inject_embedded_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32_t size);
 
 // Create a subdirectory. Returns pointer to new node, or NULL on failure.

@@ -292,14 +292,18 @@ int fs_inject_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32
     return 1;
 }
 
-// Embedded files without a disk allocation are recreated at boot. Edits make
-// them persistent through fs_mark_dirty.
+// Embedded files without a disk allocation are recreated at boot. A file
+// with a disk allocation is a persisted user copy or edit: never overwrite it
+// with the boot snapshot. Edits become persistent through fs_mark_dirty.
 int fs_inject_embedded_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32_t size) {
+    fs_node_t* existing = fs_find_child(dir, name);
+    if (existing && existing->type == FS_FILE && existing->lba_start != 0xFFFFFFFFu)
+        return 1;
     if (!fs_inject_file(dir,name,data,size)) return 0;
     fs_node_t* file=fs_find_child(dir,name);
     if (!file) return 0;
     file->dirty=0;
-    if (file->lba_start == 0xFFFFFFFFu) file->permissions |= FS_EMBEDDED;
+    file->permissions |= FS_EMBEDDED;
     return 1;
 }
 

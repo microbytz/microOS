@@ -80,8 +80,8 @@ void fs_restore_snapshot(void) {{
     if (ad) {{
         fs_node_t* dp = fs_find_child(ad, ".dplus");
         if (!dp) dp = fs_create_dir(ad, ".dplus");
-        if (dp) fs_inject_file(dp, "dplus.cfg", dplus_cfg,
-                               sizeof(dplus_cfg) - 1);
+        if (dp) fs_inject_embedded_file(dp, "dplus.cfg", dplus_cfg,
+                                        sizeof(dplus_cfg) - 1);
     }}
 }}
 '''
