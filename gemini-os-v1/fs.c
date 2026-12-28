@@ -17,11 +17,20 @@ static uint8_t disk_bitmap_loaded = 0;
 
 // Helper: string compare (no libc)
 static int fs_strcmp(const char* a, const char* b) {
-    while (*a && *b && *a == *b) {
+    while (*a && *b) {
+        char ca = *a;
+        char cb = *b;
+        if (ca >= 'a' && ca <= 'z') ca -= 'a' - 'A';
+        if (cb >= 'a' && cb <= 'z') cb -= 'a' - 'A';
+        if (ca != cb) break;
         a++;
         b++;
     }
-    return (int)(uint8_t)*a - (int)(uint8_t)*b;
+    char ca = *a;
+    char cb = *b;
+    if (ca >= 'a' && ca <= 'z') ca -= 'a' - 'A';
+    if (cb >= 'a' && cb <= 'z') cb -= 'a' - 'A';
+    return (int)(uint8_t)ca - (int)(uint8_t)cb;
 }
 
 // Helper: string copy (no libc). Names are stored uppercase — path
@@ -201,6 +210,7 @@ fs_node_t* fs_get_root(void) {
 fs_node_t* fs_create_dir(fs_node_t* parent, const char* name) {
     if (name && util_strlen(name) >= FS_MAX_NAME) return 0; // would truncate
     if (parent && parent->child_count >= FS_MAX_CHILDREN) return 0;
+    if (parent && name && fs_find_child(parent, name)) return 0;
     fs_node_t* dir = alloc_node();
     if (!dir) return 0;
 
@@ -271,6 +281,86 @@ fs_node_t* fs_create_file(fs_node_t* parent, const char* name, uint32_t size) {
     return file;
 }
 
+#define FS_TOMBSTONE_NAME "$TOMBSTONES"
+#define FS_TOMBSTONE_PATH_MAX 256
+
+static int fs_delete_permanent_impl(fs_node_t* node, int record_tombstones);
+
+static int fs_path_append_text(char* out, int max, int* len, const char* text, int uppercase) {
+    while (*text) {
+        char c = *text++;
+        if (uppercase && c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        if (*len >= max - 1) return -1;
+        out[(*len)++] = c;
+        out[*len] = '\0';
+    }
+    return 0;
+}
+
+static int fs_build_path(fs_node_t* parent, const char* leaf, char* out, int max) {
+    fs_node_t* chain[64];
+    int depth = 0;
+    int len = 0;
+    if (!parent || !leaf || !out || max < 2) return 0;
+    out[0] = '\0';
+    while (parent && parent->parent >= 0) {
+        if (depth >= 64) return 0;
+        chain[depth++] = parent;
+        parent = fs_get_node(parent->parent);
+    }
+    for (int i = depth - 1; i >= 0; i--) {
+        if (fs_path_append_text(out, max, &len, "/", 0) != 0) return 0;
+        if (fs_path_append_text(out, max, &len, chain[i]->name, 0) != 0) return 0;
+    }
+    if (fs_path_append_text(out, max, &len, "/", 0) != 0) return 0;
+    if (fs_path_append_text(out, max, &len, leaf, 1) != 0) return 0;
+    return 1;
+}
+
+static fs_node_t* fs_tombstone_file(int create) {
+    fs_node_t* root = fs_get_root();
+    if (!root) return 0;
+    fs_node_t* file = fs_find_child(root, FS_TOMBSTONE_NAME);
+    if (!file && create) {
+        file = fs_create_file(root, FS_TOMBSTONE_NAME, 0);
+        if (file) file->permissions = FS_PERM_READ;
+    }
+    if (!file || file->type != FS_FILE) return 0;
+    return file;
+}
+
+static int fs_tombstone_has_path(const char* path) {
+    fs_node_t* file = fs_tombstone_file(0);
+    if (!file || !file->data || file->size == 0) return 0;
+    uint32_t path_len = (uint32_t)util_strlen(path);
+    uint32_t pos = 0;
+    while (pos < file->size) {
+        uint32_t start = pos;
+        while (pos < file->size && file->data[pos] != '\n') pos++;
+        uint32_t len = pos - start;
+        if (len > 0 && file->data[start + len - 1] == '\r') len--;
+        if (len == path_len && memcmp(file->data + start, path, len) == 0) return 1;
+        if (pos < file->size) pos++;
+    }
+    return 0;
+}
+
+static int fs_tombstone_add_path(const char* path) {
+    if (!path || !*path) return -1;
+    if (fs_tombstone_has_path(path)) return 0;
+    fs_node_t* file = fs_tombstone_file(1);
+    if (!file) return -1;
+    uint32_t len = (uint32_t)util_strlen(path);
+    if (len == 0 || len + 1 >= FS_TOMBSTONE_PATH_MAX) return -1;
+    uint32_t need = file->size + len + 1;
+    if (fs_ensure_capacity(file, need) != 0) return -1;
+    memcpy(file->data + file->size, path, len);
+    file->size = need;
+    file->data[file->size - 1] = '\n';
+    fs_mark_dirty(file);
+    return 0;
+}
+
 // Create-or-overwrite a file with the given bytes. Used by the generated
 // snapshot injectors so they never dereference fs_node_t internals — the
 // struct layout is free to change without recompiling generated code.
@@ -283,7 +373,7 @@ int fs_inject_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32
         fs_mark_dirty(f);
         return 1;
     }
-    if (f) fs_delete_permanent(f);
+    if (f) fs_delete_permanent_impl(f, 0);
     f = fs_create_file(dir, name, size);
     if (!f || !f->data) return 0;
     memcpy(f->data, data, size);
@@ -296,14 +386,20 @@ int fs_inject_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32
 // with a disk allocation is a persisted user copy or edit: never overwrite it
 // with the boot snapshot. Edits become persistent through fs_mark_dirty.
 int fs_inject_embedded_file(fs_node_t* dir, const char* name, const uint8_t* data, uint32_t size) {
-    fs_node_t* existing = fs_find_child(dir, name);
-    if (existing && existing->type == FS_FILE && existing->lba_start != 0xFFFFFFFFu)
+    char embedded_path[FS_TOMBSTONE_PATH_MAX];
+    if (fs_build_path(dir, name, embedded_path, sizeof(embedded_path)) &&
+        fs_tombstone_has_path(embedded_path))
         return 1;
+    fs_node_t* existing = fs_find_child(dir, name);
+    if (existing && existing->type == FS_FILE && existing->lba_start != 0xFFFFFFFFu) {
+        existing->permissions |= FS_EMBEDDED_ORIGIN;
+        return 1;
+    }
     if (!fs_inject_file(dir,name,data,size)) return 0;
     fs_node_t* file=fs_find_child(dir,name);
     if (!file) return 0;
     file->dirty=0;
-    file->permissions |= FS_EMBEDDED;
+    file->permissions |= FS_EMBEDDED | FS_EMBEDDED_ORIGIN;
     return 1;
 }
 
@@ -1147,16 +1243,28 @@ int fs_move(fs_node_t* src, fs_node_t* dest_parent, const char* new_name) {
 }
 
 // Delete a file or directory
-int fs_delete_permanent(fs_node_t* node) {
+static int fs_delete_permanent_impl(fs_node_t* node, int record_tombstones) {
     if (!node) return -1;
     if (node->parent < 0) return -1;   // never delete the root
+
+    char tombstone_path[FS_TOMBSTONE_PATH_MAX];
+    int add_tombstone = 0;
+    if (record_tombstones && node->type == FS_FILE &&
+        (node->permissions & FS_EMBEDDED_ORIGIN)) {
+        fs_node_t* parent = fs_get_node(node->parent);
+        fs_node_t* root = fs_get_root();
+        fs_node_t* recycle = root ? fs_find_child(root, "$RECYCLE") : 0;
+        if (parent && !(recycle && fs_node_under(node, recycle)) &&
+            fs_build_path(parent, node->name, tombstone_path, sizeof(tombstone_path)))
+            add_tombstone = 1;
+    }
 
     if (node->type == FS_DIRECTORY) {
         // First delete all children recursively
         fs_node_t* children[FS_MAX_CHILDREN];
         int count = fs_list_dir(node, children, FS_MAX_CHILDREN);
         for (int i = 0; i < count; i++) {
-            if (fs_delete_permanent(children[i]) != 0) {
+            if (fs_delete_permanent_impl(children[i], record_tombstones) != 0) {
                 return -1;
             }
         }
@@ -1201,7 +1309,14 @@ int fs_delete_permanent(fs_node_t* node) {
         process_invalidate_cwd(node);
     }
 
+    if (add_tombstone)
+        fs_tombstone_add_path(tombstone_path);
+
     return 0;
+}
+
+int fs_delete_permanent(fs_node_t* node) {
+    return fs_delete_permanent_impl(node, 1);
 }
 
 // Get or create the recycle bin directory
@@ -1212,6 +1327,53 @@ fs_node_t* fs_get_recycle_bin(void) {
         recycle = fs_create_dir(root, "$RECYCLE");
     }
     return recycle;
+}
+
+static uint32_t fs_count_origin_paths(fs_node_t* node) {
+    if (!node) return 0;
+    if (node->type == FS_FILE)
+        return (node->permissions & FS_EMBEDDED_ORIGIN) ? 1 : 0;
+    if (node->type != FS_DIRECTORY) return 0;
+    uint32_t total = 0;
+    fs_node_t* children[FS_MAX_CHILDREN];
+    int count = fs_list_dir(node, children, FS_MAX_CHILDREN);
+    for (int i = 0; i < count; i++)
+        total += fs_count_origin_paths(children[i]);
+    return total;
+}
+
+static int fs_collect_origin_paths(fs_node_t* node, char* out, uint32_t max, uint32_t* used) {
+    if (!node || !out || !used) return -1;
+    if (node->type == FS_FILE) {
+        if (!(node->permissions & FS_EMBEDDED_ORIGIN)) return 0;
+        if (*used >= max) return -1;
+        fs_node_t* parent = fs_get_node(node->parent);
+        if (!parent) return -1;
+        char* slot = out + (*used * FS_TOMBSTONE_PATH_MAX);
+        if (!fs_build_path(parent, node->name, slot, FS_TOMBSTONE_PATH_MAX)) return -1;
+        (*used)++;
+        return 0;
+    }
+    if (node->type != FS_DIRECTORY) return 0;
+    fs_node_t* children[FS_MAX_CHILDREN];
+    int count = fs_list_dir(node, children, FS_MAX_CHILDREN);
+    for (int i = 0; i < count; i++) {
+        if (fs_collect_origin_paths(children[i], out, max, used) != 0) return -1;
+    }
+    return 0;
+}
+
+static void fs_mark_embedded_copy_dirty(fs_node_t* node) {
+    if (!node) return;
+    if (node->type == FS_FILE) {
+        if (node->permissions & FS_EMBEDDED) fs_mark_dirty(node);
+        return;
+    }
+    if (node->type != FS_DIRECTORY) return;
+    fs_node_t* children[FS_MAX_CHILDREN];
+    int count = fs_list_dir(node, children, FS_MAX_CHILDREN);
+    for (int i = 0; i < count; i++)
+        fs_mark_embedded_copy_dirty(children[i]);
 }
 
 // Delete a file or directory (moves to recycle bin)
@@ -1245,8 +1407,30 @@ int fs_delete(fs_node_t* node) {
         if (suffix > 999) return -1;
     }
     
-    // Move to recycle bin
-    return fs_move(node, recycle, new_name);
+    uint32_t tombstone_count = fs_count_origin_paths(node);
+    char* tombstone_paths = 0;
+    uint32_t tombstone_pages = 0;
+    uint32_t collected = 0;
+    if (tombstone_count) {
+        uint32_t bytes = tombstone_count * FS_TOMBSTONE_PATH_MAX;
+        tombstone_pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+        tombstone_paths = (char*)pmm_alloc_pages(tombstone_pages);
+        if (!tombstone_paths) return -1;
+        if (fs_collect_origin_paths(node, tombstone_paths, tombstone_count, &collected) != 0 ||
+            collected != tombstone_count) {
+            pmm_free_pages(tombstone_paths, tombstone_pages);
+            return -1;
+        }
+    }
+
+    int moved = fs_move(node, recycle, new_name);
+    if (moved == 0 && tombstone_paths) {
+        for (uint32_t i = 0; i < collected; i++)
+            fs_tombstone_add_path(tombstone_paths + i * FS_TOMBSTONE_PATH_MAX);
+        fs_mark_embedded_copy_dirty(node);
+    }
+    if (tombstone_paths) pmm_free_pages(tombstone_paths, tombstone_pages);
+    return moved;
 }
 
 // Empty the recycle bin (permanently delete all items in it)

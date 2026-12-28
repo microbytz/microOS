@@ -17,7 +17,9 @@ files and configuration survive reboots. Boot-payload files are different:
 unmodified embedded files are recreated from the kernel image on each boot instead of
 consuming filesystem data sectors. Editing an embedded file makes that edited
 copy persistent, and later boot injection preserves it. Deleting an embedded
-boot payload is not tombstoned yet; the payload is recreated on the next boot.
+boot payload records its original path in the read-only root file `$TOMBSTONES`,
+so boot injection does not recreate it. Normal deletion still moves a copy to
+`$RECYCLE`; permanent deletion removes the payload without keeping that copy.
 
 ## Application permissions
 

@@ -248,10 +248,15 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   so the full embedded snapshot does not consume data sectors. A persisted
   file has a valid disk allocation and must never be overwritten by embedded
   injection; user edits clear FS_EMBEDDED through fs_mark_dirty and are
-  written to the data region. Verify with python tools/test_fs_persistence.py
-  (two native QEMU boots: an APPDATA file and an edited embedded file both
-  survive). Known remaining semantic limit: deleting an embedded payload is
-  not tombstoned, so it is recreated on the next boot.
+  written to the data region. Embedded-origin files also carry
+  FS_EMBEDDED_ORIGIN, which survives edits. Names are stored uppercase;
+  fs_find_child is case-insensitive and duplicate directory creation fails.
+  Deleting one records its canonical path in the read-only root file
+  $TOMBSTONES; injection skips tombstoned paths. Recycling preserves the
+  moved copy as a user file.
+  Verify with python tools/test_fs_persistence.py (two native QEMU boots:
+  an APPDATA file, an edited embedded file, a recycled embedded-file copy,
+  and both recycle-bin and permanent deletion tombstones survive).
 
 ## NASM assembly pipeline (posix/asm/*.asm -> .ELF)
 - No new toolchain: nasm -f win32 emits COFF objects that link through

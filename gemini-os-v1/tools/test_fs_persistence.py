@@ -27,12 +27,23 @@ def build():
         fs_node_t* saved = appdata ? fs_find_child(appdata, "PERSIST.TXT") : 0;
         fs_node_t* apps = root ? fs_find_child(root, "APPS") : 0;
         fs_node_t* emb = apps ? fs_find_child(apps, "EMBTEST.BIN") : 0;
+        fs_node_t* embdel = apps ? fs_find_child(apps, "EMBDEL.BIN") : 0;
+        fs_node_t* embperm = apps ? fs_find_child(apps, "EMBPERM.BIN") : 0;
+        fs_node_t* recycle = root ? fs_find_child(root, "$RECYCLE") : 0;
+        fs_node_t* recycled = recycle ? fs_find_child(recycle, "EMBDEL.BIN") : 0;
+        fs_node_t* tombstones = root ? fs_find_child(root, "$TOMBSTONES") : 0;
         int data_ok = saved && saved->data && saved->size == 10 &&
                       memcmp(saved->data, "persist-v1", 10) == 0;
         int emb_original = emb && emb->data && emb->size == 8 &&
                            memcmp(emb->data, "ORIGINAL", 8) == 0;
         int emb_user = emb && emb->data && emb->size == 8 &&
                        memcmp(emb->data, "USEREDT!", 8) == 0;
+        int del_original = embdel && embdel->data && embdel->size == 8 &&
+                           memcmp(embdel->data, "DELETED!", 8) == 0;
+        int perm_original = embperm && embperm->data && embperm->size == 8 &&
+                            memcmp(embperm->data, "PERMDEL!", 8) == 0;
+        int recycled_ok = recycled && recycled->data && recycled->size == 8 &&
+                          memcmp(recycled->data, "DELETED!", 8) == 0;
         if (!saved) {
             serial_write_string("PERSISTTEST:first-boot\r\n");
             saved = appdata ? fs_create_file(appdata, "PERSIST.TXT", 10) : 0;
@@ -45,7 +56,10 @@ def build():
                 memcpy(emb->data, "USEREDT!", 8);
                 fs_mark_dirty(emb);
             }
-            if (saved && emb_original && fs_sync() == 0)
+            int delete_ok = del_original && perm_original &&
+                            fs_delete(embdel) == 0 &&
+                            fs_delete_permanent(embperm) == 0;
+            if (saved && emb_original && delete_ok && fs_sync() == 0)
                 serial_write_string("PERSISTTEST:saved\r\n");
             else
                 serial_write_string("PERSISTTEST:FAIL-save\r\n");
@@ -54,7 +68,12 @@ def build():
             else serial_write_string("PERSISTTEST:FAIL-data\r\n");
             if (emb_user) serial_write_string("PERSISTTEST:embedded-preserved\r\n");
             else serial_write_string("PERSISTTEST:FAIL-embedded\r\n");
-            if (data_ok && emb_user) serial_write_string("PERSISTTEST:passed\r\n");
+            if (!embdel && !embperm && recycled_ok && tombstones)
+                serial_write_string("PERSISTTEST:deletion-preserved\r\n");
+            else
+                serial_write_string("PERSISTTEST:FAIL-deletion\r\n");
+            if (data_ok && emb_user && !embdel && !embperm && recycled_ok && tombstones)
+                serial_write_string("PERSISTTEST:passed\r\n");
         }
     }
 '''
@@ -62,11 +81,15 @@ def build():
 
     (OUT / "apps_snapshot.c").write_text(r'''#include "fs.h"
 static const unsigned char embedded_original[] = {'O','R','I','G','I','N','A','L'};
+static const unsigned char embedded_deleted[] = {'D','E','L','E','T','E','D','!'};
+static const unsigned char embedded_perm[] = {'P','E','R','M','D','E','L','!'};
 void apps_restore_snapshot(void) {
     fs_node_t* root = fs_get_root();
     fs_node_t* apps = root ? fs_find_child(root, "APPS") : 0;
     if (!apps) apps = fs_create_dir(root, "APPS");
     if (apps) fs_inject_embedded_file(apps, "EMBTEST.BIN", embedded_original, 8);
+    if (apps) fs_inject_embedded_file(apps, "EMBDEL.BIN", embedded_deleted, 8);
+    if (apps) fs_inject_embedded_file(apps, "embperm.bin", embedded_perm, 8);
 }
 ''', encoding="utf-8")
     (OUT / "fs_snapshot.c").write_text("void fs_restore_snapshot(void) {}\n", encoding="utf-8")
@@ -137,6 +160,7 @@ def main():
     first = boot_once(image, (b"PERSISTTEST:first-boot", b"PERSISTTEST:saved"))
     second = boot_once(image, (b"PERSISTTEST:data-restored",
                                b"PERSISTTEST:embedded-preserved",
+                               b"PERSISTTEST:deletion-preserved",
                                b"PERSISTTEST:passed"))
     if b"FS: restored from disk" not in second:
         raise RuntimeError("Second boot did not restore the on-disk filesystem")

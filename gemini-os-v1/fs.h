@@ -6,6 +6,7 @@
 #define FS_PERM_READ  0x01
 #define FS_PERM_WRITE 0x02
 #define FS_EMBEDDED 0x80 /* Recreated from the kernel snapshot */
+#define FS_EMBEDDED_ORIGIN 0x40
 #define FS_FILE      0
 #define FS_DIRECTORY 1
 
