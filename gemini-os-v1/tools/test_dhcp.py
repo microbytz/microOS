@@ -41,6 +41,7 @@ if E1000:
 if DEBUG or CTOR:
     OUT = ROOT / "nim_build" / ("debug_regression" if DEBUG else "ctor_regression")
 QEMU = os.environ.get("QEMU", r"C:\Program Files\qemu\qemu-system-x86_64.exe")
+PRELOAD_KERNEL = bool(os.environ.get("GEMINI_PRELOAD_KERNEL"))
 
 
 def run(*args):
@@ -135,7 +136,7 @@ def main():
         package_sign.pack(private, "HELLO", "1.0", [],
                           [ROOT / "apps_out" / "HELLO.GEXE"], OUT / "hello.gpk")
         if UPDATE:
-            package_sign.pack(private, "HELLO", "2.0", [],
+            package_sign.pack(private, "HELLO", "10.0.1", [],
                               [ROOT / "apps_out" / "HELLO.GEXE"], OUT / "next.gpk")
         private.unlink()
         with socket.socket() as sock:
@@ -185,7 +186,8 @@ def main():
     run("objcopy", "-O", "binary", "-j", ".text", OUT / "kernel.tmp", OUT / "kernel.bin")
     sectors = ((OUT / "kernel.bin").stat().st_size + 511) // 512
     for src, dst in (("stage2.asm", "stage2.bin"), ("boot.asm", "boot.bin")):
-        run("nasm", "-f", "bin", "-DKERNEL_SECTORS=" + str(sectors), src, "-o", OUT / dst)
+        preloaded = ["-DKERNEL_PRELOADED=1"] if src == "stage2.asm" and PRELOAD_KERNEL else []
+        run("nasm", "-f", "bin", "-DKERNEL_SECTORS=" + str(sectors), *preloaded, src, "-o", OUT / dst)
     image = OUT / "test.img"
     with image.open("wb") as f:
         for name in ("boot.bin", "stage2.bin", "kernel.bin"):
@@ -220,8 +222,9 @@ def run_vm(image, log, boot):
         storage_args = ["-drive", f"file={OUT / 'nvme.img'},format=raw,if=none,id=nvmed",
                         "-device", "nvme,drive=nvmed,serial=GEMINITEST"]
     machine = "q35,accel=tcg" if AHCI else "pc,accel=tcg"
+    preload_args = ["-device", f"loader,file={OUT / 'kernel.bin'},addr=0x200000"] if PRELOAD_KERNEL else []
     vm = subprocess.Popen([QEMU, "-machine", machine, "-cpu", "max",
-                           "-m", "512M", "-drive", f"file={image},format=raw,if=ide,snapshot={'off' if POLICY and not NVME else 'on'}", *storage_args,
+                           "-m", "512M", *preload_args, "-drive", f"file={image},format=raw,if=ide,snapshot={'off' if POLICY and not NVME else 'on'}", *storage_args,
                            "-display", "none", "-serial", f"file:{log}", "-monitor", "stdio" if STUDIO else "none",
                            "-netdev", "user,id=net0", "-device", ("e1000" if E1000 else "rtl8139") + ",netdev=net0",
                            "-no-reboot", "-no-shutdown"], cwd=ROOT,

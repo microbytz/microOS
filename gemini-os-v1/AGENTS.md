@@ -257,6 +257,20 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   Verify with python tools/test_fs_persistence.py (two native QEMU boots:
   an APPDATA file, an edited embedded file, a recycled embedded-file copy,
   and both recycle-bin and permanent deletion tombstones survive).
+- Store update crash recovery: updates persist TARGET.ELF.PENDING plus a
+  fixed-size rollback version record in /STOREVERS/TARGET.ELF.BACKVER. The old
+  executable rename to TARGET.ELF.BACKUP and the pending-file rename into
+  place are synchronized separately, because GEMFS2 metadata is written sector
+  by sector and batching both renames could leave duplicate target entries
+  after a power loss. Version files are fixed-size zero-padded 25-byte records
+  so committing the pending rename does not also depend on a version-size
+  metadata update. store_recover_updates runs after fs_init on every boot,
+  rolls back uncommitted states with BACKVER, cleans committed backups and
+  orphan artifacts, and uses metadata-first deletion before releasing disk
+  blocks. Verify with python tools/test_store_update_recovery.py (three
+  native QEMU boots) and python tools/test_dhcp.py --update for the normal
+  signed update path. GEMINI_PRELOAD_KERNEL=1 is available for test_dhcp.py
+  modes where boot-loader latency is not the feature under test.
 
 ## NASM assembly pipeline (posix/asm/*.asm -> .ELF)
 - No new toolchain: nasm -f win32 emits COFF objects that link through

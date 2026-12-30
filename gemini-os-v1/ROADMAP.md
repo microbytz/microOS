@@ -242,8 +242,8 @@ Gemini OS is approaching real usability when all of these are true:
   device support and explicit selection on multi-controller systems remain open.
 - ACPI support covers a limited S5 AML pattern and I/O reset registers. General AML,
   MMIO reset and broader firmware compatibility remain open.
-- Store updates stage and back up files. Power-loss recovery during an update remains
-  an area for further work.
+- Store updates use staged artifacts and boot-time power-loss recovery. Filesystem
+  metadata is not fully journaled, so broader crash consistency remains open.
 - Broader interactive regression testing of permission dialogs, Studio and package
   installation remains useful.
 

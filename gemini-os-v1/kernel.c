@@ -814,6 +814,7 @@ void kernel_main() {
     extern void fs_init(void);
     serial_write_string("FS init...\r\n");
     fs_init();
+    store_recover_updates();
     { extern uint32_t pmm_free_count(void); serial_write_string("BOOT: post-fs free=");
       serial_write_hex(pmm_free_count()); serial_write_string("\r\n"); }
     serial_write_string("FS ok\r\n");

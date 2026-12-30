@@ -178,6 +178,183 @@ static int store_version_cmp(const char *a, const char *b) {
     }
     return 0;
 }
+
+/* Version files are fixed-size, zero-padded records.  Their metadata size
+   therefore never changes during an update; only the data content does. */
+static unsigned store_version_length(const fs_node_t *file) {
+    if (!file || !file->data) return 0;
+    unsigned limit = file->size < 25 ? file->size : 25;
+    unsigned len = 0;
+    while (len < limit && file->data[len]) ++len;
+    return len;
+}
+
+static int store_write_version(fs_node_t *file, const char *version) {
+    unsigned len = util_strlen(version);
+    if (!len || len >= 25 || !file || !file->data || file->allocated_size < 25) return -1;
+    memset(file->data, 0, 25);
+    memcpy(file->data, version, len);
+    file->size = 25;
+    fs_mark_dirty(file);
+    return 0;
+}
+
+static int store_artifact_name(const char *name, const char *suffix, char *out, unsigned capacity) {
+    unsigned n = util_strlen(name), s = util_strlen(suffix);
+    if (!n || n + s + 1 > capacity || n + s + 1 > FS_MAX_NAME) return 0;
+    memcpy(out, name, n);
+    memcpy(out + n, suffix, s + 1);
+    return 1;
+}
+
+static int store_artifact_target(const char *artifact, const char *suffix, char *out, unsigned capacity) {
+    unsigned n = util_strlen(artifact), s = util_strlen(suffix);
+    if (n <= s || util_strcmp(artifact + n - s, suffix)) return 0;
+    unsigned target_len = n - s;
+    if (target_len + 1 > capacity) return 0;
+    memcpy(out, artifact, target_len);
+    out[target_len] = 0;
+    return store_supported_file(out);
+}
+
+static int store_delete_after_metadata_sync(fs_node_t *file) {
+    if (!file) return -1;
+    file->in_use = 0;
+    int result = fs_sync();
+    file->in_use = 1;
+    if (result != 0) return -1;
+    fs_delete_permanent(file);
+    fs_sync();
+    return 0;
+}
+
+static void store_recovery_report(const char *action, const char *name) {
+    serial_write_string("APP STORE: recovery ");
+    serial_write_string(action);
+    serial_write_string(" ");
+    serial_write_string(name);
+    serial_write_string("\r\n");
+}
+
+static int store_restore_version(fs_node_t *vd, const char *target, fs_node_t *backver) {
+    if (!vd || !target || !backver || backver->type != FS_FILE || !backver->data) return -1;
+    unsigned version_len = store_version_length(backver);
+    if (!version_len || version_len >= 25) return -1;
+    char version[25];
+    memcpy(version, backver->data, version_len);
+    version[version_len] = 0;
+    if (!store_version_valid(version)) return -1;
+    fs_node_t *vn = fs_find_child(vd, target);
+    if (!vn) vn = fs_create_file(vd, target, 25);
+    if (!vn || vn->type != FS_FILE) return -1;
+    return store_write_version(vn, version);
+}
+
+static int store_recover_one(fs_node_t *dir, const char *target) {
+    char pending_name[FS_MAX_NAME], backup_name[FS_MAX_NAME], backver_name[FS_MAX_NAME];
+    if (!store_artifact_name(target, ".PENDING", pending_name, sizeof(pending_name)) ||
+        !store_artifact_name(target, ".BACKUP", backup_name, sizeof(backup_name)) ||
+        !store_artifact_name(target, ".BACKVER", backver_name, sizeof(backver_name))) return 0;
+    fs_node_t *vd = fs_find_child(fs_get_root(), "STOREVERS");
+    int changed = 0;
+    for (unsigned step = 0; step < 8; ++step) {
+        fs_node_t *target_node = fs_find_child(dir, target);
+        fs_node_t *pending = fs_find_child(dir, pending_name);
+        fs_node_t *backup = fs_find_child(dir, backup_name);
+        fs_node_t *backver = vd ? fs_find_child(vd, backver_name) : 0;
+        if (target_node && target_node->type != FS_FILE) target_node = 0;
+        if (pending && pending->type != FS_FILE) pending = 0;
+        if (backup && backup->type != FS_FILE) backup = 0;
+        if (backver && backver->type != FS_FILE) backver = 0;
+
+        if (target_node && backup) {
+            fs_node_t *victim = pending ? pending : backup;
+            const char *action = pending ? "discarded-pending" : "discarded-backup";
+            if (store_delete_after_metadata_sync(victim) != 0) break;
+            store_recovery_report(action, target);
+            changed = 1;
+            continue;
+        }
+        if (backup && pending && !target_node) {
+            if (backver && store_restore_version(vd, target, backver) != 0) break;
+            if (fs_move(backup, dir, target) != 0 || fs_sync() != 0) break;
+            store_recovery_report("rolled-back", target);
+            changed = 1;
+            continue;
+        }
+        if (backup && !target_node) {
+            if (backver && store_restore_version(vd, target, backver) != 0) break;
+            if (fs_move(backup, dir, target) != 0 || fs_sync() != 0) break;
+            store_recovery_report("restored-backup", target);
+            changed = 1;
+            continue;
+        }
+        if (pending) {
+            if (store_delete_after_metadata_sync(pending) != 0) break;
+            store_recovery_report("discarded-pending", target);
+            changed = 1;
+            continue;
+        }
+        break;
+    }
+
+    fs_node_t *pending = fs_find_child(dir, pending_name);
+    fs_node_t *backup = fs_find_child(dir, backup_name);
+    fs_node_t *backver = vd ? fs_find_child(vd, backver_name) : 0;
+    if (backver && backver->type != FS_FILE) backver = 0;
+    if (!pending && !backup && backver) {
+        if (store_delete_after_metadata_sync(backver) == 0) {
+            store_recovery_report("discarded-version", target);
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
+void store_recover_updates(void) {
+    fs_node_t *dir = store_directory();
+    if (!dir) return;
+    int recovered = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        const char *suffix = pass ? ".BACKUP" : ".PENDING";
+        fs_node_t *children[FS_MAX_CHILDREN];
+        int count = fs_list_dir(dir, children, FS_MAX_CHILDREN);
+        for (int i = 0; i < count; ++i) {
+            fs_node_t *child = children[i];
+            if (!child->in_use || child->type != FS_FILE) continue;
+            char target[FS_MAX_NAME];
+            if (!store_artifact_target(child->name, suffix, target, sizeof(target))) continue;
+            if (pass) {
+                char pending_name[FS_MAX_NAME];
+                if (store_artifact_name(target, ".PENDING", pending_name, sizeof(pending_name)) &&
+                    fs_find_child(dir, pending_name)) continue;
+            }
+            recovered += store_recover_one(dir, target);
+        }
+    }
+
+    fs_node_t *vd = fs_find_child(fs_get_root(), "STOREVERS");
+    if (vd) {
+        fs_node_t *children[FS_MAX_CHILDREN];
+        int count = fs_list_dir(vd, children, FS_MAX_CHILDREN);
+        for (int i = 0; i < count; ++i) {
+            fs_node_t *child = children[i];
+            if (!child->in_use || child->type != FS_FILE) continue;
+            char target[FS_MAX_NAME];
+            if (!store_artifact_target(child->name, ".BACKVER", target, sizeof(target))) continue;
+            char pending_name[FS_MAX_NAME], backup_name[FS_MAX_NAME];
+            if (!store_artifact_name(target, ".PENDING", pending_name, sizeof(pending_name)) ||
+                !store_artifact_name(target, ".BACKUP", backup_name, sizeof(backup_name))) continue;
+            if (fs_find_child(dir, pending_name) || fs_find_child(dir, backup_name)) continue;
+            if (store_delete_after_metadata_sync(child) == 0) {
+                store_recovery_report("discarded-version", target);
+                recovered = 1;
+            }
+        }
+    }
+    if (recovered) serial_write_string("APP STORE: update recovery complete\r\n");
+}
+
 static int store_manifest_version(const uint8_t *payload, uint32_t size, char out[25]) {
     if (size < 512) return 0;
     uint32_t n = appget_oct(payload + 124, 12);
@@ -221,8 +398,11 @@ static void store_save_download(const char *name, const uint8_t *data, uint32_t 
     fs_node_t *vn = fs_find_child(vd, name);
     char previous[25] = {0};
     if (vn) {
-        if (!vn->data || vn->size >= sizeof(previous)) { store_report("Invalid installed version."); return; }
-        memcpy(previous, vn->data, vn->size);
+        unsigned previous_len = store_version_length(vn);
+        if (!vn->data || !previous_len || previous_len >= sizeof(previous)) {
+            store_report("Invalid installed version."); return;
+        }
+        memcpy(previous, vn->data, previous_len);
         if (!store_version_valid(previous)) { store_report("Invalid installed version."); return; }
         if (store_update_requested && store_version_cmp(version, previous) <= 0) {
             store_report("Installed version is current or newer."); return;
@@ -233,13 +413,29 @@ static void store_save_download(const char *name, const uint8_t *data, uint32_t 
     if (!vn || !vn->data || vn->allocated_size < 25) {
         store_report("Could not save version information."); return;
     }
-    fs_node_t *file = 0, *backup = 0, *info = 0;
+    if (created_version) {
+        if (store_write_version(vn, "0") != 0) {
+            fs_delete_permanent(vn);
+            store_report("Could not save version information."); return;
+        }
+    } else if (vn->size != 25 && store_write_version(vn, previous) != 0) {
+        store_report("Could not save version information."); return;
+    }
+    fs_node_t *file = 0, *backup = 0, *info = 0, *backver = 0;
+    char pending_name[FS_MAX_NAME], backup_name[FS_MAX_NAME], backver_name[FS_MAX_NAME];
     if (old) {
-        if (fs_find_child(dir, "PENDING.TMP") || fs_find_child(dir, "BACKUP.TMP")) {
+        if (!store_artifact_name(name, ".PENDING", pending_name, sizeof(pending_name)) ||
+            !store_artifact_name(name, ".BACKUP", backup_name, sizeof(backup_name)) ||
+            !store_artifact_name(name, ".BACKVER", backver_name, sizeof(backver_name))) {
+            if (created_version) fs_delete_permanent(vn);
+            store_report("Package name is too long for a safe update."); return;
+        }
+        if (fs_find_child(dir, pending_name) || fs_find_child(dir, backup_name) ||
+            fs_find_child(vd, backver_name)) {
             if (created_version) fs_delete_permanent(vn);
             store_report("An earlier update needs recovery."); return;
         }
-        file = fs_create_file(dir, "PENDING.TMP", length);
+        file = fs_create_file(dir, pending_name, length);
     } else file = fs_create_file(dir, name, length);
     if (!file || !file->data) {
         if (created_version) fs_delete_permanent(vn);
@@ -247,15 +443,50 @@ static void store_save_download(const char *name, const uint8_t *data, uint32_t 
     }
     memcpy(file->data, data, length); fs_mark_dirty(file);
     if (old) {
-        if (fs_move(old, dir, "BACKUP.TMP") != 0) {
+        backver = fs_create_file(vd, backver_name, 25);
+        if (!backver || !backver->data || backver->allocated_size < 25) {
             fs_delete_permanent(file);
+            if (created_version) fs_delete_permanent(vn);
+            store_report("Could not save rollback information."); return;
+        }
+        const char *rollback_version = previous[0] ? previous : "0";
+        if (store_write_version(backver, rollback_version) != 0) {
+            fs_delete_permanent(file);
+            fs_delete_permanent(backver);
+            if (created_version) fs_delete_permanent(vn);
+            store_report("Could not save rollback information."); return;
+        }
+
+        /* Make each rename a separate sync.  Metadata is written sector by
+           sector, so batching both renames could otherwise leave duplicate
+           target entries after a power loss partway through the write. */
+        if (fs_sync() != 0) {
+            fs_delete_permanent(file);
+            fs_delete_permanent(backver);
+            if (created_version) fs_delete_permanent(vn);
+            store_report("Could not save the staged update."); return;
+        }
+        if (fs_move(old, dir, backup_name) != 0) {
+            fs_delete_permanent(file);
+            fs_delete_permanent(backver);
             if (created_version) fs_delete_permanent(vn);
             store_report("Could not stage update."); return;
         }
         backup = old;
-        if (fs_move(file, dir, name) != 0) {
-            fs_move(backup, dir, name); fs_delete_permanent(file);
+        if (fs_sync() != 0) {
+            fs_move(backup, dir, name);
+            fs_delete_permanent(file);
+            fs_delete_permanent(backver);
             if (created_version) fs_delete_permanent(vn);
+            fs_sync();
+            store_report("Could not stage update."); return;
+        }
+        if (fs_move(file, dir, name) != 0) {
+            fs_move(backup, dir, name);
+            fs_delete_permanent(file);
+            fs_delete_permanent(backver);
+            if (created_version) fs_delete_permanent(vn);
+            fs_sync();
             store_report("Could not replace app."); return;
         }
     } else if (store_pending_name[0]) {
@@ -270,17 +501,20 @@ static void store_save_download(const char *name, const uint8_t *data, uint32_t 
         }
         memcpy(info->data, store_pending_name, n); fs_mark_dirty(info);
     }
-    unsigned n = util_strlen(version);
-    memcpy(vn->data, version, n); vn->size = n; fs_mark_dirty(vn);
+    if (store_write_version(vn, version) != 0) {
+        store_report("Could not save version information."); return;
+    }
     if (fs_sync() != 0) {
         fs_delete_permanent(file);
         if (backup) fs_move(backup, dir, name);
+        if (backver) fs_delete_permanent(backver);
         if (info) fs_delete_permanent(info);
         if (created_version) fs_delete_permanent(vn);
-        else { memcpy(vn->data, previous, util_strlen(previous)); vn->size = util_strlen(previous); fs_mark_dirty(vn); }
+        else store_write_version(vn, previous);
         fs_sync(); store_report("Could not save the app to disk."); return;
     }
-    if (backup) { fs_delete_permanent(backup); fs_sync(); }
+    if (backup) store_delete_after_metadata_sync(backup);
+    if (backver) store_delete_after_metadata_sync(backver);
     store_report(old ? "App updated." : "App installed.");
     desktop_notify("App Store", old ? "App updated." : "App installed.");
 }

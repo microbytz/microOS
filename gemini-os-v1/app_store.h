@@ -24,6 +24,7 @@ fs_node_t *store_directory(void);
 fs_node_t *store_find_installed(const char *name);
 void store_display_name(const fs_node_t *file, char *out, unsigned capacity);
 int store_remove(fs_node_t *file);
+void store_recover_updates(void);
 int store_supported_file(const char *name);
 void store_draw(window_t *window);
 void store_key(window_t *window, char key);

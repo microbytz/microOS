@@ -58,9 +58,14 @@ missing dependencies and existing destination names.
 The App Store accepts signed GPK files containing one executable. Name the
 package after the executable stem, for example HELLO.GPK containing HELLO.ELF.
 Use Update in Browse or Ctrl+U to install a newer version. Versions contain
-one to four numeric components. Updates stage the new executable and keep a
-backup while replacing it. Downgrades are rejected. A sudden power loss may
-leave a backup requiring recovery.
+one to four numeric components. Updates first save `<app>.PENDING` and a
+fixed-size rollback version record in `/STOREVERS/<app>.BACKVER`. The
+installed executable is then renamed to `<app>.BACKUP` and synchronized before
+the pending copy is renamed into place and synchronized. Keeping those renames
+in separate syncs avoids duplicate target entries if power is lost partway
+through metadata writes. On the next boot an incomplete update rolls back to
+the backup and rollback version, while a committed replacement is cleaned up.
+Downgrades are rejected.
 
 The local test server reads hello.gpk, keys.gpk and notes.gpk from
 `store_packages` or the directory supplied with `--directory`. Provision the
@@ -126,9 +131,12 @@ python tools/test_dhcp.py --ctor
 python tools/test_dhcp.py --debug
 python tools/test_package_sign.py
 python tools/test_fs_persistence.py
+python tools/test_store_update_recovery.py
 ```
 
 The QEMU tests build disposable images using the normal kernel objects. Set
-`QEMU` if the executable is installed elsewhere. The signing test uses
+`QEMU` if the executable is installed elsewhere. When boot-loader latency is
+not under test, `GEMINI_PRELOAD_KERNEL=1` preloads the disposable kernel while
+still using the test disk image. The signing test uses
 temporary keys and compiles the BearSSL verifier with the host GCC. Store
 tests provision a temporary publisher in a disposable kernel.
