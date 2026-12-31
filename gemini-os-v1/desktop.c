@@ -619,12 +619,11 @@ static int damage_count;
 #if GEMINI_COMPOSITOR_STATS
 static uint32_t compositor_stat_frames;
 static uint32_t compositor_stat_regions;
-static uint32_t compositor_stat_pixels;
 
 void gui_get_compositor_stats(uint32_t *frames, uint32_t *regions, uint32_t *pixels) {
     if (frames) *frames = compositor_stat_frames;
     if (regions) *regions = compositor_stat_regions;
-    if (pixels) *pixels = compositor_stat_pixels;
+    if (pixels) *pixels = vbe_presentation_copy_pixels();
 }
 #endif
 
@@ -893,7 +892,6 @@ static void compose_region(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (h > sh - y) h = sh - y;
 #if GEMINI_COMPOSITOR_STATS
     compositor_stat_regions++;
-    compositor_stat_pixels += w * h;
 #endif
     comp_rect_t region = {x, y, x + w, y + h};
     set_clip_rect(x, y, w, h);
@@ -973,6 +971,7 @@ void process_pending_redraw() {
         if (taskbar.volume_popup_open && sw >= 156 + TASKBAR_SIDE_MARGIN && sh >= taskbar.height + 152)
             compose_region(sw - 156 - TASKBAR_SIDE_MARGIN, sh - taskbar.height - 152, 156, 140);
     }
+    vbe_bga_present();
 }
 
 // Helper forward declarations

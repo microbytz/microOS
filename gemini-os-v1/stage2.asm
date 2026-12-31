@@ -1,5 +1,6 @@
 [org 0x7E00]
 KERNEL_OFFSET equ 0x200000
+ATA_PRDT equ 0x7000
 %ifndef KERNEL_SECTORS
 KERNEL_SECTORS equ 6000
 %endif
@@ -60,7 +61,13 @@ KERNEL_SECTORS equ 6000
     out dx, al
 
 %ifndef KERNEL_PRELOADED
+%ifndef ATA_FAST_DISABLE
+    call try_ata_fast_load
+    cmp byte [ata_fast_result], 1
+    je .kernel_loaded
+%endif
     call load_kernel
+.kernel_loaded:
 %endif
 
     mov dx, 0x3F8
@@ -87,6 +94,14 @@ max_read_sectors dw 127
 batch_count dw 0
 batch_sectors times 4 dw 0
 disk_start_sector dw 5  ; boot=0, stage2=1-4, kernel=5+
+ata_fast_result db 0
+ata_chunk_count dd 0
+ata_pci_addr dd 0
+ata_bm_base dw 0
+ata_fail_code db 0
+ata_msg_probe db 'ATA:probe', 13, 10, 0
+ata_msg_fast db 'ATA:fast', 13, 10, 0
+ata_msg_fallback db 'ATA:fallback-', 0
 
 ; ---- 16-BIT CODE ----
 set_vesa_mode:
@@ -292,6 +307,287 @@ copy_loaded_batch:
     ; SS:SP still hold the pre-call real-mode stack (return address intact).
     sti
     ret
+
+
+try_ata_fast_load:
+    mov byte [ata_fast_result], 0
+    cmp byte [BOOT_DRIVE], 0x80
+    jne .ata_done_real
+    call enable_a20
+    cli
+    lgdt [gdt_descriptor]
+
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+    jmp CODE_SEG:.pm_ata
+
+[bits 32]
+.pm_ata:
+    mov ax, DATA_SEG
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    call ata_load_kernel_pm
+    mov [ata_fast_result], al
+    jmp CODE16_SEG:.pm16_leave
+
+[bits 16]
+.pm16_leave:
+    mov eax, cr0
+    and eax, 0xFFFFFFFE
+    mov cr0, eax
+    jmp 0x0000:.ata_real
+
+.ata_real:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    sti
+.ata_done_real:
+    ret
+
+[bits 32]
+serial32:
+    lodsb
+    test al, al
+    jz .done
+    mov dx, 0x3F8
+    out dx, al
+    jmp serial32
+.done:
+    ret
+
+ata_wait_not_busy:
+    mov ecx, 1000000
+.loop:
+    mov dx, 0x1F7
+    in al, dx
+    test al, 0x80
+    jz .ready
+    loop .loop
+    stc
+    ret
+.ready:
+    clc
+    ret
+
+ata_select_delay:
+    mov ecx, 15
+.loop:
+    mov dx, 0x3F6
+    in al, dx
+    loop .loop
+    ret
+
+ata_load_kernel_pm:
+    mov byte [ata_fail_code], '0'
+    mov esi, ata_msg_probe
+    call serial32
+
+    xor ebx, ebx
+.pci_scan:
+    mov eax, ebx
+    and eax, 7
+    shl eax, 8
+    mov edx, ebx
+    shr edx, 3
+    shl edx, 11
+    or eax, edx
+    or eax, 0x80000000
+    mov esi, eax
+    mov dx, 0xCF8
+    out dx, eax
+    mov dx, 0xCFC
+    in eax, dx
+    cmp ax, 0xFFFF
+    je .pci_next
+    mov eax, esi
+    or eax, 8
+    mov dx, 0xCF8
+    out dx, eax
+    mov dx, 0xCFC
+    in eax, dx
+    mov ecx, eax
+    shr ecx, 16
+    cmp cx, 0x0101
+    jne .pci_next
+    test eax, 0x8000
+    jz .pci_next
+    test eax, 0x0100
+    jz .pci_found
+.pci_next:
+    inc ebx
+    cmp ebx, 256
+    jb .pci_scan
+    mov byte [ata_fail_code], 'P'
+    jmp .fail
+
+.pci_found:
+    mov [ata_pci_addr], esi
+    mov eax, esi
+    or eax, 4
+    mov dx, 0xCF8
+    out dx, eax
+    mov dx, 0xCFC
+    in ax, dx
+    or ax, 5
+    out dx, ax
+
+    mov eax, esi
+    or eax, 0x20
+    mov dx, 0xCF8
+    out dx, eax
+    mov dx, 0xCFC
+    in eax, dx
+    test al, 1
+    jnz .bar_ok
+    mov byte [ata_fail_code], 'B'
+    jmp .fail
+.bar_ok:
+    and eax, 0xFFFC
+    mov [ata_bm_base], ax
+
+    mov ebp, 5
+    mov edi, KERNEL_OFFSET
+    mov ebx, KERNEL_SECTORS
+
+.next_chunk:
+    test ebx, ebx
+    jz .success
+    mov ecx, ebx
+    cmp ecx, 128
+    jbe .count_ready
+    mov ecx, 128
+.count_ready:
+    mov [ata_chunk_count], ecx
+
+    mov [ATA_PRDT], edi
+    mov eax, ecx
+    shl eax, 9
+    cmp eax, 65536
+    jne .count_bytes
+    xor eax, eax
+.count_bytes:
+    mov [ATA_PRDT + 4], ax
+    mov word [ATA_PRDT + 6], 0x8000
+
+    movzx edx, word [ata_bm_base]
+    add edx, 4
+    mov eax, ATA_PRDT
+    out dx, eax
+    movzx edx, word [ata_bm_base]
+    add edx, 2
+    mov al, 0x06
+    out dx, al
+    movzx edx, word [ata_bm_base]
+    mov al, 0x08
+    out dx, al
+
+    call ata_wait_not_busy
+    jnc .ata_ready
+    mov byte [ata_fail_code], 'W'
+    jmp .fail
+.ata_ready:
+    mov eax, ebp
+    shr eax, 24
+    and al, 0x0F
+    or al, 0xE0
+    mov dx, 0x1F6
+    out dx, al
+    call ata_select_delay
+
+    mov eax, [ata_chunk_count]
+    mov dx, 0x1F2
+    out dx, al
+    mov eax, ebp
+    mov dx, 0x1F3
+    out dx, al
+    shr eax, 8
+    mov dx, 0x1F4
+    out dx, al
+    shr eax, 8
+    mov dx, 0x1F5
+    out dx, al
+    mov dx, 0x1F7
+    mov al, 0xC8
+    out dx, al
+
+    movzx edx, word [ata_bm_base]
+    mov al, 0x09
+    out dx, al
+    mov ecx, 20000000
+.dma_wait:
+    movzx edx, word [ata_bm_base]
+    add edx, 2
+    in al, dx
+    test al, 0x06
+    jnz .dma_done
+    loop .dma_wait
+    mov byte [ata_fail_code], 'T'
+    jmp .fail
+.dma_done:
+    mov ah, al
+    movzx edx, word [ata_bm_base]
+    xor al, al
+    out dx, al
+    movzx edx, word [ata_bm_base]
+    add edx, 2
+    mov al, 0x06
+    out dx, al
+    test ah, 0x04
+    jnz .dma_interrupt_seen
+    mov byte [ata_fail_code], 'D'
+    jmp .fail
+.dma_interrupt_seen:
+    test ah, 0x02
+    jz .dma_status_ok
+    mov byte [ata_fail_code], 'E'
+    jmp .fail
+.dma_status_ok:
+
+    call ata_wait_not_busy
+    jnc .ata_final_ready
+    mov byte [ata_fail_code], 'w'
+    jmp .fail
+.ata_final_ready:
+    mov dx, 0x1F7
+    in al, dx
+    test al, 0x01
+    jz .ata_final_ok
+    mov byte [ata_fail_code], 'e'
+    jmp .fail
+.ata_final_ok:
+
+    mov eax, [ata_chunk_count]
+    add ebp, eax
+    sub ebx, eax
+    shl eax, 9
+    add edi, eax
+    jmp .next_chunk
+
+.success:
+    mov esi, ata_msg_fast
+    call serial32
+    mov eax, 1
+    ret
+.fail:
+    mov esi, ata_msg_fallback
+    call serial32
+    mov dx, 0x3F8
+    mov al, [ata_fail_code]
+    out dx, al
+    mov al, 13
+    out dx, al
+    mov al, 10
+    out dx, al
+    xor eax, eax
+    ret
+
+[bits 16]
 
 disk_error:
     mov cl, ah

@@ -69,6 +69,11 @@ def main():
         harness.main()
 
     log = (output / "serial.log").read_bytes()
+    for marker in (b"ATA:fast", b"gfx: bga pageflip ready", b"gfx: bga first flip",
+                   b"gfx: color_depth deep=0x00000000 convert=0x00000001"):
+        if marker not in log:
+            raise RuntimeError("Missing boot/graphics marker " + repr(marker) +
+                               "; see " + str(output / "serial.log"))
     pattern = re.compile(
         rb"RENDERBENCH:(primitive|bulk|partial-row|partial-atomic) "
         rb"frames=(\d+) pixels=(\d+) calls=(\d+) "

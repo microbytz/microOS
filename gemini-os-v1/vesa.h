@@ -40,6 +40,7 @@ typedef struct {
 // VBE functions
 int vbe_get_mode_info(uint16_t mode, vbe_mode_info_t* info);
 int vbe_set_mode(uint16_t mode);
+int vbe_is_deep_color(void);
 int vbe_is_bgr888(void);
 uint32_t vbe_pack_color(uint32_t rgb);
 uint32_t vbe_unpack_pixel(const uint8_t* pixel, uint32_t bytes_per_pixel);
@@ -50,5 +51,14 @@ uint32_t get_screen_width();
 uint32_t get_screen_height();
 uint32_t get_bytes_per_pixel();
 uint32_t get_pitch();
+
+void vbe_note_present_copy(uint32_t pixels);
+uint32_t vbe_presentation_copy_pixels(void);
+int vbe_bga_pageflip_active(void);
+void vbe_bga_pageflip_disable(void);
+uint8_t* vbe_bga_back_buffer(void);
+uint8_t* vbe_bga_visible_buffer(void);
+void vbe_bga_note_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+void vbe_bga_present(void);
 
 #endif

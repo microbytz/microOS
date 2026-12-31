@@ -50,8 +50,19 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
 - posix/gemkit.h is the shared ring-3 syscall surface (int 0x80):
   gk_win_create/gk_fill_rect/gk_draw_string/gk_set_pixel/gk_poll_event/
   gk_beep - every native-GUI language integration uses it.
-- stage2 batches up to four BIOS EDD chunks (127 sectors maximum each) into
-  64KiB slots at 0x10000-0x4ffff and copies each batch to 0x200000 in one
+- stage2 first tries a protected-mode bus-mastering ATA DMA loader for the
+  primary compatibility-mode IDE channel. It scans bus 0 for a class 0101
+  controller, requires prog-if bit 7 and a compatibility-mode primary channel,
+  enables I/O plus bus mastering, uses a single PRD at 0x7000 (never 0x8000:
+  stage2 itself occupies 0x7e00-0x85ff), and transfers up to 128 sectors/64KiB
+  per command directly to 0x200000. The PRD is safe because 0x200000 is
+  64KiB-aligned. It serial-markers ATA:probe, ATA:fast, or ATA:fallback-X.
+  The path is QEMU/legacy-IDE specific: it assumes boot drive 0x80 is primary
+  master and falls back to BIOS loading whenever the probe, DMA or status
+  checks fail. Native-mode IDE, AHCI-only systems, non-0x80 boot devices and
+  multi-controller boot-device selection are out of scope.
+- BIOS fallback batches up to four BIOS EDD chunks (127 sectors maximum each)
+  into 64KiB slots at 0x10000-0x4ffff and copies each batch to 0x200000 in one
   protected-mode visit. The low range is deliberate: with slots at
   0x50000-0x8ffff the 6.7MB parity kernel took about 87 seconds under QEMU
   TCG; after moving them low it reached kernel-initialization-complete in
@@ -797,7 +808,7 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   trusted vendored Verdana copy only as a test
   payload. `python tools/test_truetype.py` preloads the disposable kernel by
   default (rendering, not boot latency, is under test); GEMINI_NATIVE_BOOT=1
-  opts into the very slow BIOS disk-load path. Host coverage is in
+  opts into the real disk-boot path. Host coverage is in
   sdk/test_conformance.c and `python tools/test_sdk_conformance.py` links and
   freestanding-compiles sdk/truetype.c.
 - `posix/canvasdemo.c` is the visual canvas example. Run
@@ -805,9 +816,30 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   demo plus full-frame and padded partial-update measurements using current
   GUI/compositor sources. With GEMINI_COMPOSITOR_STATS=1 the kernel emits
   COMPSTAT lines and the runner reports a mixed multi-window end-to-end
-  compositor workload (frames, frame-clock ticks, cycles, damage regions,
-  pixels and presentation-copy bytes). The interactive demo runs concurrently
-  by design. Compare raw TSC values only within one run.
+  compositor workload (frames, frame-clock ticks, cycles, damage regions and
+  exact video-memory presentation-copy bytes). The interactive demo runs
+  concurrently by design. Compare raw TSC values only within one run. The
+  runner also requires the ATA:fast, BGA ready/first-flip, 8-bit-channel depth
+  and wide-channel conversion serial markers so graphics/boot regressions do
+  not pass silently.
+- Desktop presentation uses Bochs VBE/BGA double buffering when the interface
+  and video memory allow two pages. gui_present_rect copies each damage rect
+  into the hidden page and vbe_bga_note_damage records the union needed by the
+  currently visible page; after vbe_bga_present flips Y offset it copies that
+  union from the new visible page into the new hidden page. Both copies are
+  required for correctness: skipping the second copy makes alternate frames
+  lose every other update. The mouse cursor is hidden before composition and
+  repainted only on the visible page after the flip. This is tear-resistant
+  CPU presentation, not GPU acceleration. The VGA retrace wait is best effort;
+  QEMU retrace bits are compatibility emulation rather than precise display
+  timing unless a precise-retrace display configuration is used.
+- vbe_pack_color/unpack use full-range rounded conversion for channel widths
+  up to 16 bits and vbe_is_deep_color detects 32bpp modes with at least 10
+  bits per channel. QEMU stdvga/bochs-display only expose 8/15/16/24/32bpp
+  x8r8g8b8-class formats and virtio-gpu 2D simple formats are also 8-bit
+  channels, so end-to-end 10-bit output is not testable on the available QEMU
+  backends. Applications still carry 8-bit RGB, so wider framebuffer packing
+  alone is not a deep-color application pipeline.
 
 ## SDK 1.3 language parity (Milestone 2)
 - Generated thin surfaces: tools/generate_abi.py emits Rust constants in

@@ -114,6 +114,26 @@ but not bidirectional or complex-script shaping. Small glyphs use a bounded
 process-global cache (64 entries, at most 4096 coverage bytes each) to avoid
 repeated rasterization; `gk_ttf_cache_clear()` can release that memory.
 
+The desktop compositor renders into system memory and copies damaged regions
+into a hidden Bochs VBE framebuffer page when the BGA interface is available.
+It then updates the hardware Y offset, giving an atomic page flip without a
+full-screen visible copy. If BGA virtual pages or the compositor back buffer
+are unavailable, it falls back to ordinary damage copies. This is not GPU
+acceleration: rendering and the presentation copy remain CPU work. The
+compositor also polls the VGA vertical-retrace status bit before flipping,
+but that is a best-effort wait. QEMU's default retrace bits are emulation
+compatibility behavior rather than precise display timing; use a precise
+retrace-enabled QEMU configuration or suitable hardware for meaningful vsync
+measurements.
+
+Framebuffer channel packing is mask-based. Ten-bit and other wide-channel
+formats up to 16 bits per channel use full-range rounded conversion, and
+`vbe_is_deep_color()` detects 32 bpp modes with at least 10 bits per color.
+The tested QEMU stdvga mode exposes 24 bpp with 8-bit channels and reports
+`gfx: color_depth deep=0x00000000 convert=0x00000001`. Applications and
+the canvas format still carry 8-bit RGB, so true end-to-end deep-color output requires both a
+deep-color display backend and a wider application color pipeline.
+
 ATA PIO, AHCI and NVMe support 512-byte sector I/O. AHCI selects the first
 usable SATA port; NVMe uses namespace 1. The polling drivers have been tested
 in QEMU. Physical hardware and multi-controller selection remain unverified.

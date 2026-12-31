@@ -3,9 +3,11 @@
 #include "pic.h"
 #include "paging.h"
 #include "pmm.h"
+#include "pixel_blit.h"
 
 // Global framebuffer information
 static uint8_t* framebuffer = 0;
+static uint32_t framebuffer_phys = 0;
 static uint32_t screen_width = 0;
 static uint32_t screen_height = 0;
 static uint32_t pitch = 0;
@@ -17,14 +19,246 @@ static uint8_t green_position = 0;
 static uint8_t blue_mask = 0;
 static uint8_t blue_position = 0;
 
+#define BGA_INDEX_PORT 0x01CE
+#define BGA_DATA_PORT 0x01CF
+#define BGA_INDEX_ID 0x0
+#define BGA_INDEX_VIRT_WIDTH 0x6
+#define BGA_INDEX_VIRT_HEIGHT 0x7
+#define BGA_INDEX_X_OFFSET 0x8
+#define BGA_INDEX_Y_OFFSET 0x9
+#define BGA_INDEX_VIDEO_MEMORY_64K 0xA
+
+static uint8_t bga_flip_active;
+static uint8_t bga_visible_index;
+static uint8_t bga_back_index = 1;
+static uint32_t bga_page_bytes;
+static uint8_t bga_vsync_available;
+static uint32_t bga_flip_count;
+static uint32_t presentation_copy_pixels;
+static uint8_t bga_dirty_valid[2];
+static uint32_t bga_dirty_x0[2];
+static uint32_t bga_dirty_y0[2];
+static uint32_t bga_dirty_x1[2];
+static uint32_t bga_dirty_y1[2];
+
+static void bga_write(uint16_t index, uint16_t value) {
+    outw(BGA_INDEX_PORT, index);
+    outw(BGA_DATA_PORT, value);
+}
+
+static uint16_t bga_read(uint16_t index) {
+    outw(BGA_INDEX_PORT, index);
+    return inw(BGA_DATA_PORT);
+}
+
+static int vga_retrace_bit(void) {
+    return (inb(0x3DA) & 0x08) != 0;
+}
+
+static int vga_vsync_probe(void) {
+    int initial = vga_retrace_bit();
+    for (uint32_t i = 0; i < 200000; i++) {
+        if (vga_retrace_bit() != initial) return 1;
+    }
+    return 0;
+}
+
+static void vga_wait_vsync(void) {
+    if (!bga_vsync_available) return;
+    for (uint32_t i = 0; i < 200000 && vga_retrace_bit(); i++) {
+    }
+    for (uint32_t i = 0; i < 200000 && !vga_retrace_bit(); i++) {
+    }
+}
+
+static void bga_copy_pages(uint8_t* dst, const uint8_t* src, uint32_t bytes) {
+    pixel_copy_bytes(dst, src, bytes);
+}
+
+static void bga_copy_rect(uint8_t dst_page, uint8_t src_page,
+                          uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    uint32_t bytes_per_pixel = bpp / 8;
+    uint8_t* dst = framebuffer + (uint32_t)dst_page * bga_page_bytes;
+    const uint8_t* src = framebuffer + (uint32_t)src_page * bga_page_bytes;
+    for (uint32_t row = y; row < y + h; row++) {
+        uint32_t offset = row * pitch + x * bytes_per_pixel;
+        uint8_t* drow = dst + offset;
+        const uint8_t* srow = src + offset;
+        pixel_copy_bytes(drow, srow, w * bytes_per_pixel);
+    }
+}
+
+static void bga_sync_back_page(void) {
+    uint8_t page = bga_back_index;
+    if (!bga_dirty_valid[page]) return;
+    uint32_t x0 = bga_dirty_x0[page];
+    uint32_t y0 = bga_dirty_y0[page];
+    uint32_t w = bga_dirty_x1[page] - x0;
+    uint32_t h = bga_dirty_y1[page] - y0;
+    bga_copy_rect(page, bga_visible_index, x0, y0, w, h);
+    presentation_copy_pixels += w * h;
+    bga_dirty_valid[page] = 0;
+}
+
+static void bga_pageflip_init(void) {
+    uint16_t id = bga_read(BGA_INDEX_ID);
+    serial_write_string("gfx: bga probe id=");
+    serial_write_hex(id);
+    serial_write_string("\r\n");
+    if (id < 0xB0C1 || id > 0xB0C5) return;
+    uint32_t bytes_per_pixel = bpp / 8;
+    if (!bytes_per_pixel || (pitch % bytes_per_pixel) || !pitch || !screen_height) return;
+    if (screen_height > 0xFFFFu / 2u) return;
+    uint32_t page_bytes = pitch * screen_height;
+    if (!page_bytes || page_bytes > 0xFFFFFFFFu / 2u) return;
+    uint32_t video_memory = id >= 0xB0C5 ?
+        (uint32_t)bga_read(BGA_INDEX_VIDEO_MEMORY_64K) * 65536u :
+        8u * 1024u * 1024u;
+    serial_write_string("gfx: bga vmem=");
+    serial_write_hex(video_memory);
+    serial_write_string(" page=");
+    serial_write_hex(page_bytes);
+    serial_write_string("\r\n");
+    if (page_bytes * 2u > video_memory) return;
+
+    uint32_t phys = framebuffer_phys;
+    uint32_t page_start = phys & 0xFFFFF000u;
+    uint32_t offset = phys & 0xFFFu;
+    uint32_t total = offset + page_bytes * 2u;
+    uint32_t pages = (total + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint32_t* kdir = paging_get_kernel_directory();
+    for (uint32_t i = 0; i < pages; i++) {
+        if (map_page_for_directory(kdir, page_start + i * PAGE_SIZE,
+                                   page_start + i * PAGE_SIZE,
+                                   PAGE_PRESENT | PAGE_RW) < 0)
+            return;
+    }
+
+    uint16_t virtual_width = (uint16_t)(pitch / bytes_per_pixel);
+    bga_write(BGA_INDEX_VIRT_WIDTH, virtual_width);
+    bga_write(BGA_INDEX_VIRT_HEIGHT, (uint16_t)(screen_height * 2u));
+    bga_write(BGA_INDEX_X_OFFSET, 0);
+    bga_write(BGA_INDEX_Y_OFFSET, 0);
+    uint16_t virtual_height = bga_read(BGA_INDEX_VIRT_HEIGHT);
+    if (bga_read(BGA_INDEX_VIRT_WIDTH) != virtual_width ||
+        (uint32_t)virtual_height < screen_height * 2u) {
+        serial_write_string("gfx: bga virtual reject vw=");
+        serial_write_hex(bga_read(BGA_INDEX_VIRT_WIDTH));
+        serial_write_string(" vh=");
+        serial_write_hex(virtual_height);
+        serial_write_string("\r\n");
+        return;
+    }
+
+    bga_page_bytes = page_bytes;
+    bga_visible_index = 0;
+    bga_back_index = 1;
+    bga_dirty_valid[0] = 0;
+    bga_dirty_valid[1] = 0;
+    bga_copy_pages(framebuffer + page_bytes, framebuffer, page_bytes);
+    bga_vsync_available = (uint8_t)vga_vsync_probe();
+    bga_flip_active = 1;
+    serial_write_string("gfx: bga pageflip ready vmem=");
+    serial_write_hex(video_memory);
+    serial_write_string(" vsync=");
+    serial_write_hex(bga_vsync_available);
+    serial_write_string("\r\n");
+}
+
+void vbe_note_present_copy(uint32_t pixels) {
+    presentation_copy_pixels += pixels;
+}
+
+uint32_t vbe_presentation_copy_pixels(void) {
+    return presentation_copy_pixels;
+}
+
+int vbe_bga_pageflip_active(void) {
+    return bga_flip_active;
+}
+
+void vbe_bga_pageflip_disable(void) {
+    bga_flip_active = 0;
+}
+
+uint8_t* vbe_bga_back_buffer(void) {
+    return framebuffer + (uint32_t)bga_back_index * bga_page_bytes;
+}
+
+uint8_t* vbe_bga_visible_buffer(void) {
+    return framebuffer + (uint32_t)bga_visible_index * bga_page_bytes;
+}
+
+void vbe_bga_note_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!bga_flip_active || !w || !h) return;
+    uint8_t page = bga_visible_index;
+    uint32_t x1 = x + w;
+    uint32_t y1 = y + h;
+    if (!bga_dirty_valid[page]) {
+        bga_dirty_x0[page] = x;
+        bga_dirty_y0[page] = y;
+        bga_dirty_x1[page] = x1;
+        bga_dirty_y1[page] = y1;
+        bga_dirty_valid[page] = 1;
+        return;
+    }
+    if (x < bga_dirty_x0[page]) bga_dirty_x0[page] = x;
+    if (y < bga_dirty_y0[page]) bga_dirty_y0[page] = y;
+    if (x1 > bga_dirty_x1[page]) bga_dirty_x1[page] = x1;
+    if (y1 > bga_dirty_y1[page]) bga_dirty_y1[page] = y1;
+}
+
+void vbe_bga_present(void) {
+    if (!bga_flip_active) return;
+    vga_wait_vsync();
+    uint16_t offset = (uint16_t)((uint32_t)bga_back_index * screen_height);
+    bga_write(BGA_INDEX_Y_OFFSET, offset);
+    if (!bga_flip_count && bga_read(BGA_INDEX_Y_OFFSET) == offset) {
+        serial_write_string("gfx: bga first flip\r\n");
+    }
+    bga_flip_count++;
+    bga_visible_index = bga_back_index;
+    bga_back_index ^= 1;
+    bga_sync_back_page();
+}
+
+uint32_t vbe_pack_color(uint32_t rgb);
+uint32_t vbe_unpack_pixel(const uint8_t* pixel, uint32_t bytes_per_pixel);
+
+static int vbe_deepcolor_conversion_selftest(void) {
+    uint8_t saved_bpp = bpp;
+    uint8_t saved_rm = red_mask, saved_gm = green_mask, saved_bm = blue_mask;
+    uint8_t saved_rp = red_position, saved_gp = green_position, saved_bp = blue_position;
+    bpp = 32;
+    red_mask = 10; green_mask = 10; blue_mask = 10;
+    red_position = 20; green_position = 10; blue_position = 0;
+    uint32_t white = vbe_pack_color(0x00FFFFFF);
+    uint32_t black = vbe_pack_color(0x00000000);
+    uint32_t red = vbe_pack_color(0x00FF0000);
+    uint8_t pixel[4];
+    pixel[0] = (uint8_t)red;
+    pixel[1] = (uint8_t)(red >> 8);
+    pixel[2] = (uint8_t)(red >> 16);
+    pixel[3] = (uint8_t)(red >> 24);
+    uint32_t roundtrip = vbe_unpack_pixel(pixel, 4);
+    int ok = white == 0x3FFFFFFFu && black == 0 &&
+             red == 0x3FF00000u && roundtrip == 0x00FF0000u;
+    bpp = saved_bpp;
+    red_mask = saved_rm; green_mask = saved_gm; blue_mask = saved_bm;
+    red_position = saved_rp; green_position = saved_gp; blue_position = saved_bp;
+    return ok;
+}
+
 // Location where the bootloader stores the physical framebuffer address and mode info
 #define VESA_INFO_LOCATION 0x0500
 
 static uint32_t scale_channel(uint32_t value, uint8_t bits) {
     if (bits == 0) return 0;
-    if (bits == 8) return value; // Fast path for 32bpp/24bpp standard
-    if (bits > 8) return value << (bits - 8);
-    // Standard VESA 565 optimization
+    if (bits == 8) return value;
+    if (bits > 8 && bits <= 16) {
+        return (value * ((1u << bits) - 1u) + 127u) / 255u;
+    }
+    if (bits > 16) return value << (bits - 8);
     if (bits == 5) return (value * 31 + 127) / 255;
     if (bits == 6) return (value * 63 + 127) / 255;
     return (value * ((1u << bits) - 1u) + 127u) / 255u;
@@ -32,7 +266,12 @@ static uint32_t scale_channel(uint32_t value, uint8_t bits) {
 
 static uint32_t expand_channel(uint32_t value, uint8_t bits) {
     if (bits == 0) return 0;
-    if (bits >= 8) return value & 0xFF;
+    if (bits == 8) return value & 0xFF;
+    if (bits > 8 && bits <= 16) {
+        uint32_t maxv = (1u << bits) - 1u;
+        return (value * 255u + maxv / 2u) / maxv;
+    }
+    if (bits > 16) return value >> (bits - 8);
     if (bits == 5) return (value * 255) / 31;
     if (bits == 6) return (value * 255) / 63;
     uint32_t maxv = (1u << bits) - 1u;
@@ -68,7 +307,14 @@ int vbe_set_mode(uint16_t mode) {
     blue_mask = info->blue_mask;
     blue_position = info->blue_position;
 
+    int deepconvert_ok = vbe_deepcolor_conversion_selftest();
+    serial_write_string("gfx: color_depth deep=");
+    serial_write_hex((uint32_t)vbe_is_deep_color());
+    serial_write_string(" convert=");
+    serial_write_hex((uint32_t)deepconvert_ok);
+    serial_write_string("\r\n");
     framebuffer = (uint8_t*)info->physbase;
+    framebuffer_phys = info->physbase;
     serial_write_string("gfx: dims ");
     serial_write_hex(screen_width);
     serial_write_string("x");
@@ -105,6 +351,7 @@ int vbe_set_mode(uint16_t mode) {
         }
     }
     
+    bga_pageflip_init();
     serial_write_string("gfx: fb_addr_ready\r\n");
     serial_write_hex((uint32_t)framebuffer); 
     serial_write_string("\r\n");
@@ -136,6 +383,10 @@ int vbe_set_mode(uint16_t mode) {
     outb(0x3D5, 0x20); // Bit 5 = 1 disables cursor
     
     return 0;
+}
+
+int vbe_is_deep_color(void) {
+    return bpp == 32 && red_mask >= 10 && green_mask >= 10 && blue_mask >= 10;
 }
 
 int vbe_is_bgr888(void) {

@@ -315,6 +315,7 @@ int init_graphics(uint16_t mode) {
     }
     serial_write_string(render_buffer ? "gfx: buffered compositor ready\r\n" :
                                         "gfx: direct compositor fallback\r\n");
+    if (!render_buffer) vbe_bga_pageflip_disable();
 
     // Clear screen to desktop color
     serial_write_string("gfx: clear start\r\n");
@@ -355,9 +356,13 @@ void gui_present_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (w > screen_width - x) w = screen_width - x;
     if (h > screen_height - y) h = screen_height - y;
     uint32_t pitch = get_pitch(), bpp = get_bytes_per_pixel();
+    uint8_t use_pageflip = (uint8_t)vbe_bga_pageflip_active();
+    uint8_t* target = use_pageflip ? vbe_bga_back_buffer() : display_buffer;
+    if (use_pageflip) vbe_bga_note_damage(x, y, w, h);
+    vbe_note_present_copy(w * h);
     for (uint32_t row = y; row < y + h; row++) {
         uint32_t offset = row * pitch + x * bpp;
-        pixel_copy_bytes(display_buffer + offset, render_buffer + offset, w * bpp);
+        pixel_copy_bytes(target + offset, render_buffer + offset, w * bpp);
     }
 }
 
@@ -1581,7 +1586,7 @@ void begin_gui_redraw() {
 
 void end_gui_redraw() {
     clear_clip_rect();
-    framebuffer = display_buffer;
+    framebuffer = vbe_bga_pageflip_active() ? vbe_bga_visible_buffer() : display_buffer;
     gui_redraw_in_progress = 0;
     mouse_refresh_pending = 0;
     refresh_mouse_cursor();

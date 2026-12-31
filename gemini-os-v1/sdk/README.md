@@ -205,7 +205,9 @@ default-font payloads.
   `gk_canvas_present_atomic()` and `gk_canvas_present_rect_atomic()` stage
   padded or partial regions in non-overlapping caller scratch memory and issue
   one bulk blit. This is a single-call frame submission, not a vsync or
-  hardware page-flip guarantee, and needs no new kernel syscall.
+  hardware page-flip guarantee for the application, and needs no new kernel
+  syscall. The desktop compositor may independently use Bochs VBE page
+  flipping when that hardware interface is present.
 - `SYS_PROCESS_SLEEP` consumes native kernel ticks. Use `gk_sleep_ms(ms)` or
   the `gk_sleep(ms)` alias for millisecond sleeps; use `gk_sleep_ticks()` only
   when raw tick control is intentional. Timing uses the kernel's approximately
@@ -279,9 +281,17 @@ row-by-row versus staged into one blit. Results include syscall counts, timer
 ticks, and raw TSC cycles per frame. The same boot enables temporary
 compositor counters and reports an end-to-end mixed demo+benchmark workload:
 composed frames, frame-clock ticks, approximate fps, cycles per composed frame,
-damage regions and pixels per frame, and presentation bytes copied. The
+damage regions per frame, video-memory copy pixels per frame, and exact
+presentation bytes copied. The
 interactive canvas demo intentionally runs concurrently, so this is a
 realistic multi-window workload rather than an isolated microbenchmark. TSC
 values are useful within
 one run; do not compare raw cycle values across different hosts or QEMU
-settings.
+settings. The test also requires the `ATA:fast`, BGA page-flip readiness,
+first-flip, 8-bit-channel depth and wide-channel conversion markers in the
+QEMU serial log. In the tested QEMU stdvga configuration the depth marker
+reports `deep=0 convert=1`: the
+kernel can pack and unpack framebuffer channels wider than 8 bits when a
+mode advertises them, but stdvga exposes 8-bit channels and the application
+canvas format remains 8-bit RGB, so end-to-end 10-bit output is not available
+on that backend.
