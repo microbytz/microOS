@@ -6,8 +6,9 @@
 #include "canvas.h"
 
 // Optional scalable TrueType text rendering for canvases. This module is
-// separate from the allocation-free bitmap canvas core: rasterizing a glyph
-// can allocate temporary memory through the process allocator.
+// separate from the allocation-free bitmap canvas core: small rasterized
+// glyphs are retained in a bounded process-global cache, and oversized glyph
+// bitmaps allocate temporary memory through the process allocator.
 //
 // SECURITY/TRUST CONTRACT: the bundled parser is stb_truetype v1.26, which
 // explicitly does not bounds-check every offset in malformed font data. Only
@@ -33,6 +34,14 @@ int32_t gk_ttf_init(gk_ttf_font_t* font, const void* data, size_t data_size);
 // indexes are for trusted TrueType collections.
 int32_t gk_ttf_init_index(gk_ttf_font_t* font, const void* data,
                           size_t data_size, uint32_t font_index);
+
+// Clear the process-global glyph cache and release its cached bitmaps. The
+// cache is bounded to 64 glyph bitmaps of at most 4096 coverage bytes each
+// (at most 256 KiB in total) and is shared by initialized fonts. Cache entry
+// access is internally synchronized; applications remain subject to the
+// runtime's normal allocator and threading rules. Clearing is optional;
+// applications never need to destroy font handles for cache bookkeeping.
+void gk_ttf_cache_clear(void);
 
 // Return the scaled typographic line advance in whole pixels, rounded up.
 int32_t gk_ttf_line_height(const gk_ttf_font_t* font, float pixel_height,

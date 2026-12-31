@@ -110,7 +110,9 @@ The canvas SDK also includes an optional scalable TrueType text module. It is
 limited to trusted embedded or verified fonts because the underlying
 stb_truetype parser is not hardened against hostile font data. It supports
 UTF-8 Unicode cmap lookup, simple kerning and basic Latin accent composition,
-but not bidirectional or complex-script shaping.
+but not bidirectional or complex-script shaping. Small glyphs use a bounded
+process-global cache (64 entries, at most 4096 coverage bytes each) to avoid
+repeated rasterization; `gk_ttf_cache_clear()` can release that memory.
 
 ATA PIO, AHCI and NVMe support 512-byte sector I/O. AHCI selects the first
 usable SATA port; NVMe uses namespace 1. The polling drivers have been tested

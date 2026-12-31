@@ -15,6 +15,12 @@ static void mark(const char* text, uint32_t length) {
     gk_write(1, text, length);
 }
 
+static uint64_t read_cycles(void) {
+    uint32_t low, high;
+    __asm__ volatile("rdtsc" : "=a"(low), "=d"(high) : : "memory");
+    return ((uint64_t)high << 32) | low;
+}
+
 static uint32_t demo_pixels[DEMO_PIXELS];
 static uint32_t precomposed_pixels[COMPARE_PIXELS];
 static uint32_t decomposed_pixels[COMPARE_PIXELS];
@@ -132,6 +138,24 @@ int main(void) {
                            DEMO_PIXELS * sizeof(uint32_t)) == 0;
     free(readback);
     if (!presented) goto fail;
+
+    static const char cache_text[] = "Glyph cache benchmark 0123456789";
+    gk_ttf_cache_clear();
+    uint64_t cold_start = read_cycles();
+    if (gk_canvas_draw_ttf_text(&canvas, &font, 8, 5, 16.0f,
+                                cache_text, 0xFFFFFFFFu) < 0) goto fail;
+    uint64_t cold_cycles = read_cycles() - cold_start;
+    uint64_t warm_cycles = 0;
+    for (uint32_t pass = 0; pass < 4; pass++) {
+        uint64_t pass_start = read_cycles();
+        if (gk_canvas_draw_ttf_text(&canvas, &font, 8, 5, 16.0f,
+                                    cache_text, 0xFFFFFFFFu) < 0) goto fail;
+        warm_cycles += read_cycles() - pass_start;
+    }
+    uint32_t warm_average = (uint32_t)(warm_cycles / 4u);
+    printf("TTFDEMO:cache cold=%u warm=%u\n",
+           (uint32_t)cold_cycles, warm_average);
+    if (!cold_cycles || !warm_average || warm_average >= cold_cycles) goto fail;
 
     gk_write(1, "TTFDEMO:passed\n", 15);
     free(font_data);

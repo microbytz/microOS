@@ -179,8 +179,16 @@ default-font payloads.
   `<gemini/truetype.h>` is an optional scalable-text layer rather than part
   of the allocation-free canvas core. `gk_ttf_init()` parses caller-owned font
   bytes, which must remain alive and unmodified while the font handle is used.
-  Glyph rasterization can allocate temporary memory. Pixel heights are positive
-  values up to 512. Text is explicit-length UTF-8 mapped through the font's
+  Small rasterized glyphs are retained in a process-global least-recently-used
+  cache limited to 64 bitmaps of at most 4096 coverage bytes each (256 KiB of
+  coverage data, plus allocator overhead). Cache keys include the font
+  initialization, glyph, exact pixel height and horizontal subpixel shift.
+  Oversized glyphs allocate temporary bitmaps instead of using the cache.
+  `gk_ttf_cache_clear()` releases cached bitmaps; clearing is optional because
+  the cache is bounded. Cache entry access is internally synchronized, but the
+  rest of the freestanding C runtime is not a general thread-safe allocator
+  contract. Pixel heights are positive values up to 512. Text is explicit-length
+  UTF-8 mapped through the font's
   Unicode cmap, alpha-blended over the canvas, and advanced with simple font
   kerning when present. Newline, carriage-return and tab handling match the
   bitmap text API, and common decomposed Latin accents are composed. Missing
@@ -256,8 +264,9 @@ variable if QEMU is installed outside the default Windows location.
 rendering benchmark test also boots it and checks its pixel-readback marker.
 `python tools/test_truetype.py` boots `tools/ttfdemo.c` with the trusted
 Verdana test font in a disposable image and checks scalable rendering,
-precomposed/decomposed Unicode equivalence and canvas readback markers. The
-test preloads the kernel by default because boot latency is not under test;
+precomposed/decomposed Unicode equivalence, canvas readback markers and the
+glyph-cache cold/warm cycle benchmark. The test preloads the kernel by default
+because boot latency is not under test;
 set `GEMINI_NATIVE_BOOT=1` to exercise the slower BIOS disk-loading path.
 
 ## Rendering benchmark

@@ -754,6 +754,25 @@ static void test_canvas_truetype(void) {
         CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 45, 20.0f,
                                       "cafe\xCC\x81", 0xFFFFFFFFu) == 0);
         CHECK(memcmp(precomposed, decomposed, TTN * sizeof(uint32_t)) == 0);
+        gk_ttf_cache_clear();
+        memset(decomposed, 0, TTN * sizeof(uint32_t));
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 45, 20.0f,
+                                      "cafe\xCC\x81", 0xFFFFFFFFu) == 0);
+        CHECK(memcmp(precomposed, decomposed, TTN * sizeof(uint32_t)) == 0);
+
+        for (uint32_t i = 0; i < 80; i++) {
+            float height = 9.0f + (float)i * 0.125f;
+            CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 70, height,
+                                          "x", 0xFFFFFFFFu) == 0);
+        }
+        memset(decomposed, 0, TTN * sizeof(uint32_t));
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 45, 20.0f,
+                                      "cafe\xCC\x81", 0xFFFFFFFFu) == 0);
+        CHECK(memcmp(precomposed, decomposed, TTN * sizeof(uint32_t)) == 0);
+        memset(decomposed, 0, TTN * sizeof(uint32_t));
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 45, 20.0f,
+                                      "cafe\xCC\x81", 0xFFFFFFFFu) == 0);
+        CHECK(memcmp(precomposed, decomposed, TTN * sizeof(uint32_t)) == 0);
 
         CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, greek, TTN) == 0);
         CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 2, 24.0f,

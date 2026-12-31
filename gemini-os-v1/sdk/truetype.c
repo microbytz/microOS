@@ -17,12 +17,54 @@
 
 #define GK_TTF_MAGIC 0x47545446u /* GTTF */
 #define GK_TTF_MAX_ADVANCE 16777216.0f
+#define GK_TTF_CACHE_ENTRIES 64u
+#define GK_TTF_CACHE_MAX_BITMAP_BYTES 4096u
 
 typedef struct {
     uint32_t magic;
     uint32_t font_index;
+    uint32_t cache_key;
     stbtt_fontinfo info;
 } gk_ttf_state_t;
+
+typedef struct {
+    uint32_t used;
+    uint32_t font_key;
+    uint32_t glyph;
+    uint32_t height_bits;
+    uint32_t xshift_bits;
+    uint32_t use;
+    int width;
+    int height;
+    int xoff;
+    int yoff;
+    size_t capacity;
+    unsigned char* bitmap;
+} gk_ttf_cache_entry_t;
+
+static gk_ttf_cache_entry_t gk_ttf_cache[GK_TTF_CACHE_ENTRIES];
+static volatile uint32_t gk_ttf_cache_lock;
+static uint32_t gk_ttf_cache_clock;
+static volatile uint32_t gk_ttf_next_cache_key;
+
+static void gk_ttf_lock(void) {
+    while (__sync_lock_test_and_set(&gk_ttf_cache_lock, 1u)) {
+    }
+}
+
+static void gk_ttf_unlock(void) {
+    __sync_lock_release(&gk_ttf_cache_lock);
+}
+
+void gk_ttf_cache_clear(void) {
+    gk_ttf_lock();
+    for (uint32_t i = 0; i < GK_TTF_CACHE_ENTRIES; i++) {
+        free(gk_ttf_cache[i].bitmap);
+        memset(&gk_ttf_cache[i], 0, sizeof(gk_ttf_cache[i]));
+    }
+    gk_ttf_cache_clock = 0;
+    gk_ttf_unlock();
+}
 
 typedef char gk_ttf_storage_large_enough[
     (sizeof(gk_ttf_font_t) >= sizeof(gk_ttf_state_t)) ? 1 : -1];
@@ -60,6 +102,7 @@ int32_t gk_ttf_init_index(gk_ttf_font_t* font, const void* data,
         return gk_error_result(GK_ERR_INVAL);
     state->magic = GK_TTF_MAGIC;
     state->font_index = font_index;
+    state->cache_key = __sync_add_and_fetch(&gk_ttf_next_cache_key, 1u);
     return 0;
 }
 
@@ -206,10 +249,69 @@ int32_t gk_ttf_measure_text_utf8(const gk_ttf_font_t* font,
     return 0;
 }
 
+static uint32_t gk_ttf_float_bits(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static void gk_ttf_blend_bitmap(gk_canvas_t* canvas,
+                                const unsigned char* bitmap,
+                                int width, int height,
+                                int left, int top,
+                                uint32_t foreground,
+                                uint32_t text_alpha) {
+    for (int row = 0; row < height; row++) {
+        int32_t py = top + row;
+        if (py < 0 || py >= (int32_t)canvas->height) continue;
+        for (int col = 0; col < width; col++) {
+            uint32_t coverage = bitmap[(size_t)row * (size_t)width + (size_t)col];
+            int32_t px = left + col;
+            if (!coverage || px < 0 || px >= (int32_t)canvas->width) continue;
+            uint32_t alpha = (text_alpha * coverage + 127u) / 255u;
+            gk_canvas_blend_pixel(canvas, px, py, (alpha << 24) | foreground);
+        }
+    }
+}
+
+static gk_ttf_cache_entry_t* gk_ttf_cache_lookup_locked(
+        uint32_t font_key, int glyph, float pixel_height, float xshift,
+        int* victim_index) {
+    uint32_t height_bits = gk_ttf_float_bits(pixel_height);
+    uint32_t xshift_bits = gk_ttf_float_bits(xshift);
+    uint32_t oldest_use = UINT32_MAX;
+    int invalid_index = -1;
+    int oldest_index = -1;
+    gk_ttf_cache_entry_t* hit = 0;
+
+    for (uint32_t i = 0; i < GK_TTF_CACHE_ENTRIES; i++) {
+        gk_ttf_cache_entry_t* entry = &gk_ttf_cache[i];
+        if (!entry->used) {
+            if (invalid_index < 0) invalid_index = (int)i;
+            continue;
+        }
+        if (entry->font_key == font_key &&
+            entry->glyph == (uint32_t)glyph &&
+            entry->height_bits == height_bits &&
+            entry->xshift_bits == xshift_bits) {
+            hit = entry;
+        }
+        if (entry->use < oldest_use) {
+            oldest_use = entry->use;
+            oldest_index = (int)i;
+        }
+    }
+    if (victim_index)
+        *victim_index = invalid_index >= 0 ? invalid_index : oldest_index;
+    return hit;
+}
+
 static int32_t gk_ttf_draw_glyph(gk_canvas_t* canvas,
                                  const stbtt_fontinfo* info,
-                                 int glyph, float scale, float xpos,
-                                 int baseline, uint32_t foreground,
+                                 uint32_t font_key, int glyph,
+                                 float scale, float pixel_height,
+                                 float xpos, int baseline,
+                                 uint32_t foreground,
                                  uint32_t text_alpha) {
     float xfloor = floor((double)xpos);
     float xshift = xpos - xfloor;
@@ -225,25 +327,60 @@ static int32_t gk_ttf_draw_glyph(gk_canvas_t* canvas,
     }
 
     size_t size = (size_t)width * (size_t)height;
+    int left = (int)xfloor + ix0;
+    int top = baseline + iy0;
+    if (size <= GK_TTF_CACHE_MAX_BITMAP_BYTES) {
+        gk_ttf_lock();
+        int victim_index = -1;
+        gk_ttf_cache_entry_t* entry = gk_ttf_cache_lookup_locked(
+            font_key, glyph, pixel_height, xshift, &victim_index);
+        if (!entry) {
+            if (victim_index < 0) {
+                gk_ttf_unlock();
+                return gk_error_result(GK_ERR_NOMEM);
+            }
+            gk_ttf_cache_entry_t* victim = &gk_ttf_cache[victim_index];
+            unsigned char* bitmap = victim->bitmap;
+            if (!bitmap || victim->capacity < size) {
+                bitmap = (unsigned char*)malloc(size);
+                if (!bitmap) {
+                    gk_ttf_unlock();
+                    return gk_error_result(GK_ERR_NOMEM);
+                }
+                free(victim->bitmap);
+                victim->capacity = size;
+            }
+            memset(bitmap, 0, size);
+            stbtt_MakeGlyphBitmapSubpixel(info, bitmap, width, height, width,
+                                          scale, scale, xshift, 0.0f, glyph);
+            victim->used = 1;
+            victim->font_key = font_key;
+            victim->glyph = (uint32_t)glyph;
+            victim->height_bits = gk_ttf_float_bits(pixel_height);
+            victim->xshift_bits = gk_ttf_float_bits(xshift);
+            victim->width = width;
+            victim->height = height;
+            victim->xoff = ix0;
+            victim->yoff = iy0;
+            victim->bitmap = bitmap;
+            entry = victim;
+        }
+        entry->use = ++gk_ttf_cache_clock;
+        int entry_left = (int)xfloor + entry->xoff;
+        int entry_top = baseline + entry->yoff;
+        gk_ttf_blend_bitmap(canvas, entry->bitmap, entry->width, entry->height,
+                            entry_left, entry_top, foreground, text_alpha);
+        gk_ttf_unlock();
+        return 0;
+    }
+
     unsigned char* bitmap = (unsigned char*)malloc(size);
     if (!bitmap) return gk_error_result(GK_ERR_NOMEM);
     memset(bitmap, 0, size);
     stbtt_MakeGlyphBitmapSubpixel(info, bitmap, width, height, width,
                                   scale, scale, xshift, 0.0f, glyph);
-
-    int left = (int)xfloor + ix0;
-    int top = baseline + iy0;
-    for (int row = 0; row < height; row++) {
-        int32_t py = top + row;
-        if (py < 0 || py >= (int32_t)canvas->height) continue;
-        for (int col = 0; col < width; col++) {
-            uint32_t coverage = bitmap[(size_t)row * (size_t)width + (size_t)col];
-            int32_t px = left + col;
-            if (!coverage || px < 0 || px >= (int32_t)canvas->width) continue;
-            uint32_t alpha = (text_alpha * coverage + 127u) / 255u;
-            gk_canvas_blend_pixel(canvas, px, py, (alpha << 24) | foreground);
-        }
-    }
+    gk_ttf_blend_bitmap(canvas, bitmap, width, height, left, top,
+                        foreground, text_alpha);
     free(bitmap);
     return 0;
 }
@@ -310,7 +447,8 @@ int32_t gk_canvas_draw_ttf_text_utf8(gk_canvas_t* canvas,
             xpos += (float)stbtt_GetGlyphKernAdvance(
                 info, previous_glyph, glyph) * scale;
         }
-        result = gk_ttf_draw_glyph(canvas, info, glyph, scale, xpos,
+        result = gk_ttf_draw_glyph(canvas, info, state->cache_key, glyph,
+                                   scale, pixel_height, xpos,
                                    line_y_baseline, foreground, text_alpha);
         if (result < 0) return result;
         float advance = 0.0f;

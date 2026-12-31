@@ -22,6 +22,7 @@ MARKERS = [
     b'TTFDEMO:loaded',
     b'TTFDEMO:ink',
     b'TTFDEMO:compose',
+    b'TTFDEMO:cache',
     b'TTFDEMO:passed',
 ]
 

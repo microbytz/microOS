@@ -788,9 +788,13 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   a34d8d536ce7c11b9163ab2d524721c1f4df1452cce6595c4f11d3048384f925).
   CRITICAL TRUST BOUNDARY: upstream stb_truetype says it does not range-check
   all offsets and must not parse untrusted font files. This API is for trusted
-  embedded/verified fonts only. Unlike canvas.h it may allocate temporary
-  glyph bitmaps with malloc and uses floating-point/x87 math in ring 3.
-  `tools/ttfdemo.c` uses the trusted vendored Verdana copy only as a test
+  embedded/verified fonts only. Unlike canvas.h it may allocate glyph bitmaps
+  with malloc and uses floating-point/x87 math in ring 3. Small glyphs are
+  retained in a process-global LRU cache: 64 entries, each at most 4096
+  coverage bytes, keyed by font initialization, glyph, exact pixel height and
+  horizontal subpixel shift; oversized glyphs still use temporary bitmaps.
+  gk_ttf_cache_clear releases cached bitmaps. `tools/ttfdemo.c` uses the
+  trusted vendored Verdana copy only as a test
   payload. `python tools/test_truetype.py` preloads the disposable kernel by
   default (rendering, not boot latency, is under test); GEMINI_NATIVE_BOOT=1
   opts into the very slow BIOS disk-load path. Host coverage is in
