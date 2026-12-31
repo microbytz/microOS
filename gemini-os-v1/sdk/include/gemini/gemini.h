@@ -17,5 +17,6 @@
 #include "appstore.h"
 #include "debug.h"
 #include "canvas.h"
+#include "truetype.h"
 
 #endif

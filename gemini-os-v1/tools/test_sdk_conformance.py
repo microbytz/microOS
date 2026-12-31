@@ -9,6 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ROOT / ("_sdk_conformance.exe" if os.name == "nt" else "_sdk_conformance")
 OBJ = ROOT / "_sdkdemo_conformance.o"
+TTF_OBJ = ROOT / "_truetype_conformance.o"
 
 
 def run(cmd):
@@ -21,7 +22,7 @@ def main():
     if not gcc:
         print("sdk conformance: gcc not found", file=sys.stderr)
         return 1
-    for artifact in (EXE, OBJ):
+    for artifact in (EXE, OBJ, TTF_OBJ):
         try:
             artifact.unlink()
         except FileNotFoundError:
@@ -32,17 +33,23 @@ def main():
         run([
             gcc, "-std=c99", "-Wall", "-Wextra", "-Werror",
             "-DGEMKIT_HOST", "-Isdk/include",
-            "sdk/hostmock.c", "sdk/test_conformance.c", "-o", str(EXE),
+            "sdk/hostmock.c", "sdk/test_conformance.c", "sdk/truetype.c",
+            "-lm", "-o", str(EXE),
         ])
         run([str(EXE)])
         run([
             gcc, "-m32", "-ffreestanding", "-Wall", "-Wextra", "-Werror",
             "-Iposix", "-Isdk/include", "-c", "posix/sdkdemo.c", "-o", str(OBJ),
         ])
+        run([
+            gcc, "-m32", "-ffreestanding", "-nostdlib", "-fno-builtin",
+            "-Wall", "-Wextra", "-Werror", "-Ilibc", "-Isdk/include",
+            "-c", "sdk/truetype.c", "-o", str(TTF_OBJ),
+        ])
     except subprocess.CalledProcessError as exc:
         return exc.returncode or 1
     finally:
-        for artifact in (EXE, OBJ):
+        for artifact in (EXE, OBJ, TTF_OBJ):
             try:
                 artifact.unlink()
             except FileNotFoundError:

@@ -113,6 +113,12 @@ def build_app(src, extra_cflags=None, extra_objs=None):
     # SDK headers are shared by the public API and the legacy gemkit shim.
     if 'gemkit.h' in src_text or 'gemini/' in src_text:
         inputs += glob.glob(os.path.join(ROOT, 'sdk', 'include', 'gemini', '*.h'))
+    if 'gk_ttf_' in src_text or 'gk_canvas_draw_ttf' in src_text:
+        extra_objs = list(extra_objs or [])
+        truetype_o = build_truetype()
+        if truetype_o not in extra_objs:
+            extra_objs.append(truetype_o)
+        inputs.append(truetype_o)
     if is_cpp:
         inputs += [CPP_SUPPORT, EH_CPP, EH_ASM, EH_BEGIN, EH_END]
     if not stale(elf, inputs):
@@ -218,6 +224,17 @@ def build_canvas_bridge():
     out = os.path.join(BUILD, 'canvas_bridge.o')
     headers = glob.glob(os.path.join(ROOT, 'sdk', 'include', 'gemini', '*.h'))
     if stale(out, [src] + headers):
+        run(['gcc'] + CFLAGS + ['-c', src, '-o', out])
+    return out
+
+
+def build_truetype():
+    """Compile the optional scalable TrueType canvas renderer."""
+    src = os.path.join(ROOT, 'sdk', 'truetype.c')
+    out = os.path.join(BUILD, 'truetype.o')
+    headers = glob.glob(os.path.join(ROOT, 'sdk', 'include', 'gemini', '*.h'))
+    vendor = os.path.join(ROOT, 'sdk', 'vendor', 'stb_truetype.h')
+    if stale(out, [src, vendor] + headers):
         run(['gcc'] + CFLAGS + ['-c', src, '-o', out])
     return out
 

@@ -782,6 +782,20 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   and scalars outside Latin-1 use `?`. Run
   `python tools/generate_canvas_font.py` after changing the kernel table or
   accent mappings; `--check` verifies freshness.
+- `sdk/truetype.c` plus `sdk/include/gemini/truetype.h` is the optional
+  scalable-text module. It wraps vendored stb_truetype v1.26
+  (`sdk/vendor/stb_truetype.h`, sha256
+  a34d8d536ce7c11b9163ab2d524721c1f4df1452cce6595c4f11d3048384f925).
+  CRITICAL TRUST BOUNDARY: upstream stb_truetype says it does not range-check
+  all offsets and must not parse untrusted font files. This API is for trusted
+  embedded/verified fonts only. Unlike canvas.h it may allocate temporary
+  glyph bitmaps with malloc and uses floating-point/x87 math in ring 3.
+  `tools/ttfdemo.c` uses the trusted vendored Verdana copy only as a test
+  payload. `python tools/test_truetype.py` preloads the disposable kernel by
+  default (rendering, not boot latency, is under test); GEMINI_NATIVE_BOOT=1
+  opts into the very slow BIOS disk-load path. Host coverage is in
+  sdk/test_conformance.c and `python tools/test_sdk_conformance.py` links and
+  freestanding-compiles sdk/truetype.c.
 - `posix/canvasdemo.c` is the visual canvas example. Run
   `python tools/test_render_benchmark.py` for a disposable QEMU boot of the
   demo plus full-frame and padded partial-update measurements using current

@@ -106,6 +106,11 @@ SDK 1.2 includes debug and private-directory calls alongside TCP listener, UDP,
 socket selection and TLS wrappers in `gemini/sockets.h`. Calls use negative
 errno values and nonblocking retries. UDP must be bound to a nonzero port.
 TLS uses one shared kernel session and requires RDRAND and a valid RTC date.
+The canvas SDK also includes an optional scalable TrueType text module. It is
+limited to trusted embedded or verified fonts because the underlying
+stb_truetype parser is not hardened against hostile font data. It supports
+UTF-8 Unicode cmap lookup, simple kerning and basic Latin accent composition,
+but not bidirectional or complex-script shaping.
 
 ATA PIO, AHCI and NVMe support 512-byte sector I/O. AHCI selects the first
 usable SATA port; NVMe uses namespace 1. The polling drivers have been tested
@@ -132,11 +137,14 @@ python tools/test_dhcp.py --debug
 python tools/test_package_sign.py
 python tools/test_fs_persistence.py
 python tools/test_store_update_recovery.py
+python tools/test_truetype.py
 ```
 
 The QEMU tests build disposable images using the normal kernel objects. Set
 `QEMU` if the executable is installed elsewhere. When boot-loader latency is
 not under test, `GEMINI_PRELOAD_KERNEL=1` preloads the disposable kernel while
-still using the test disk image. The signing test uses
+still using the test disk image. Most QEMU tests honor
+`GEMINI_PRELOAD_KERNEL=1`; `test_truetype.py` preloads by default and uses
+`GEMINI_NATIVE_BOOT=1` for the slower native-boot variant. The signing test uses
 temporary keys and compiles the BearSSL verifier with the host GCC. Store
 tests provision a temporary publisher in a disposable kernel.

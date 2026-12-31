@@ -2,6 +2,7 @@
 // Build with GEMKIT_HOST defined; link sdk/hostmock.c with this test.
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <gemini/gemini.h>
@@ -659,6 +660,126 @@ static void test_sockets(void) {
     CHECK(gk_close(udp) == 0);
 }
 
+
+static uint32_t count_nonzero_pixels(const uint32_t* pixels, size_t count) {
+    uint32_t result = 0;
+    for (size_t i = 0; i < count; i++) if (pixels[i]) result++;
+    return result;
+}
+
+static uint8_t* load_test_font(size_t* size_out) {
+    const char* path = "vendor/dotnetanywhere/dna/Fonts/verdana.ttf";
+    FILE* file = fopen(path, "rb");
+    if (!file) return 0;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return 0;
+    }
+    long size = ftell(file);
+    if (size <= 0 || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return 0;
+    }
+    uint8_t* data = (uint8_t*)malloc((size_t)size);
+    if (!data || fread(data, 1, (size_t)size, file) != (size_t)size) {
+        free(data);
+        fclose(file);
+        return 0;
+    }
+    fclose(file);
+    *size_out = (size_t)size;
+    return data;
+}
+
+static void test_canvas_truetype(void) {
+    size_t font_size = 0;
+    uint8_t* font_data = load_test_font(&font_size);
+    CHECK(font_data != 0);
+    if (!font_data) return;
+
+    gk_ttf_font_t font;
+    memset(&font, 0, sizeof(font));
+    CHECK(gk_ttf_init(0, font_data, font_size) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_init(&font, font_data, 0) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_init(&font, font_data, 11) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_init(&font, font_data, font_size) == 0);
+    CHECK(gk_ttf_init_index(&font, font_data, font_size, 200) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_init(&font, font_data, font_size) == 0);
+
+    uint32_t small_line = 0, large_line = 0;
+    CHECK(gk_ttf_line_height(&font, 9.0f, &small_line) == 0);
+    CHECK(gk_ttf_line_height(&font, 28.0f, &large_line) == 0);
+    CHECK(small_line >= 9 && large_line > small_line);
+    CHECK(gk_ttf_line_height(&font, 0.0f, &small_line) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_line_height(&font, 600.0f, &small_line) == -GK_ERR_INVAL);
+
+    static const char unicode_text[] = "A\xCE\xB1\xD0\x96";
+    uint32_t width = 0, ascii_width = 0;
+    CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, unicode_text,
+                                   sizeof(unicode_text) - 1, &width) == 0);
+    CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, "A", 1,
+                                   &ascii_width) == 0);
+    CHECK(width > ascii_width);
+    uint32_t newline_width = 0;
+    CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, "longer\nx", 8,
+                                   &newline_width) == 0);
+    CHECK(newline_width < width + 80);
+
+    enum { TTW = 160, TTH = 100, TTN = TTW * TTH };
+    uint32_t* small = (uint32_t*)calloc(TTN, sizeof(uint32_t));
+    uint32_t* large = (uint32_t*)calloc(TTN, sizeof(uint32_t));
+    uint32_t* precomposed = (uint32_t*)calloc(TTN, sizeof(uint32_t));
+    uint32_t* decomposed = (uint32_t*)calloc(TTN, sizeof(uint32_t));
+    uint32_t* greek = (uint32_t*)calloc(TTN, sizeof(uint32_t));
+    uint32_t* cyrillic = (uint32_t*)calloc(TTN, sizeof(uint32_t));
+    CHECK(small && large && precomposed && decomposed && greek && cyrillic);
+    if (small && large && precomposed && decomposed && greek && cyrillic) {
+        gk_canvas_t canvas;
+        CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, small, TTN) == 0);
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 2, 9.0f,
+                                      unicode_text, 0xFFFFFFFFu) == 0);
+        uint32_t small_ink = count_nonzero_pixels(small, TTN);
+        CHECK(small_ink > 20);
+
+        CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, large, TTN) == 0);
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 2, 28.0f,
+                                      unicode_text, 0xFFFFFFFFu) == 0);
+        uint32_t large_ink = count_nonzero_pixels(large, TTN);
+        CHECK(large_ink > small_ink * 2u);
+
+        CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, precomposed, TTN) == 0);
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 45, 20.0f,
+                                      "caf\xC3\xA9", 0xFFFFFFFFu) == 0);
+        CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, decomposed, TTN) == 0);
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 45, 20.0f,
+                                      "cafe\xCC\x81", 0xFFFFFFFFu) == 0);
+        CHECK(memcmp(precomposed, decomposed, TTN * sizeof(uint32_t)) == 0);
+
+        CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, greek, TTN) == 0);
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 2, 24.0f,
+                                      "\xCE\xB1", 0xFFFFFFFFu) == 0);
+        CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, cyrillic, TTN) == 0);
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 2, 24.0f,
+                                      "\xD0\x96", 0xFFFFFFFFu) == 0);
+        CHECK(count_nonzero_pixels(greek, TTN) > 20);
+        CHECK(count_nonzero_pixels(cyrillic, TTN) > 20);
+        CHECK(memcmp(greek, cyrillic, TTN * sizeof(uint32_t)) != 0);
+
+        static const char malformed[] = {(char)0xFF, 'A', 0};
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 70, 12.0f,
+                                      malformed, 0xFFFFFFFFu) == 0);
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 70, 0.0f,
+                                      "A", 0xFFFFFFFFu) == -GK_ERR_INVAL);
+    }
+    free(small);
+    free(large);
+    free(precomposed);
+    free(decomposed);
+    free(greek);
+    free(cyrillic);
+    free(font_data);
+}
+
 int main(void) {
     test_abi();
     test_gui();
@@ -669,6 +790,7 @@ int main(void) {
     test_canvas_scaled_blit();
     test_canvas_alpha();
     test_canvas_text();
+    test_canvas_truetype();
     test_files();
     test_pipe_and_system();
     test_sockets();

@@ -5,8 +5,9 @@ The SDK provides a header-only C interface to Gemini OS system calls. Include
 services, capability discovery and IPv4 networking. Individual headers are
 available under `include/gemini/`. The optional `<gemini/canvas.h>` header
 adds a caller-allocated software canvas with clipped drawing and bulk window
-presentation. The target is 32-bit x86 Gemini OS with GCC-compatible inline
-assembly.
+presentation. The optional `<gemini/truetype.h>` interface in `sdk/truetype.c`
+adds scalable TrueType text for trusted fonts. The target is 32-bit x86 Gemini
+OS with GCC-compatible inline assembly.
 
 ## Build and run
 
@@ -21,7 +22,11 @@ For a quick compile of the included example from the repository root, run
 python -c "import sys; sys.path.insert(0, 'tools'); import build_posix; build_posix.build_app('posix/sdkdemo.c')"
 ```
 
-This produces `posix/SDKDEMO.ELF`. Rebuild the image to include it. The demo
+This produces `posix/SDKDEMO.ELF`. Rebuild the image to include it. When an
+app references the TrueType entry points, `tools/build_posix.py` automatically
+compiles and links `sdk/truetype.c`; manual builds should compile that file and
+link the resulting object after the app object. The module uses the process
+allocator and floating-point math. The SDK demo
 checks the ABI/version capabilities, writes and reads `/APPDATA/SDKDEMO.TXT`,
 attempts a TCP socket (accepting an explicit permission denial), draws and
 reads back window pixels, and exits after roughly three seconds or on a key
@@ -171,6 +176,24 @@ default-font payloads.
   unsupported Unicode. Newline and tab handling are included. Its ASCII
   glyphs are generated from the kernel font; run
   `python tools/generate_canvas_font.py --check` to verify freshness.
+  `<gemini/truetype.h>` is an optional scalable-text layer rather than part
+  of the allocation-free canvas core. `gk_ttf_init()` parses caller-owned font
+  bytes, which must remain alive and unmodified while the font handle is used.
+  Glyph rasterization can allocate temporary memory. Pixel heights are positive
+  values up to 512. Text is explicit-length UTF-8 mapped through the font's
+  Unicode cmap, alpha-blended over the canvas, and advanced with simple font
+  kerning when present. Newline, carriage-return and tab handling match the
+  bitmap text API, and common decomposed Latin accents are composed. Missing
+  glyphs try U+FFFD, then `?`, then `.notdef`. There is no bidirectional text,
+  complex-script shaping, ligature formation, emoji presentation, font
+  fallback chain, or hinting-aware output. `gk_ttf_measure_text_utf8()` returns
+  the maximum horizontal advance, not a tight ink bounding box.
+  SECURITY: the parser is stb_truetype v1.26. Upstream explicitly states that
+  it does not range-check every offset and must not be used on untrusted font
+  files. The size passed to `gk_ttf_init()` is only a basic validity check; it
+  does not bound parser reads. Use only application-trusted embedded or
+  independently verified fonts; never pass untrusted downloaded or
+  user-supplied font data to this API.
   `gk_canvas_present_atomic()` and `gk_canvas_present_rect_atomic()` stage
   padded or partial regions in non-overlapping caller scratch memory and issue
   one bulk blit. This is a single-call frame submission, not a vsync or
@@ -231,6 +254,11 @@ alongside ELF protection and continued execution. Set the `QEMU` environment
 variable if QEMU is installed outside the default Windows location.
 `posix/canvasdemo.c` is the standalone interactive canvas example; the
 rendering benchmark test also boots it and checks its pixel-readback marker.
+`python tools/test_truetype.py` boots `tools/ttfdemo.c` with the trusted
+Verdana test font in a disposable image and checks scalable rendering,
+precomposed/decomposed Unicode equivalence and canvas readback markers. The
+test preloads the kernel by default because boot latency is not under test;
+set `GEMINI_NATIVE_BOOT=1` to exercise the slower BIOS disk-loading path.
 
 ## Rendering benchmark
 
