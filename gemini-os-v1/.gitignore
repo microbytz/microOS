@@ -51,3 +51,15 @@ serial.log
 /gemini-os-v7.img
 
 /gemini-os-v8.img
+# Python bytecode/cache directories
+__pycache__/
+*.py[cod]
+
+# Generated build/test trees
+/nim_build/
+/swift_build/
+/posix/nim/nimcache/
+/padding.bin
+/gemini-os-v5.img
+/bash_build/bash.tmp.exe
+/bash_build/libbash.a

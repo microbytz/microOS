@@ -20,3 +20,8 @@ dart-sdk/
 
 # Oversized ReactOS live ISO (>100MB GitHub limit; keep zip only)
 reactos-live/
+# Additional host toolchains, downloads, and agent attachments
+/.codex-attachments/
+/nim/
+/nim-2.4.2.zip
+/swift-probe/
