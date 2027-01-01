@@ -94,6 +94,7 @@ def main():
             ("GEMCANVASFONT.PHP", ROOT / "posix" / "gemcanvasfont.php"),
             ("LUAGFX.LUA", ROOT / "posix" / "luagfx.lua"),
             ("PHPGFX.PHP", ROOT / "posix" / "phpgfx.php"),
+            ("VERDANA.TTF", ROOT / "vendor" / "dotnetanywhere" / "dna" / "Fonts" / "verdana.ttf"),
         ]
         log_copy = ROOT / "nim_build" / "canvas_language_parity_serial.log"
         try:

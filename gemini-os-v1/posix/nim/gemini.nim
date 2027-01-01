@@ -145,6 +145,21 @@ proc setContentGeometry*(win: GeminiWindow, x, y: int32, width, height: uint32):
 proc windowState*(win: GeminiWindow, operation: uint32): int32 =
   gemnim_win_state(uint32(win), operation)
 
+# Whole-file loading through the mini-libc linked into every Nim app; the
+# C wrapper in gemini_nim_runtime.c keeps FILE* types out of generated code.
+# Returns an empty seq when the file is missing or unreadable.
+proc gemnim_read_file(path: cstring, buf: ptr byte, capacity: uint32): int32
+  {.importc: "gemnim_read_file", cdecl.}
+
+proc readFileBytes*(path: string, maxBytes: int = 1 shl 20): seq[byte] =
+  if maxBytes <= 0: return
+  result = newSeq[byte](maxBytes)
+  let n = gemnim_read_file(path, addr result[0], uint32(maxBytes))
+  if n <= 0:
+    result = @[]
+  else:
+    result.setLen(int(n))
+
 proc ticks*(): uint32 = gemnim_ticks()
 proc sleepMs*(ms: uint32) = gemnim_sleep_ms(ms)
 proc beep*(freqHz: uint32): int32 = gemnim_beep(freqHz)
@@ -378,3 +393,115 @@ proc presentAtomic*(canvas: var GeminiCanvas, win: GeminiWindow,
     req.presentScratch = addr scratch[0]
   req.presentScratchCapacity = csize_t(scratch.len)
   canvas.dispatch(req)
+
+
+# ---------------------------------------------------------------------------
+# Scalable TrueType text — direct FFI to sdk/truetype.c, mirroring
+# sdk/include/gemini/truetype.h. Handles are caller-owned value storage and
+# need no destroy; the chain keeps the font byte strings alive for exactly
+# the handle lifetime. Checked initialization validates untrusted font
+# bytes before parsing and is the default. Cache keys are initialization
+# counters rather than addresses, so handle storage may move safely.
+# ---------------------------------------------------------------------------
+
+type
+  TtfFontRaw* {.bycopy.} = object
+    opaque*: array[48, uint32]
+
+  TtfChain* = object
+    fonts: seq[TtfFontRaw]
+    datas: seq[seq[byte]]
+
+proc gk_ttf_validate(data: ptr byte, dataSize: csize_t,
+                     fontIndex: uint32): int32 {.importc, cdecl.}
+proc gk_ttf_init_index(font: ptr TtfFontRaw, data: ptr byte,
+                       dataSize: csize_t, fontIndex: uint32): int32
+  {.importc, cdecl.}
+proc gk_ttf_init_index_checked(font: ptr TtfFontRaw, data: ptr byte,
+                               dataSize: csize_t, fontIndex: uint32): int32
+  {.importc, cdecl.}
+proc gk_ttf_line_height(font: ptr TtfFontRaw, pixelHeight: cfloat,
+                        lineHeight: ptr uint32): int32 {.importc, cdecl.}
+proc gk_ttf_measure_text_chain_utf8(fonts: ptr TtfFontRaw, fontCount: uint32,
+                                    pixelHeight: cfloat, text: ptr uint8,
+                                    textLength: csize_t, width: ptr uint32): int32
+  {.importc, cdecl.}
+proc gk_canvas_draw_ttf_text_chain_utf8(canvas: ptr NativeCanvasView,
+                                        fonts: ptr TtfFontRaw,
+                                        fontCount: uint32, x, y: int32,
+                                        pixelHeight: cfloat, text: ptr uint8,
+                                        textLength: csize_t,
+                                        colorArgb: uint32): int32
+  {.importc, cdecl.}
+proc gk_ttf_cache_clear_impl(): void {.importc: "gk_ttf_cache_clear", cdecl.}
+
+const TtfMaxFonts* = 16
+
+proc validateTtf*(data: seq[byte], fontIndex: uint32 = 0): int32 =
+  if data.len == 0: return -22
+  gk_ttf_validate(unsafeAddr data[0], csize_t(data.len), fontIndex)
+
+proc initTtfChain*(datas: openArray[seq[byte]], fontIndex: uint32 = 0,
+                   checked: bool = true): TtfChain =
+  ## Initialize one handle per font byte string as a contiguous fallback
+  ## chain of 1..16 fonts. Returns an empty chain (fontCount == 0) on error;
+  ## check with isValid.
+  if datas.len < 1 or datas.len > TtfMaxFonts: return
+  for d in datas:
+    if d.len == 0: return
+  result.datas = @datas
+  result.fonts = newSeq[TtfFontRaw](datas.len)
+  for i in 0 ..< datas.len:
+    let rc =
+      if checked:
+        gk_ttf_init_index_checked(addr result.fonts[i],
+          unsafeAddr result.datas[i][0], csize_t(result.datas[i].len), fontIndex)
+      else:
+        gk_ttf_init_index(addr result.fonts[i],
+          unsafeAddr result.datas[i][0], csize_t(result.datas[i].len), fontIndex)
+    if rc != 0:
+      result.fonts = @[]
+      result.datas = @[]
+      return
+
+proc isValid*(chain: TtfChain): bool =
+  chain.fonts.len > 0 and chain.fonts.len <= TtfMaxFonts
+
+proc fontCount*(chain: TtfChain): int = chain.fonts.len
+
+proc ttfLineHeight*(chain: TtfChain, pixelHeight: cfloat): tuple[height: uint32, rc: int32] =
+  if not chain.isValid: return (0'u32, -22'i32)
+  var h: uint32
+  let rc = gk_ttf_line_height(addr chain.fonts[0], pixelHeight, addr h)
+  (h, rc)
+
+proc measureTtfText*(chain: TtfChain, pixelHeight: cfloat,
+                     text: string): tuple[width: uint32, rc: int32] =
+  if not chain.isValid: return (0'u32, -22'i32)
+  var width: uint32
+  var textPtr: ptr uint8
+  if text.len > 0:
+    textPtr = cast[ptr uint8](unsafeAddr text[0])
+  let rc = gk_ttf_measure_text_chain_utf8(addr chain.fonts[0],
+    uint32(chain.fonts.len), pixelHeight, textPtr, csize_t(text.len), addr width)
+  (width, rc)
+
+proc drawTtfText*(canvas: var GeminiCanvas, chain: TtfChain, x, y: int32,
+                  pixelHeight: cfloat, text: string, colorArgb: uint32): int32 =
+  ## Alpha-blend shaped UTF-8 text onto the canvas. x,y are the top-left
+  ## corner of the first typographic line box; color is ARGB.
+  if not canvas.isValid or not chain.isValid: return -22
+  var view = NativeCanvasView(width: canvas.width, height: canvas.height,
+    stride: canvas.width, pixels: addr canvas.pixels[0],
+    capacityPixels: csize_t(canvas.pixels.len))
+  var textPtr: ptr uint8
+  if text.len > 0:
+    textPtr = cast[ptr uint8](unsafeAddr text[0])
+  gk_canvas_draw_ttf_text_chain_utf8(addr view, addr chain.fonts[0],
+    uint32(chain.fonts.len), x, y, pixelHeight, textPtr, csize_t(text.len),
+    colorArgb)
+
+proc ttfCacheClear*() =
+  ## Release the process-global glyph and shaped-layout caches. Optional;
+  ## the caches are bounded.
+  gk_ttf_cache_clear_impl()

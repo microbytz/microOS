@@ -1046,6 +1046,10 @@ typedef struct {
     uint32_t text_offset, text_length;
     uint32_t color, window;
     uint32_t present_scratch_offset, present_scratch_capacity;
+    uint32_t ttf_fonts_offset, ttf_font_count;
+    uint32_t ttf_data_offset, ttf_data_size;
+    uint32_t ttf_font_index, ttf_pixel_height_bits;
+    uint32_t ttf_result_offset;
 } wasm_canvas_request_t;
 
 m3ApiRawFunction(gemini_canvas_dispatch) {
@@ -1152,6 +1156,65 @@ m3ApiRawFunction(gemini_canvas_dispatch) {
         request.present_scratch = (uint32_t*)m3ApiOffsetToPtr(
             guest_req->present_scratch_offset);
         m3ApiCheckMem(request.present_scratch, (uint32_t)bytes);
+    }
+    if (guest_req->op >= GK_CANVAS_OP_TTF_VALIDATE) {
+        // TrueType bridge operations. Font handles are 192-byte value
+        // storage (GK_TTF_STORAGE_WORDS 32-bit words) the guest owns in its
+        // linear memory; init ops write one handle, measure/draw read a
+        // contiguous chain of them.
+        request.ttf_font_count = guest_req->ttf_font_count;
+        request.ttf_data_size = guest_req->ttf_data_size;
+        request.ttf_font_index = guest_req->ttf_font_index;
+        request.ttf_pixel_height_bits = guest_req->ttf_pixel_height_bits;
+        uint32_t font_handles = 0;
+        if (guest_req->op == GK_CANVAS_OP_TTF_INIT ||
+            guest_req->op == GK_CANVAS_OP_TTF_INIT_CHECKED) {
+            font_handles = 1;
+        } else if (guest_req->op == GK_CANVAS_OP_TTF_LINE_HEIGHT ||
+                   guest_req->op == GK_CANVAS_OP_TTF_MEASURE ||
+                   guest_req->op == GK_CANVAS_OP_TTF_DRAW) {
+            font_handles = guest_req->ttf_font_count;
+            if (!font_handles || font_handles > 16)
+                m3ApiReturn(-GK_ERR_INVAL);
+        }
+        if (font_handles) {
+            uint64_t bytes = (uint64_t)font_handles * 192u;
+            if (!guest_req->ttf_fonts_offset)
+                m3ApiReturn(-GK_ERR_INVAL);
+            request.ttf_fonts = m3ApiOffsetToPtr(guest_req->ttf_fonts_offset);
+            m3ApiCheckMem(request.ttf_fonts, (uint32_t)bytes);
+        }
+        if (guest_req->ttf_data_size) {
+            if (!guest_req->ttf_data_offset)
+                m3ApiReturn(-GK_ERR_INVAL);
+            const void* guest_data = m3ApiOffsetToPtr(guest_req->ttf_data_offset);
+            m3ApiCheckMem((void*)guest_data, guest_req->ttf_data_size);
+            if (guest_req->op == GK_CANVAS_OP_TTF_INIT ||
+                guest_req->op == GK_CANVAS_OP_TTF_INIT_CHECKED) {
+                // Font bytes must outlive the initialized handle, but the
+                // handle stores host pointers into whatever memory they came
+                // from. Guest linear memory can be reallocated by
+                // memory.grow, which would silently dangle those pointers on
+                // every later measure/draw dispatch. Copy the bytes into
+                // host memory so the parsed font stays valid no matter how
+                // the guest heap moves. Copies are deliberately never freed
+                // (handles have no destroy operation); the total is bounded
+                // by the fonts an app initializes and released at exit.
+                void* copy = malloc(guest_req->ttf_data_size);
+                if (!copy)
+                    m3ApiReturn(-GK_ERR_NOMEM);
+                memcpy(copy, guest_data, guest_req->ttf_data_size);
+                request.ttf_data = copy;
+            } else {
+                request.ttf_data = guest_data;
+            }
+        }
+        if (guest_req->ttf_result_offset) {
+            request.ttf_result =
+                (uint32_t*)m3ApiOffsetToPtr(guest_req->ttf_result_offset);
+            m3ApiCheckMem(request.ttf_result, 4);
+        }
+        m3ApiReturn(gk_ttf_bridge_dispatch(&canvas, &request));
     }
     m3ApiReturn(gk_canvas_bridge_dispatch(&canvas, &request));
 }

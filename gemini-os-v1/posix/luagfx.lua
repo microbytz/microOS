@@ -133,6 +133,56 @@ for i = 1, 4 do
 end
 print("LUAGFX:pixels")
 
+-- Scalable TrueType text: load the test font through the io library,
+-- checked-init native side, measure, draw onto a private canvas, count ink.
+local fontFile = io.open("/APPS/VERDANA.TTF", "rb")
+if not fontFile then
+    print("LUAGFX:ttf-load-fail")
+    os.exit(1)
+end
+local fontBytes = fontFile:read("*a")
+fontFile:close()
+if not fontBytes or #fontBytes < 1000 then
+    print("LUAGFX:ttf-load-fail")
+    os.exit(1)
+end
+local ttfHandle = gemini.ttfInit(fontBytes)
+if not ttfHandle then
+    print("LUAGFX:ttf-init-fail")
+    os.exit(1)
+end
+local lineHeight = gemini.ttfLineHeight(ttfHandle, 12.0)
+local measured = gemini.ttfMeasure(ttfHandle, 12.0, "Ttf7")
+if not lineHeight or not measured or lineHeight == 0 or measured == 0 then
+    print("LUAGFX:ttf-measure-fail")
+    os.exit(1)
+end
+local ttfPixels = {}
+for i = 1, 64 * 20 do ttfPixels[i] = 0 end
+local ttfCanvas = gemini.newCanvas(64, 20, ttfPixels)
+if not ttfCanvas then
+    print("LUAGFX:ttf-canvas-fail")
+    os.exit(1)
+end
+if ttfCanvas:drawTtfText(ttfHandle, 1, 1, 12.0, "Ttf7", 0xffffffff) < 0 then
+    print("LUAGFX:ttf-draw-fail")
+    os.exit(1)
+end
+if ttfCanvas:present(win, 16, 42) < 0 then
+    print("LUAGFX:ttf-present-fail")
+    os.exit(1)
+end
+local ink = 0
+for i = 1, 64 * 20 do
+    if ttfPixels[i] ~= 0 then ink = ink + 1 end
+end
+gemini.ttfFree(ttfHandle)
+if ink < 10 then
+    print("LUAGFX:ttf-ink-fail")
+    os.exit(1)
+end
+print("LUAGFX:ttf")
+
 gemini.setTitle(win, "Lua Gemini 1.3")
 gemini.beep(880)
 gemini.sleepMs(30)

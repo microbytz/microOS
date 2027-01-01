@@ -218,6 +218,37 @@ default-font payloads.
   states that it does not range-check every offset. Never use the fast
   trusted-font APIs on untrusted downloaded or user-supplied font data, and
   treat checked loading as risk reduction rather than a complete guarantee.
+  LANGUAGE BINDINGS: the scalable renderer is available in every Milestone 2
+  language, always through the same sdk/truetype.c implementation:
+  - Rust: gemini::gui::TtfChain (validate/init/line_height/measure) plus
+    Canvas::draw_ttf_text; the chain borrows the font byte slices, keeping
+    lifetimes honest at compile time.
+  - TinyGo: gemini.TtfValidate/TtfInitChain plus Canvas.DrawTtfText. WASM
+    guests cannot link C, so the wasm3 host driver forwards TTF operations
+    through the gemini_canvas_dispatch bridge (ops 22..28). Init copies font
+    bytes into host memory, so guest heap movement cannot dangle the parsed
+    font; copies are intentionally never freed per process.
+  - Nim: validateTtf/initTtfChain/ttfLineHeight/measureTtfText/
+    drawTtfText/ttfCacheClear in posix/nim/gemini.nim; the chain object
+    retains the font byte seqs.
+  - Embedded Swift: GeminiTtf in posix/swift/Gemini.swift plus
+    GeminiCanvas.drawTtfText. Handle storage is caller-owned (48 machine
+    words per font). posix/swift/runtime.c supplies the freestanding
+    malloc/calloc/free/floor/ceil/sqrt/fmod/pow/cos/acos the renderer needs
+    and posix/swift/clangshim supplies the libc headers; the floor/fmod/pow
+    implementations are renderer-grade, not correctly-rounded libm.
+  - Lua: gemini.ttfInit/ttfFree/ttfLineHeight/ttfMeasure/ttfDraw/
+    ttfCacheClear plus GeminiCanvas:drawTtfText in posix/gemcanvas.lua.
+    Handles are slot numbers; font bytes are copied into host memory at init
+    and released by ttfFree. Rendering round-trips the pixel table through
+    the engine per call, so prefer fewer longer strings.
+  - PHP: gemini_ttf_init/free/line_height/measure/draw/cache_clear in the
+    gemini extension plus GeminiCanvas::drawTtfText in posix/gemcanvas.php.
+    Same handle and copy semantics as Lua; arrays are values, so the wrapper
+    reassigns the pixel array from the native result.
+  All bindings use checked font initialization by default. The six-language
+  parity harness boots TrueType sections in QEMU; see
+  tools/test_canvas_language_parity.py.
   `gk_canvas_present_atomic()` and `gk_canvas_present_rect_atomic()` stage
   padded or partial regions in non-overlapping caller scratch memory and issue
   one bulk blit. This is a single-call frame submission, not a vsync or

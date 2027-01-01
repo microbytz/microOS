@@ -10,6 +10,28 @@
 #include "ext/standard/info.h"
 
 #include "../../../../posix/gemkit.h"
+#include "../../../../sdk/include/gemini/truetype.h"
+
+/* Scalable TrueType rendering for script canvases. Script pixels live in
+   PHP arrays, so drawing copies the array into a native scratch canvas,
+   renders with the C engine and returns the modified pixel array (PHP
+   arrays are values, so callers reassign: $pixels = gemini_ttf_draw(...)).
+   Font bytes are copied at init so the Zend allocator can never pull them
+   out from under a live handle; handles are released with gemini_ttf_free.
+   Initialization always uses the checked parser - scripts must never parse
+   unvalidated font bytes. */
+#define GEMINI_TTF_MAX_FONTS 8
+static struct {
+    int in_use;
+    uint8_t *data;
+    gk_ttf_font_t font;
+} gemini_ttf_fonts[GEMINI_TTF_MAX_FONTS];
+
+static int gemini_ttf_slot(zend_long handle) {
+    if (handle < 1 || handle > GEMINI_TTF_MAX_FONTS) return -1;
+    if (!gemini_ttf_fonts[handle - 1].in_use) return -1;
+    return (int)handle - 1;
+}
 
 static PHP_MINFO_FUNCTION(gemini);
 
@@ -227,4 +249,155 @@ PHP_FUNCTION(gemini_ticks)
 {
     ZEND_PARSE_PARAMETERS_NONE();
     RETURN_LONG((zend_long)gk_ticks());
+}
+
+PHP_FUNCTION(gemini_ttf_init)
+{
+    zend_string *bytes;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(bytes)
+    ZEND_PARSE_PARAMETERS_END();
+    int slot = -1;
+    for (int i = 0; i < GEMINI_TTF_MAX_FONTS; i++)
+        if (!gemini_ttf_fonts[i].in_use) { slot = i; break; }
+    if (slot < 0 || ZSTR_LEN(bytes) == 0) {
+        RETURN_FALSE;
+    }
+    uint8_t *copy = (uint8_t *)malloc(ZSTR_LEN(bytes));
+    if (!copy) {
+        RETURN_FALSE;
+    }
+    memcpy(copy, ZSTR_VAL(bytes), ZSTR_LEN(bytes));
+    if (gk_ttf_init_checked(&gemini_ttf_fonts[slot].font, copy,
+                            ZSTR_LEN(bytes)) != 0) {
+        free(copy);
+        RETURN_FALSE;
+    }
+    gemini_ttf_fonts[slot].in_use = 1;
+    gemini_ttf_fonts[slot].data = copy;
+    RETURN_LONG(slot + 1);
+}
+
+PHP_FUNCTION(gemini_ttf_free)
+{
+    zend_long handle;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_LONG(handle)
+    ZEND_PARSE_PARAMETERS_END();
+    int slot = gemini_ttf_slot(handle);
+    if (slot < 0) {
+        RETURN_FALSE;
+    }
+    free(gemini_ttf_fonts[slot].data);
+    gemini_ttf_fonts[slot].data = NULL;
+    gemini_ttf_fonts[slot].in_use = 0;
+    RETURN_TRUE;
+}
+
+PHP_FUNCTION(gemini_ttf_line_height)
+{
+    zend_long handle;
+    double pixel_height;
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_LONG(handle)
+        Z_PARAM_DOUBLE(pixel_height)
+    ZEND_PARSE_PARAMETERS_END();
+    int slot = gemini_ttf_slot(handle);
+    if (slot < 0) {
+        RETURN_FALSE;
+    }
+    uint32_t height = 0;
+    if (gk_ttf_line_height(&gemini_ttf_fonts[slot].font,
+                           (float)pixel_height, &height) != 0) {
+        RETURN_FALSE;
+    }
+    RETURN_LONG((zend_long)height);
+}
+
+PHP_FUNCTION(gemini_ttf_measure)
+{
+    zend_long handle;
+    double pixel_height;
+    zend_string *text;
+    ZEND_PARSE_PARAMETERS_START(3, 3)
+        Z_PARAM_LONG(handle)
+        Z_PARAM_DOUBLE(pixel_height)
+        Z_PARAM_STR(text)
+    ZEND_PARSE_PARAMETERS_END();
+    int slot = gemini_ttf_slot(handle);
+    if (slot < 0) {
+        RETURN_FALSE;
+    }
+    uint32_t width = 0;
+    if (gk_ttf_measure_text_utf8(&gemini_ttf_fonts[slot].font,
+                                 (float)pixel_height, ZSTR_VAL(text),
+                                 ZSTR_LEN(text), &width) != 0) {
+        RETURN_FALSE;
+    }
+    RETURN_LONG((zend_long)width);
+}
+
+PHP_FUNCTION(gemini_ttf_cache_clear)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    gk_ttf_cache_clear();
+}
+
+PHP_FUNCTION(gemini_ttf_draw)
+{
+    zend_long handle, width, height, x, y, color;
+    double pixel_height;
+    zval *pixels;
+    zend_string *text;
+    ZEND_PARSE_PARAMETERS_START(9, 9)
+        Z_PARAM_LONG(handle)
+        Z_PARAM_ARRAY(pixels)
+        Z_PARAM_LONG(width)
+        Z_PARAM_LONG(height)
+        Z_PARAM_LONG(x)
+        Z_PARAM_LONG(y)
+        Z_PARAM_DOUBLE(pixel_height)
+        Z_PARAM_STR(text)
+        Z_PARAM_LONG(color)
+    ZEND_PARSE_PARAMETERS_END();
+    int slot = gemini_ttf_slot(handle);
+    if (slot < 0) {
+        RETURN_FALSE;
+    }
+    if (width <= 0 || height <= 0 || width > 0xFFFF || height > 0xFFFF ||
+        (uint64_t)width > (uint64_t)GK_GUI_MAX_BLIT_PIXELS / (uint64_t)height) {
+        RETURN_FALSE;
+    }
+    size_t count = (size_t)width * (size_t)height;
+    if ((size_t)zend_hash_num_elements(Z_ARRVAL_P(pixels)) < count) {
+        RETURN_FALSE;
+    }
+    uint32_t *buf = (uint32_t *)malloc(count * sizeof(uint32_t));
+    if (!buf) {
+        RETURN_FALSE;
+    }
+    size_t index = 0;
+    zval *value;
+    ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(pixels), value) {
+        if (index >= count) break;
+        buf[index++] = (uint32_t)zval_get_long(value);
+    } ZEND_HASH_FOREACH_END();
+    gk_canvas_t canvas;
+    canvas.width = (uint32_t)width;
+    canvas.height = (uint32_t)height;
+    canvas.stride = (uint32_t)width;
+    canvas.pixels = buf;
+    canvas.capacity_pixels = count;
+    int32_t rc = gk_canvas_draw_ttf_text_utf8(
+        &canvas, &gemini_ttf_fonts[slot].font, (int32_t)x, (int32_t)y,
+        (float)pixel_height, ZSTR_VAL(text), ZSTR_LEN(text), (uint32_t)color);
+    if (rc != 0) {
+        free(buf);
+        RETURN_FALSE;
+    }
+    array_init(return_value);
+    for (size_t i = 0; i < count; i++) {
+        add_next_index_long(return_value, (zend_long)buf[i]);
+    }
+    free(buf);
 }

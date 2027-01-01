@@ -5,7 +5,8 @@
 extern crate gemini;
 
 use gemini::print_str;
-use gemini::gui::{BitmapFont, Canvas, CanvasPoint, Window};
+use gemini::fs;
+use gemini::gui::{BitmapFont, Canvas, CanvasPoint, TtfChain, Window};
 use gemini::process;
 
 fn fail(msg: &str) -> i32 {
@@ -156,6 +157,45 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         return fail("RUSTGFX:pixels-fail\n");
     }
     print_str("RUSTGFX:pixels\n");
+
+    // Scalable TrueType text: load the test font, checked-initialize a
+    // single-font chain, measure, draw onto a private canvas and verify ink.
+    let font_bytes = match fs::File::open_read("/APPS/VERDANA.TTF") {
+        Ok(mut f) => match f.read_to_end() {
+            Ok(b) => b,
+            Err(_) => return fail("RUSTGFX:ttf-load-fail\n"),
+        },
+        Err(_) => return fail("RUSTGFX:ttf-load-fail\n"),
+    };
+    if font_bytes.len() < 1000 || TtfChain::validate(&font_bytes, 0).is_err() {
+        return fail("RUSTGFX:ttf-validate-fail\n");
+    }
+    let chain = match TtfChain::init(&[&font_bytes], 0, true) {
+        Ok(c) => c,
+        Err(_) => return fail("RUSTGFX:ttf-init-fail\n"),
+    };
+    if chain.measure(12.0, "Ttf7").unwrap_or(0) == 0 ||
+       chain.line_height(12.0).unwrap_or(0) == 0 {
+        return fail("RUSTGFX:ttf-measure-fail\n");
+    }
+    let mut ttf_pixels = [0u32; 64 * 20];
+    let mut ttf_canvas = match Canvas::new(64, 20, &mut ttf_pixels) {
+        Ok(c) => c,
+        Err(_) => return fail("RUSTGFX:ttf-canvas-fail\n"),
+    };
+    ttf_canvas.clear(0);
+    if ttf_canvas.draw_ttf_text(&chain, 1, 1, 12.0, "Ttf7", 0xffffffff).is_err() {
+        return fail("RUSTGFX:ttf-draw-fail\n");
+    }
+    if ttf_canvas.present(win, 16, 42).is_err() {
+        return fail("RUSTGFX:ttf-present-fail\n");
+    }
+    drop(ttf_canvas);
+    let ink = ttf_pixels.iter().filter(|&&p| p != 0).count();
+    if ink < 10 {
+        return fail("RUSTGFX:ttf-ink-fail\n");
+    }
+    print_str("RUSTGFX:ttf\n");
 
     let _ = win.set_title("Rust Gemini 1.3");
     let _ = gemini::gui::beep(880);

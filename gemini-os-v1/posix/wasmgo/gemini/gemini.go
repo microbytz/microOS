@@ -4,6 +4,7 @@
 package gemini
 
 import (
+	"math"
 	"runtime"
 	"unsafe"
 )
@@ -164,6 +165,10 @@ type canvasNativeRequest struct {
 	text, textLength uint32
 	color, window uint32
 	presentScratch, presentScratchCapacity uint32
+	ttfFonts, ttfFontCount         uint32
+	ttfData, ttfDataSize           uint32
+	ttfFontIndex, ttfPixelHeight   uint32
+	ttfResult                      uint32
 }
 
 func NewCanvas(width, height uint32, pixels []uint32) (*Canvas, int32) {
@@ -508,4 +513,194 @@ func SetGeometry(win uint32, x, y int32, width, height uint32) int32 {
 	xy := (uint32(uint16(y)) << 16) | uint32(uint16(x))
 	wh := ((width & 0xffff) << 16) | (height & 0xffff)
 	return hostWindowState(win, WinSetGeometry, xy, wh)
+}
+
+// ---------------------------------------------------------------------------
+// Scalable TrueType text. Mirrors sdk/include/gemini/truetype.h through the
+// host driver's TTF bridge operations. The font bytes must be keepalive
+// pinned for the lifetime of initialized handles; TtfChain retains the
+// slices for exactly that reason. Handles are value storage and need no
+// destroy. The checked initializer validates untrusted font bytes before
+// use and is the recommended default.
+// ---------------------------------------------------------------------------
+
+const (
+	ttfOpValidate    = 22
+	ttfOpInit        = 23
+	ttfOpInitChecked = 24
+	ttfOpLineHeight  = 25
+	ttfOpMeasure     = 26
+	ttfOpDraw        = 27
+	ttfOpCacheClear  = 28
+	ttfMaxFonts      = 16
+)
+
+// TtfChain is one or more initialized TrueType font handles laid out
+// contiguously as the fallback chain the renderer expects. A single font
+// is a chain of one.
+type TtfChain struct {
+	storage []uint32 // 48 words per font handle, contiguous by contract
+	data    [][]byte // font bytes must outlive the handles
+	count   uint32
+}
+
+// scratch view for the canvas-independent TTF operations: the host driver
+// validates a view for every dispatch even when the operation never draws.
+func ttfScratchView() (canvasNativeView, []uint32) {
+	pixels := make([]uint32, 1)
+	view := canvasNativeView{
+		width: 1, height: 1, stride: 1,
+		pixels:   guestPointer(unsafe.Pointer(&pixels[0])),
+		capacity: 1,
+	}
+	return view, pixels
+}
+
+func ttfDispatchScratch(req *canvasNativeRequest) int32 {
+	view, pixels := ttfScratchView()
+	runtime.KeepAlive(pixels)
+	return hostCanvasDispatch(unsafe.Pointer(&view), unsafe.Pointer(req))
+}
+
+// TtfValidate checks glyf-based TrueType font bytes without initializing a
+// handle. fontIndex is 0 for ordinary single-font files. Returns 0 or a
+// negative error.
+func TtfValidate(data []byte, fontIndex uint32) int32 {
+	if len(data) == 0 {
+		return -22
+	}
+	req := canvasNativeRequest{op: ttfOpValidate}
+	req.ttfData = guestPointer(unsafe.Pointer(&data[0]))
+	req.ttfDataSize = uint32(len(data))
+	req.ttfFontIndex = fontIndex
+	rc := ttfDispatchScratch(&req)
+	runtime.KeepAlive(data)
+	return rc
+}
+
+// TtfInitChain initializes one handle per font byte slice as a contiguous
+// fallback chain of 1..16 fonts. With checked=true every font is validated
+// before parsing (use this for downloaded or user-supplied fonts). The
+// chain keeps the data slices alive; do not mutate them afterwards.
+func TtfInitChain(datas [][]byte, checked bool) (*TtfChain, int32) {
+	if len(datas) < 1 || len(datas) > ttfMaxFonts {
+		return nil, -22
+	}
+	for _, d := range datas {
+		if len(d) == 0 {
+			return nil, -22
+		}
+	}
+	chain := &TtfChain{
+		storage: make([]uint32, 48*len(datas)),
+		data:    append([][]byte(nil), datas...),
+		count:   uint32(len(datas)),
+	}
+	op := uint32(ttfOpInit)
+	if checked {
+		op = ttfOpInitChecked
+	}
+	for i, d := range chain.data {
+		req := canvasNativeRequest{op: op}
+		req.ttfFonts = guestPointer(unsafe.Pointer(&chain.storage[i*48]))
+		req.ttfData = guestPointer(unsafe.Pointer(&d[0]))
+		req.ttfDataSize = uint32(len(d))
+		if rc := ttfDispatchScratch(&req); rc != 0 {
+			return nil, rc
+		}
+	}
+	runtime.KeepAlive(chain)
+	return chain, 0
+}
+
+// Count reports how many font handles form the chain.
+func (chain *TtfChain) Count() uint32 {
+	if chain == nil {
+		return 0
+	}
+	return chain.count
+}
+
+func (chain *TtfChain) valid() bool {
+	return chain != nil && chain.count > 0 &&
+		len(chain.storage) >= int(chain.count)*48
+}
+
+// fillRequest seeds shared TTF request fields. textBytes must be a slice
+// the caller keeps alive across the dispatch (converting inside this helper
+// would drop the only Go reference before the host call runs).
+func (chain *TtfChain) fillRequest(req *canvasNativeRequest, op uint32,
+	pixelHeight float32, textBytes []byte) {
+	req.op = op
+	req.ttfFonts = guestPointer(unsafe.Pointer(&chain.storage[0]))
+	req.ttfFontCount = chain.count
+	req.ttfPixelHeight = math.Float32bits(pixelHeight)
+	if len(textBytes) > 0 {
+		req.text = guestPointer(unsafe.Pointer(&textBytes[0]))
+		req.textLength = uint32(len(textBytes))
+	}
+}
+
+func ttfBytes(text string) []byte {
+	if len(text) == 0 {
+		return nil
+	}
+	return []byte(text)
+}
+
+// MeasureTtfText returns the maximum horizontal advance of UTF-8 text in
+// whole pixels using the chain's shaping rules. The view is only a dispatch
+// formality; measuring does not touch canvas pixels.
+func (chain *TtfChain) MeasureTtfText(pixelHeight float32, text string) (uint32, int32) {
+	if !chain.valid() {
+		return 0, -22
+	}
+	var result uint32
+	textBytes := ttfBytes(text)
+	req := canvasNativeRequest{}
+	chain.fillRequest(&req, ttfOpMeasure, pixelHeight, textBytes)
+	req.ttfResult = guestPointer(unsafe.Pointer(&result))
+	rc := ttfDispatchScratch(&req)
+	runtime.KeepAlive(textBytes)
+	return result, rc
+}
+
+// TtfLineHeight returns the scaled typographic line advance in whole pixels
+// for the chain's first font.
+func (chain *TtfChain) TtfLineHeight(pixelHeight float32) (uint32, int32) {
+	if !chain.valid() {
+		return 0, -22
+	}
+	var result uint32
+	req := canvasNativeRequest{op: ttfOpLineHeight}
+	req.ttfFonts = guestPointer(unsafe.Pointer(&chain.storage[0]))
+	req.ttfFontCount = chain.count
+	req.ttfPixelHeight = math.Float32bits(pixelHeight)
+	req.ttfResult = guestPointer(unsafe.Pointer(&result))
+	rc := ttfDispatchScratch(&req)
+	return result, rc
+}
+
+// TtfCacheClear releases the process-global glyph and shaped-layout caches.
+// Clearing is optional; the caches are bounded.
+func TtfCacheClear() int32 {
+	req := canvasNativeRequest{op: ttfOpCacheClear}
+	return ttfDispatchScratch(&req)
+}
+
+// DrawTtfText alpha-blends shaped UTF-8 text onto the canvas. x,y are the
+// top-left corner of the first typographic line box. color is ARGB.
+func (c *Canvas) DrawTtfText(chain *TtfChain, x, y int32, pixelHeight float32,
+	text string, color uint32) int32 {
+	if c == nil || !chain.valid() {
+		return -22
+	}
+	textBytes := ttfBytes(text)
+	req := canvasNativeRequest{}
+	chain.fillRequest(&req, ttfOpDraw, pixelHeight, textBytes)
+	req.color = color
+	req.a[0], req.a[1] = x, y
+	rc := c.dispatch(&req)
+	runtime.KeepAlive(textBytes)
+	return rc
 }

@@ -674,6 +674,28 @@ final class GeminiCanvas
         );
     }
 
+    /**
+     * Scalable TrueType text. $handle comes from gemini_ttf_init($bytes)
+     * (always checked-parsed native side); x,y are the top-left corner of
+     * the first typographic line box and $argb is the blend color. Rendering
+     * is native: the pixel array round-trips through the engine on each
+     * call, so prefer fewer, longer strings over per-glyph calls.
+     */
+    public function drawTtfText(int $handle, int $x, int $y, float $pixelHeight,
+                                string $text, int $argb): bool
+    {
+        if (!function_exists('gemini_ttf_draw')) {
+            return false;
+        }
+        $result = gemini_ttf_draw($handle, $this->pixels, $this->width,
+            $this->height, $x, $y, $pixelHeight, $text, $argb);
+        if (!is_array($result)) {
+            return false;
+        }
+        $this->pixels = $result;
+        return true;
+    }
+
     public function present(int $window, int $x = 0, int $y = 0): int
     {
         return gemini_blit($window, $x, $y, $this->width, $this->height, $this->pixels);

@@ -446,6 +446,18 @@ function gemini.newCanvas(width, height, pixels)
         return self:presentRectAtomic(win, x or 0, y or 0, 0, 0,
                                       canvasWidth, canvasHeight, scratch)
     end
+    -- Scalable TrueType text. handle comes from gemini.ttfInit(fontBytes)
+    -- (always checked-parsed native side); x,y are the top-left corner of
+    -- the first typographic line box and color is ARGB. Rendering is native:
+    -- the pixel table is copied into the engine and back on each call, so
+    -- prefer fewer, longer strings over per-glyph calls.
+    function canvas:drawTtfText(handle, x, y, pixelHeight, text, argb)
+        if type(handle) ~= "number" or type(text) ~= "string" then
+            return -22
+        end
+        return gemini.ttfDraw(handle, canvasPixels, canvasWidth, canvasHeight,
+            math.floor(x), math.floor(y), pixelHeight + 0.0, text, argb)
+    end
     function canvas:present(win, x, y)
         return gemini.blit(win, x or 0, y or 0,
                            canvasWidth, canvasHeight, canvasPixels)

@@ -130,6 +130,43 @@ if not pixelsOk:
   quit(1)
 echo "NIMGFX:pixels"
 
+# Scalable TrueType text: load the test font, checked-init a single-font
+# chain, measure, draw onto a private canvas and count ink.
+let fontBytes = readFileBytes("/APPS/VERDANA.TTF")
+if fontBytes.len < 1000:
+  echo "NIMGFX:ttf-load-fail"
+  quit(1)
+if validateTtf(fontBytes) != 0:
+  echo "NIMGFX:ttf-validate-fail"
+  quit(1)
+let chain = initTtfChain([fontBytes])
+if not chain.isValid:
+  echo "NIMGFX:ttf-init-fail"
+  quit(1)
+let (measured, rcMeasure) = chain.measureTtfText(12.0, "Ttf7")
+let (lineHeight, rcLine) = chain.ttfLineHeight(12.0)
+if rcMeasure != 0 or rcLine != 0 or measured == 0 or lineHeight == 0:
+  echo "NIMGFX:ttf-measure-fail"
+  quit(1)
+var ttfPixels = newSeq[uint32](64 * 20)
+var ttfCanvas = newCanvas(64, 20, ttfPixels)
+if not ttfCanvas.isValid:
+  echo "NIMGFX:ttf-canvas-fail"
+  quit(1)
+if ttfCanvas.drawTtfText(chain, 1, 1, 12.0, "Ttf7", 0xffffffff'u32) < 0:
+  echo "NIMGFX:ttf-draw-fail"
+  quit(1)
+if ttfCanvas.present(win, 16, 42) < 0:
+  echo "NIMGFX:ttf-present-fail"
+  quit(1)
+var ink = 0
+for p in ttfCanvas.pixels:
+  if p != 0'u32: ink.inc
+if ink < 10:
+  echo "NIMGFX:ttf-ink-fail"
+  quit(1)
+echo "NIMGFX:ttf"
+
 discard win.setTitle("Nim Gemini 1.3")
 discard beep(880)
 sleepMs(30)

@@ -69,9 +69,17 @@ def build(src):
     canvas_bridge = out / 'canvas_bridge.o'
     run(['gcc', *flags, '-c', ROOT / 'sdk' / 'canvas_bridge.c',
          '-o', canvas_bridge])
+    link_objs = [crt, libc, sj, runtime, canvas_bridge, *objects]
+    # Link the TrueType renderer only when the app uses it - it is a raw
+    # object, so unconditional linking would grow every Nim app by ~48KB.
+    app_text = src.read_text(encoding='utf-8', errors='replace')
+    if 'Ttf' in app_text:
+        truetype = out / 'truetype.o'
+        run(['gcc', *flags, '-c', ROOT / 'sdk' / 'truetype.c', '-o', truetype])
+        link_objs.append(truetype)
     pe = out / 'app.exe'
     run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', ROOT / 'tools' / 'posix.ld',
-         crt, libc, sj, runtime, canvas_bridge, *objects, '-o', pe])
+         *link_objs, '-o', pe])
     run(['objcopy', '--strip-all', '-O', 'elf32-i386', pe, elf])
     data = elf.read_bytes()
     if data[:5] != b'\x7fELF\x01' or int.from_bytes(data[18:20], 'little') != 3:

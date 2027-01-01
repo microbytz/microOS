@@ -1,6 +1,10 @@
 package main
 
-import "gemini-os/wasmgo/gemini"
+import (
+	"os"
+
+	"gemini-os/wasmgo/gemini"
+)
 
 func main() {
 	println("GOGFX:start")
@@ -137,6 +141,55 @@ func main() {
 		}
 	}
 	println("GOGFX:pixels")
+	// Scalable TrueType text: read the test font over WASI, checked-init a
+	// single-font chain, measure, draw onto a private canvas and count ink.
+	fontBytes, err := os.ReadFile("/APPS/VERDANA.TTF")
+	if err != nil || len(fontBytes) < 1000 {
+		println("GOGFX:ttf-load-fail")
+		return
+	}
+	if gemini.TtfValidate(fontBytes, 0) != 0 {
+		println("GOGFX:ttf-validate-fail")
+		return
+	}
+	chain, rc := gemini.TtfInitChain([][]byte{fontBytes}, true)
+	if rc != 0 {
+		println("GOGFX:ttf-init-fail")
+		return
+	}
+	measured, rcM := chain.MeasureTtfText(12.0, "Ttf7")
+	lineHeight, rcL := chain.TtfLineHeight(12.0)
+	if rcM != 0 || rcL != 0 || measured == 0 || lineHeight == 0 {
+		println("GOGFX:ttf-measure-fail")
+		return
+	}
+	ttfPixels := make([]uint32, 64*20)
+	ttfCanvas, ttfCanvasRc := gemini.NewCanvas(64, 20, ttfPixels)
+	if ttfCanvasRc < 0 || ttfCanvas == nil {
+		println("GOGFX:ttf-canvas-fail")
+		return
+	}
+	ttfCanvas.Clear(0)
+	if ttfCanvas.DrawTtfText(chain, 1, 1, 12.0, "Ttf7", 0xffffffff) < 0 {
+		println("GOGFX:ttf-draw-fail")
+		return
+	}
+	if ttfCanvas.Present(win, 16, 42) < 0 {
+		println("GOGFX:ttf-present-fail")
+		return
+	}
+	ink := 0
+	for _, p := range ttfPixels {
+		if p != 0 {
+			ink++
+		}
+	}
+	if ink < 10 {
+		println("GOGFX:ttf-ink-fail")
+		return
+	}
+	println("GOGFX:ttf")
+
 	_ = gemini.SetTitle(win, "Go WASM 1.3")
 	_ = gemini.Beep(880)
 	gemini.SleepMS(30)

@@ -1,4 +1,5 @@
 #include "include/gemini/truetype.h"
+#include "include/gemini/canvas_bridge.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -2016,4 +2017,66 @@ int32_t gk_canvas_draw_ttf_text_utf8(gk_canvas_t* canvas,
     return gk_canvas_draw_ttf_text_chain_utf8(canvas, font, font ? 1u : 0u,
                                               x, y, pixel_height,
                                               text, text_length, color_argb);
+}
+
+// ---------------------------------------------------------------------------
+// Bridge dispatch for non-C language runtimes (WASM guests and any binding
+// that prefers the shared request-struct ABI over direct FFI). Only the
+// GK_CANVAS_OP_TTF_* operations are handled here; canvas operations belong
+// to gk_canvas_bridge_dispatch.
+// ---------------------------------------------------------------------------
+int32_t gk_ttf_bridge_dispatch(gk_canvas_t* canvas,
+                               const gk_canvas_request_t* request) {
+    if (!request) return gk_error_result(GK_ERR_INVAL);
+    float pixel_height = 0.0f;
+    memcpy(&pixel_height, &request->ttf_pixel_height_bits,
+           sizeof(pixel_height));
+    const gk_ttf_font_t* fonts = (const gk_ttf_font_t*)request->ttf_fonts;
+    switch (request->op) {
+    case GK_CANVAS_OP_TTF_VALIDATE:
+        if (!request->ttf_data || !request->ttf_data_size)
+            return gk_error_result(GK_ERR_INVAL);
+        return gk_ttf_validate(request->ttf_data, request->ttf_data_size,
+                               request->ttf_font_index);
+    case GK_CANVAS_OP_TTF_INIT:
+        if (!request->ttf_fonts || !request->ttf_data ||
+            !request->ttf_data_size)
+            return gk_error_result(GK_ERR_INVAL);
+        return gk_ttf_init_index((gk_ttf_font_t*)request->ttf_fonts,
+                                 request->ttf_data, request->ttf_data_size,
+                                 request->ttf_font_index);
+    case GK_CANVAS_OP_TTF_INIT_CHECKED:
+        if (!request->ttf_fonts || !request->ttf_data ||
+            !request->ttf_data_size)
+            return gk_error_result(GK_ERR_INVAL);
+        return gk_ttf_init_index_checked((gk_ttf_font_t*)request->ttf_fonts,
+                                         request->ttf_data,
+                                         request->ttf_data_size,
+                                         request->ttf_font_index);
+    case GK_CANVAS_OP_TTF_LINE_HEIGHT:
+        if (!fonts || !request->ttf_result)
+            return gk_error_result(GK_ERR_INVAL);
+        return gk_ttf_line_height(fonts, pixel_height, request->ttf_result);
+    case GK_CANVAS_OP_TTF_MEASURE:
+        if (!fonts || !request->ttf_result ||
+            (!request->text && request->text_length))
+            return gk_error_result(GK_ERR_INVAL);
+        return gk_ttf_measure_text_chain_utf8(
+            fonts, request->ttf_font_count, pixel_height,
+            (const char*)request->text, request->text_length,
+            request->ttf_result);
+    case GK_CANVAS_OP_TTF_DRAW:
+        if (!canvas || !fonts || (!request->text && request->text_length))
+            return gk_error_result(GK_ERR_INVAL);
+        return gk_canvas_draw_ttf_text_chain_utf8(
+            canvas, fonts, request->ttf_font_count,
+            request->a[0], request->a[1], pixel_height,
+            (const char*)request->text, request->text_length,
+            request->color);
+    case GK_CANVAS_OP_TTF_CACHE_CLEAR:
+        gk_ttf_cache_clear();
+        return 0;
+    default:
+        return gk_error_result(GK_ERR_INVAL);
+    }
 }

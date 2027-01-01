@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 #include "gemkit.h"
+#include "gemini/truetype.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -168,6 +169,143 @@ static int lg_ticks(lua_State* L) {
     return 1;
 }
 
+// ---- TrueType native rendering -------------------------------------------
+// Script canvases keep pixels in Lua tables, so drawing copies the table
+// into a native scratch canvas, renders with the C engine and copies the
+// pixels back. Font bytes are copied into kernel memory at init so garbage
+// collection can never pull them out from under a live handle; handles are
+// released explicitly with ttfFree. Always uses checked initialization -
+// scripts should never parse unvalidated font bytes.
+#define LG_TTF_MAX_FONTS 8
+static struct {
+    int in_use;
+    uint8_t* data;
+    gk_ttf_font_t font;
+} lg_ttf_fonts[LG_TTF_MAX_FONTS];
+
+static int lg_ttf_slot(lua_State* L, int index) {
+    int id = lg_checkint(L, index);
+    if (id < 1 || id > LG_TTF_MAX_FONTS ||
+        !lg_ttf_fonts[id - 1].in_use) {
+        luaL_error(L, "invalid ttf font handle");
+    }
+    return id - 1;
+}
+
+static int lg_ttf_init(lua_State* L) {
+    size_t len = 0;
+    const char* bytes = luaL_checklstring(L, 1, &len);
+    int slot = -1;
+    for (int i = 0; i < LG_TTF_MAX_FONTS; i++)
+        if (!lg_ttf_fonts[i].in_use) { slot = i; break; }
+    if (slot < 0 || !bytes || !len) {
+        lua_pushnil(L);
+        return 1;
+    }
+    uint8_t* copy = (uint8_t*)malloc(len);
+    if (!copy) {
+        lua_pushnil(L);
+        return 1;
+    }
+    memcpy(copy, bytes, len);
+    if (gk_ttf_init_checked(&lg_ttf_fonts[slot].font, copy, len) != 0) {
+        free(copy);
+        lua_pushnil(L);
+        return 1;
+    }
+    lg_ttf_fonts[slot].in_use = 1;
+    lg_ttf_fonts[slot].data = copy;
+    lua_pushinteger(L, slot + 1);
+    return 1;
+}
+
+static int lg_ttf_free(lua_State* L) {
+    int slot = lg_ttf_slot(L, 1);
+    free(lg_ttf_fonts[slot].data);
+    lg_ttf_fonts[slot].data = 0;
+    lg_ttf_fonts[slot].in_use = 0;
+    return 0;
+}
+
+static int lg_ttf_line_height(lua_State* L) {
+    int slot = lg_ttf_slot(L, 1);
+    float ph = (float)luaL_checknumber(L, 2);
+    uint32_t height = 0;
+    if (gk_ttf_line_height(&lg_ttf_fonts[slot].font, ph, &height) != 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, (lua_Integer)height);
+    return 1;
+}
+
+static int lg_ttf_measure(lua_State* L) {
+    int slot = lg_ttf_slot(L, 1);
+    float ph = (float)luaL_checknumber(L, 2);
+    size_t len = 0;
+    const char* text = luaL_checklstring(L, 3, &len);
+    uint32_t width = 0;
+    if (gk_ttf_measure_text_utf8(&lg_ttf_fonts[slot].font, ph,
+                                 text, len, &width) != 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, (lua_Integer)width);
+    return 1;
+}
+
+static int lg_ttf_cache_clear(lua_State* L) {
+    (void)L;
+    gk_ttf_cache_clear();
+    return 0;
+}
+
+static int lg_ttf_draw(lua_State* L) {
+    int slot = lg_ttf_slot(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    uint32_t width = (uint32_t)lg_checkint(L, 3);
+    uint32_t height = (uint32_t)lg_checkint(L, 4);
+    int x = lg_checkint(L, 5);
+    int y = lg_checkint(L, 6);
+    float ph = (float)luaL_checknumber(L, 7);
+    size_t text_len = 0;
+    const char* text = luaL_checklstring(L, 8, &text_len);
+    uint32_t color = (uint32_t)lg_checkint(L, 9);
+    if (!width || !height || width > 0xFFFFu || height > 0xFFFFu ||
+        (uint64_t)width * height > GK_GUI_MAX_BLIT_PIXELS) {
+        lua_pushinteger(L, -GK_ERR_INVAL);
+        return 1;
+    }
+    size_t count = (size_t)width * (size_t)height;
+    uint32_t* pixels = (uint32_t*)malloc(count * sizeof(uint32_t));
+    if (!pixels) {
+        lua_pushinteger(L, -GK_ERR_NOMEM);
+        return 1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        lua_rawgeti(L, 2, (lua_Integer)i + 1);
+        pixels[i] = (uint32_t)lua_tointeger(L, -1);
+        lua_pop(L, 1);
+    }
+    gk_canvas_t canvas;
+    canvas.width = width;
+    canvas.height = height;
+    canvas.stride = width;
+    canvas.pixels = pixels;
+    canvas.capacity_pixels = count;
+    int32_t rc = gk_canvas_draw_ttf_text_utf8(
+        &canvas, &lg_ttf_fonts[slot].font, x, y, ph, text, text_len, color);
+    if (rc == 0) {
+        for (size_t i = 0; i < count; i++) {
+            lua_pushinteger(L, (lua_Integer)pixels[i]);
+            lua_rawseti(L, 2, (lua_Integer)i + 1);
+        }
+    }
+    free(pixels);
+    lua_pushinteger(L, rc);
+    return 1;
+}
+
 static void install_gemini(lua_State* L) {
     static const luaL_Reg funcs[] = {
         {"winCreate", lg_win_create},
@@ -183,6 +321,12 @@ static void install_gemini(lua_State* L) {
         {"beep", lg_beep},
         {"sleepMs", lg_sleep_ms},
         {"ticks", lg_ticks},
+        {"ttfInit", lg_ttf_init},
+        {"ttfFree", lg_ttf_free},
+        {"ttfLineHeight", lg_ttf_line_height},
+        {"ttfMeasure", lg_ttf_measure},
+        {"ttfDraw", lg_ttf_draw},
+        {"ttfCacheClear", lg_ttf_cache_clear},
         {NULL, NULL}
     };
     luaL_newlib(L, funcs);

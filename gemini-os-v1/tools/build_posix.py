@@ -179,9 +179,14 @@ def build_gemini_rlib():
     if not os.path.exists(out) or \
        os.path.getmtime(src) > os.path.getmtime(out) or \
        os.path.getmtime(abi) > os.path.getmtime(out):
+        # codegen-units=32 matters for link granularity: the crate is a
+        # staticlib archive member set, and objects are pulled whole. With
+        # the default partition the TrueType wrappers share an object with
+        # print_str, so even non-TTF apps need truetype.o at link time.
         run(['rustc', '--crate-name', 'gemini', '--crate-type', 'rlib',
              '--target', 'i686-pc-windows-gnu', '--edition', '2021',
-             '-C', 'panic=abort', '-C', 'relocation-model=static', '-O',
+             '-C', 'panic=abort', '-C', 'relocation-model=static',
+             '-C', 'codegen-units=32', '-O',
              src, '-o', out])
     return out
 
@@ -208,9 +213,19 @@ def build_rust_app(src, gemini_rlib):
     libc_o = os.path.join(BUILD, 'libc.o')
     run(['gcc'] + CFLAGS + ['-c', os.path.join(LIBC, 'libc.c'), '-o', libc_o])
     canvas_bridge_o = build_canvas_bridge()
+    # The TrueType renderer is linked only when the app source uses it -
+    # it is a raw object, so linking it unconditionally would grow every
+    # Rust app by ~48KB of font engine.
+    link_objs = [crt0_o, libc_o, setjmp_o, ar_out, canvas_bridge_o]
+    try:
+        app_src_text = io.open(src, encoding='utf-8', errors='replace').read()
+    except OSError:
+        app_src_text = ''
+    if 'TtfChain' in app_src_text or 'draw_ttf_text' in app_src_text or             'ttf_cache_clear' in app_src_text:
+        link_objs.append(build_truetype())
     pe = os.path.join(BUILD, name + '.tmp.exe')
-    run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', LDSCRIPT,
-         crt0_o, libc_o, setjmp_o, ar_out, canvas_bridge_o, '-o', pe])
+    run(['ld', '-m', 'i386pe', '--image-base', '0', '-T', LDSCRIPT] +
+        link_objs + ['-o', pe])
     elf = os.path.join(POSIX_DIR, name.upper() + '.ELF')
     run(['objcopy', '--strip-all', '-O', 'elf32-i386', pe, elf])
     d = open(elf, 'rb').read()

@@ -132,6 +132,45 @@ for ($i = 0; $i < 4; $i++) {
 }
 echo "PHPGFX:pixels\n";
 
+// Scalable TrueType text: load the test font, checked-init native side,
+// measure, draw onto a private canvas and count ink.
+$fontBytes = file_get_contents("/APPS/VERDANA.TTF");
+if ($fontBytes === false || strlen($fontBytes) < 1000) {
+    echo "PHPGFX:ttf-load-fail\n";
+    exit(1);
+}
+$ttfHandle = gemini_ttf_init($fontBytes);
+if ($ttfHandle === false || $ttfHandle < 1) {
+    echo "PHPGFX:ttf-init-fail\n";
+    exit(1);
+}
+$lineHeight = gemini_ttf_line_height($ttfHandle, 12.0);
+$measured = gemini_ttf_measure($ttfHandle, 12.0, "Ttf7");
+if ($lineHeight === false || $measured === false || !$lineHeight || !$measured) {
+    echo "PHPGFX:ttf-measure-fail\n";
+    exit(1);
+}
+$ttfPixels = array_fill(0, 64 * 20, 0);
+$ttfCanvas = GeminiCanvas::fromPixels(64, 20, $ttfPixels);
+if (!$ttfCanvas || !$ttfCanvas->drawTtfText($ttfHandle, 1, 1, 12.0, "Ttf7", -1)) {
+    echo "PHPGFX:ttf-draw-fail\n";
+    exit(1);
+}
+if ($ttfCanvas->present($win, 16, 42) < 0) {
+    echo "PHPGFX:ttf-present-fail\n";
+    exit(1);
+}
+$ink = 0;
+foreach ($ttfCanvas->pixels() as $p) {
+    if ($p != 0) $ink++;
+}
+gemini_ttf_free($ttfHandle);
+if ($ink < 10) {
+    echo "PHPGFX:ttf-ink-fail\n";
+    exit(1);
+}
+echo "PHPGFX:ttf\n";
+
 gemini_set_title($win, "PHP Gemini 1.3");
 gemini_beep(880);
 gemini_sleep_ms(30);

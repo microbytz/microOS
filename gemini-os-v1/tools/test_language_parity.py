@@ -34,26 +34,33 @@ PAYLOADS = [
     ('GEMCANVASFONT.PHP', ROOT / 'posix' / 'gemcanvasfont.php'),
     ('LUAGFX.LUA', ROOT / 'posix' / 'luagfx.lua'),
     ('PHPGFX.PHP', ROOT / 'posix' / 'phpgfx.php'),
+    ('VERDANA.TTF', ROOT / 'vendor' / 'dotnetanywhere' / 'dna' / 'Fonts' / 'verdana.ttf'),
 ]
 MARKERS = [
     b'RUSTGFX:canvas',
     b'RUSTGFX:advanced',
     b'RUSTGFX:done',
+    b'RUSTGFX:ttf',
     b'NIMGFX:canvas',
     b'NIMGFX:advanced',
     b'NIMGFX:done',
+    b'NIMGFX:ttf',
     b'SWIFTGFX:canvas',
     b'SWIFTGFX:advanced',
     b'SWIFTGFX:done',
+    b'SWIFTGFX:ttf',
     b'GOGFX:canvas',
     b'GOGFX:advanced',
     b'GOGFX:done',
+    b'GOGFX:ttf',
     b'LUAGFX:canvas',
     b'LUAGFX:advanced',
     b'LUAGFX:done',
+    b'LUAGFX:ttf',
     b'PHPGFX:canvas',
     b'PHPGFX:advanced',
     b'PHPGFX:done',
+    b'PHPGFX:ttf',
 ]
 
 

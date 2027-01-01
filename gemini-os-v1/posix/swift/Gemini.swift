@@ -461,3 +461,123 @@ public enum Gemini {
         geminiWrite(digits.utf8Start.advanced(by: Int(value % 10)), 1)
     }
 }
+
+
+// MARK: - Scalable TrueType text
+//
+// Direct FFI to sdk/truetype.c mirroring sdk/include/gemini/truetype.h,
+// following the same caller-owns-everything pattern as GeminiCanvas: font
+// handle storage, font bytes and pixel buffers are all caller-allocated and
+// must stay alive and unmodified while in use. Handles are value storage
+// and need no destroy. Cache keys are initialization counters rather than
+// addresses, so handle storage may move safely. Checked initialization
+// validates untrusted font bytes before parsing; use it for downloaded or
+// user-supplied fonts.
+
+@_silgen_name("gk_ttf_validate")
+private func gkTtfValidate(_ data: UnsafePointer<UInt8>, _ dataSize: UInt,
+                           _ fontIndex: UInt32) -> Int32
+@_silgen_name("gk_ttf_init_index")
+private func gkTtfInitIndex(_ font: UnsafeMutablePointer<UInt32>,
+                            _ data: UnsafePointer<UInt8>, _ dataSize: UInt,
+                            _ fontIndex: UInt32) -> Int32
+@_silgen_name("gk_ttf_init_index_checked")
+private func gkTtfInitIndexChecked(_ font: UnsafeMutablePointer<UInt32>,
+                                   _ data: UnsafePointer<UInt8>, _ dataSize: UInt,
+                                   _ fontIndex: UInt32) -> Int32
+@_silgen_name("gk_ttf_line_height")
+private func gkTtfLineHeight(_ font: UnsafePointer<UInt32>,
+                             _ pixelHeight: Float,
+                             _ lineHeight: UnsafeMutablePointer<UInt32>) -> Int32
+@_silgen_name("gk_ttf_measure_text_chain_utf8")
+private func gkTtfMeasureChain(_ fonts: UnsafePointer<UInt32>, _ fontCount: UInt32,
+                               _ pixelHeight: Float, _ text: UnsafePointer<UInt8>?,
+                               _ textLength: UInt,
+                               _ width: UnsafeMutablePointer<UInt32>) -> Int32
+@_silgen_name("gk_canvas_draw_ttf_text_chain_utf8")
+private func gkTtfDrawChain(_ canvas: UnsafeMutablePointer<NativeCanvasView>,
+                            _ fonts: UnsafePointer<UInt32>, _ fontCount: UInt32,
+                            _ x: Int32, _ y: Int32, _ pixelHeight: Float,
+                            _ text: UnsafePointer<UInt8>?, _ textLength: UInt,
+                            _ colorArgb: UInt32) -> Int32
+@_silgen_name("gk_ttf_cache_clear")
+private func gkTtfCacheClearImpl()
+
+public enum GeminiTtf {
+    /// Machine words of opaque storage per font handle.
+    public static let storageWords = 48
+    public static let maxFonts = 16
+
+    /// Validate glyf-based TrueType font bytes without initializing a
+    /// handle. fontIndex is zero for ordinary single-font files.
+    public static func validate(data: UnsafePointer<UInt8>, count: UInt,
+                                fontIndex: UInt32 = 0) -> Int32 {
+        if count == 0 { return -22 }
+        return gkTtfValidate(data, count, fontIndex)
+    }
+
+    /// Initialize one font handle into caller-owned storage of at least
+    /// storageWords machine words. For a fallback chain, initialize
+    /// successive handles in one contiguous buffer at offsets of
+    /// storageWords words each; up to maxFonts handles. The font bytes must
+    /// outlive the handle. With checked=true the bytes are validated before
+    /// parsing; use that for downloaded or user-supplied fonts.
+    public static func initFont(storage: UnsafeMutableBufferPointer<UInt32>,
+                                data: UnsafePointer<UInt8>, count: UInt,
+                                fontIndex: UInt32 = 0, checked: Bool = true) -> Int32 {
+        if count == 0 || storage.count < storageWords ||
+            storage.baseAddress == nil {
+            return -22
+        }
+        if checked {
+            return gkTtfInitIndexChecked(storage.baseAddress!, data, count, fontIndex)
+        }
+        return gkTtfInitIndex(storage.baseAddress!, data, count, fontIndex)
+    }
+
+    /// Scaled typographic line advance in whole pixels for the first font
+    /// in the chain. fonts references the contiguous handle storage.
+    public static func lineHeight(fonts: UnsafePointer<UInt32>,
+                                  pixelHeight: Float) -> (UInt32, Int32) {
+        var height: UInt32 = 0
+        let rc = gkTtfLineHeight(fonts, pixelHeight, &height)
+        return (height, rc)
+    }
+
+    /// Maximum horizontal advance of UTF-8 text in whole pixels under the
+    /// chain's shaping and fallback rules.
+    public static func measure(fonts: UnsafePointer<UInt32>, fontCount: UInt32,
+                               pixelHeight: Float, text: StaticString) -> (UInt32, Int32) {
+        // StaticString like Gemini.write: the UTF8 bytes are compile-time
+        // constant, so measuring needs no allocation. Dynamic Strings are
+        // unsupported - Array(text.utf8) uses runtime machinery this
+        // freestanding embedded target does not have.
+        var width: UInt32 = 0
+        let rc = gkTtfMeasureChain(fonts, fontCount, pixelHeight,
+                                   text.utf8Start, UInt(text.utf8CodeUnitCount), &width)
+        return (width, rc)
+    }
+
+    /// Release the process-global glyph and shaped-layout caches. Optional;
+    /// the caches are bounded.
+    public static func cacheClear() {
+        gkTtfCacheClearImpl()
+    }
+}
+
+extension GeminiCanvas {
+    /// Alpha-blend shaped UTF-8 text onto the canvas. x,y are the top-left
+    /// corner of the first typographic line box; color is ARGB. fonts
+    /// references the contiguous chain handle storage.
+    public mutating func drawTtfText(fonts: UnsafePointer<UInt32>, fontCount: UInt32,
+                                     x: Int32, y: Int32, pixelHeight: Float,
+                                     text: StaticString, colorArgb: UInt32) -> Int32 {
+        guard let base = storage.baseAddress else { return -22 }
+        var view = NativeCanvasView(width: width, height: height, stride: width,
+                                    pixels: base, capacityPixels: UInt(storage.count))
+        return withUnsafeMutablePointer(to: &view) { viewPointer in
+            gkTtfDrawChain(viewPointer, fonts, fontCount, x, y, pixelHeight,
+                           text.utf8Start, UInt(text.utf8CodeUnitCount), colorArgb)
+        }
+    }
+}

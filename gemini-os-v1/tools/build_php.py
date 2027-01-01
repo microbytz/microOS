@@ -297,13 +297,27 @@ def main():
                     os.path.join(LIBC, 'crt0.asm'), '-o', crt0_o],
                    capture_output=True)
 
+    # SDK TrueType renderer backing the gemini extension scalable-text
+    # functions. Compiled with the same freestanding mini-libc headers.
+    truetype_o = os.path.join(BUILD, 'gemttf.o')
+    r = subprocess.run(['gcc', '-m32', '-ffreestanding', '-nostdlib',
+                        '-fno-builtin', '-fno-stack-protector',
+                        '-mno-stack-arg-probe', '-Os', '-nostdinc',
+                        '-I' + LIBC, '-isystem', GCCINC,
+                        '-I' + os.path.join(ROOT, 'sdk', 'include'),
+                        '-w', '-c', os.path.join(ROOT, 'sdk', 'truetype.c'),
+                        '-o', truetype_o],
+                       capture_output=True, text=True)
+    if r.returncode:
+        print('truetype compile failed:'); print(r.stderr[:1500]); sys.exit(2)
+
     # fiber context-switch asm (boost i386 sysv, adapted to i386pe COFF)
     fiber_objs = build_fiber_objects()
 
     pe = os.path.join(BUILD, 'php.tmp.exe')
     cmd = ['ld', '-m', 'i386pe', '--image-base', '0', '-T',
            os.path.join(ROOT, 'tools', 'posix.ld'),
-           crt0_o, libc_o, setjmp_o] + fiber_objs + \
+           crt0_o, libc_o, setjmp_o, truetype_o] + fiber_objs + \
           ['--start-group', ar, '--end-group', '-o', pe]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:

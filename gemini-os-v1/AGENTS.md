@@ -835,6 +835,49 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   coverage is in sdk/test_conformance.c and
   `python tools/test_sdk_conformance.py` links and freestanding-compiles
   sdk/truetype.c.
+  CROSS-LANGUAGE BINDINGS (all route to the same sdk/truetype.c):
+  Rust gemini::gui::TtfChain + Canvas::draw_ttf_text (borrowed font slices);
+  TinyGo gemini.TtfValidate/TtfInitChain + Canvas.DrawTtfText through the
+  wasm3 host bridge ops 22..28 (init copies font bytes into never-freed host
+  memory so memory.grow cannot dangle the parsed font); Nim validateTtf/
+  initTtfChain/measureTtfText/drawTtfText in posix/nim/gemini.nim plus
+  readFileBytes backed by gemnim_read_file in gemini_nim_runtime.c (do NOT
+  importc fopen/fread/fclose directly in Nim: the generated prototypes
+  conflict with mini-libc stdio.h types); Embedded Swift GeminiTtf in
+  posix/swift/Gemini.swift - runtime.c gained malloc/calloc/free/strlen/
+  memcmp plus x87 floor/ceil/sqrt/fmod/pow/cos/acos (pow = fyl2x/f2xm1/
+  fscale, acos = atan2(sqrt(1-x^2),x) via fpatan; renderer-grade, not
+  correctly-rounded libm) and posix/swift/clangshim has the libc headers
+  clang's none-elf target lacks - truetype.o is linked UNCONDITIONALLY for
+  swift apps because Gemini.swift references the symbols from every object;
+  Lua gemini.ttfInit/ttfDraw etc in posix/lua.c (slot handles, font bytes
+  copied host-side at init, freed by ttfFree) plus the gemcanvas.lua
+  drawTtfText wrapper; PHP gemini_ttf_* in ext/gemini (same slot/copy
+  semantics; arrays are values so drawTtfText reassigns the pixel array).
+  Font bytes reach the demos through the filesystem: VERDANA.TTF is injected
+  into /APPS by the parity harness. Go reads it with os.ReadFile over the
+  WASI shim; Lua io.open; PHP file_get_contents; Rust gemini::fs; Nim
+  readFileBytes; Swift a raw-syscall loader in runtime.c.
+  HEREDOC HAZARD: python patch scripts mangle \n into literal newlines in
+  written files - construct backslashes with chr(92) when generating escape
+  sequences programmatically.
+  RUST STACK-PROBE TRAP (fixed): never stub __rust_probestack/___chkstk_ms/
+  _alloca. On i686-pc-windows-gnu, frames over one page call __alloca at
+  function entry to PROBE AND ALLOCATE - it must adjust esp, so empty or
+  exit()ing versions silently kill the process before the first statement
+  (rustgfx's 5KB ttf pixel array tripped this; identical exit() bodies also
+  got merged with _Unwind_Resume by LLVM). The real implementations come
+  from compiler_builtins. The rlib is built with -C codegen-units=32 so
+  TrueType wrappers do not share an object with print_str - otherwise every
+  Rust app would need truetype.o at link time.
+  SWIFT STATICSTRING RULE: embedded Swift text FFI must take StaticString
+  (compile-time utf8Start) like Gemini.write. Dynamic String + Array(...)
+  uses runtime machinery this freestanding target lacks and silently exits
+  the process at the first allocation.
+  DIAGNOSIS HARNESS: tools/test_bootprobe.py boots ONE app + payloads in a
+  disposable preloaded-kernel QEMU image (~2min per iteration) and checks
+  serial markers - much faster than the full parity harness for isolating
+  single-app boot failures. Supports args= for interpreter apps.
 - `posix/canvasdemo.c` is the visual canvas example. Run
   `python tools/test_render_benchmark.py` for a disposable QEMU boot of the
   demo plus full-frame and padded partial-update measurements using current

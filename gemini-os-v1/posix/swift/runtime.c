@@ -61,6 +61,11 @@ void *memcpy(void *dst, const void *src, size_t n) {
     for (size_t i=0;i<n;i++) d[i]=s[i];
     return dst;
 }
+int memcmp(const void *a, const void *b, size_t n) {
+    const unsigned char *x=a, *y=b;
+    for (size_t i=0;i<n;i++) if (x[i]!=y[i]) return x[i]<y[i]?-1:1;
+    return 0;
+}
 void *memmove(void *dst, const void *src, size_t n) {
     unsigned char *d=dst; const unsigned char *s=src;
     if (d<s) for (size_t i=0;i<n;i++) d[i]=s[i];
@@ -115,6 +120,130 @@ void *_swift_typedAllocate(size_t size, size_t mask, u64 flags, u64 type) {
 void _swift_typedDeallocate(void *ptr, size_t size, size_t mask, u64 flags, u64 type) {
     (void)type; _swift_deallocate(ptr,size,mask,flags);
 }
+/* C library surface required by the vendored TrueType renderer when it is
+ * linked into a Swift application. malloc/calloc/free reuse the embedded
+ * Swift block allocator; the allocation header tracks everything free()
+ * needs. floor/ceil are simple truncating implementations - adequate for
+ * the small finite values text layout produces, not a general libm. */
+void *malloc(size_t size) { return _swift_allocate(size, 15, 0); }
+void free(void *ptr) { _swift_deallocate(ptr, 0, 15, 0); }
+void *calloc(size_t n, size_t size) {
+    if (size && n > 0x7fffffffu / size) return 0;
+    size_t total = n * size;
+    void *p = _swift_allocate(total, 15, 0);
+    if (p) memset(p, 0, total);
+    return p;
+}
+double floor(double x) {
+    if (!(x == x) || x > 9.0e15 || x < -9.0e15) return x;
+    long long i = (long long)x;
+    double f = (double)i;
+    return f > x ? f - 1.0 : f;
+}
+double ceil(double x) {
+    if (!(x == x) || x > 9.0e15 || x < -9.0e15) return x;
+    long long i = (long long)x;
+    double f = (double)i;
+    return f < x ? f + 1.0 : f;
+}
+float floorf(float x) { return (float)floor((double)x); }
+float ceilf(float x) { return (float)ceil((double)x); }
+size_t strlen(const char *str) {
+    const char *p = str;
+    while (*p) p++;
+    return (size_t)(p - str);
+}
+double fabs(double x) { return x < 0.0 ? -x : x; }
+float fabsf(float x) { return x < 0.0f ? -x : x; }
+double sqrt(double x) {
+    double result;
+    __asm__ volatile("fsqrt" : "=t"(result) : "0"(x));
+    return result;
+}
+/* Truncating remainder: exact for the moderate magnitudes text rasterization
+ * produces; not a correctly-rounded libm fmod. */
+double fmod(double x, double y) {
+    if (y == 0.0) return 0.0;
+    long long q = (long long)(x / y);
+    return x - (double)q * y;
+}
+/* x^y = 2^(y*log2(x)) through x87 fyl2x/f2xm1/fscale. Valid for positive x;
+ * negative bases are outside what stb_truetype requests (it signs the cube
+ * root itself) and yield 0 here. */
+double pow(double x, double y) {
+    if (x == 0.0) return y > 0.0 ? 0.0 : 1.0;
+    if (x < 0.0) return 0.0;
+    double result;
+    __asm__ volatile(
+        "fyl2x\n\t"
+        "fld %%st(0)\n\t"
+        "frndint\n\t"
+        "fsubr %%st(0), %%st(1)\n\t"
+        "f2xm1\n\t"
+        "fld1\n\t"
+        "faddp %%st(0), %%st(1)\n\t"
+        "fscale\n\t"
+        "fstp %%st(1)\n\t"
+        : "=t"(result)
+        : "0"(x), "u"(y)
+        : "st(1)");
+    return result;
+}
+
+/* cos is x87-native; inputs in the cubic solver are a few radians at most,
+ * inside the accurate fcos range. acos(x) = atan2(sqrt(1-x^2), x) through
+ * fpatan, which computes atan2(st1, st0). */
+double cos(double x) {
+    double result;
+    __asm__ volatile("fcos" : "=t"(result) : "0"(x));
+    return result;
+}
+double acos(double x) {
+    double opposite = sqrt(1.0 - x * x);
+    double result;
+    __asm__ volatile("fpatan" : "=t"(result) : "0"(x), "u"(opposite) : "st(1)");
+    return result;
+}
+
+/* Test-font loading over raw syscalls. The buffers are static so embedded
+ * Swift code can reach them through plain pointer accessors; the font
+ * handle storage is 48 machine words as the SDK requires. */
+static int syscall5_(u32 n, u32 a, u32 b, u32 c, u32 d, u32 e) {
+    int r;
+    register u32 esi __asm__("esi") = d;
+    register u32 edi __asm__("edi") = e;
+    __asm__ volatile("int $0x80" : "=a"(r)
+        : "a"(n), "b"(a), "c"(b), "d"(c), "r"(esi), "r"(edi) : "memory");
+    return r;
+}
+#define SWIFT_SYS_READ 25u
+#define SWIFT_SYS_OPEN 26u
+#define SWIFT_SYS_CLOSE 27u
+#define SWIFT_FONT_CAP (192u * 1024u)
+static unsigned char swift_font_bytes[SWIFT_FONT_CAP];
+static u32 swift_font_size;
+static u32 swift_ttf_storage[48];
+static u32 swift_ttf_canvas_pixels[64 * 20];
+unsigned char *gemini_swift_font_data(void) { return swift_font_bytes; }
+u32 gemini_swift_font_size(void) { return swift_font_size; }
+u32 *gemini_swift_ttf_storage(void) { return swift_ttf_storage; }
+u32 *gemini_swift_ttf_canvas(void) { return swift_ttf_canvas_pixels; }
+u32 gemini_swift_load_font(void) {
+    static const char path[] = "/APPS/VERDANA.TTF";
+    int fd = syscall5_(SWIFT_SYS_OPEN, (u32)(uintptr_t)path, 0, 0, 0, 0);
+    if (fd < 0) return 0;
+    u32 total = 0;
+    while (total < SWIFT_FONT_CAP) {
+        int n = syscall5_(SWIFT_SYS_READ, (u32)fd,
+            (u32)(uintptr_t)(swift_font_bytes + total), SWIFT_FONT_CAP - total, 0, 0);
+        if (n <= 0) break;
+        total += (u32)n;
+    }
+    syscall5_(SWIFT_SYS_CLOSE, (u32)fd, 0, 0, 0, 0);
+    swift_font_size = total;
+    return total;
+}
+
 /* GUI bridge used by Gemini.swift. The C shim keeps syscall packing and
  * pointer types outside the embedded Swift surface. */
 u32 gemini_gui_win_create(int x, int y, u32 width, u32 height, const unsigned char *title) {

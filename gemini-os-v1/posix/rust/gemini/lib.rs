@@ -637,6 +637,116 @@ pub mod gui {
             canvas: *mut NativeCanvasView,
             request: *const NativeCanvasRequest,
         ) -> i32;
+        fn gk_ttf_validate(data: *const u8, data_size: usize,
+                           font_index: u32) -> i32;
+        fn gk_ttf_init_index(font: *mut TtfFontRaw, data: *const u8,
+                             data_size: usize, font_index: u32) -> i32;
+        fn gk_ttf_init_index_checked(font: *mut TtfFontRaw, data: *const u8,
+                                     data_size: usize, font_index: u32) -> i32;
+        fn gk_ttf_line_height(font: *const TtfFontRaw, pixel_height: f32,
+                              line_height: *mut u32) -> i32;
+        fn gk_ttf_measure_text_chain_utf8(
+            fonts: *const TtfFontRaw, font_count: u32, pixel_height: f32,
+            text: *const u8, text_length: usize, width: *mut u32) -> i32;
+        fn gk_canvas_draw_ttf_text_chain_utf8(
+            canvas: *mut NativeCanvasView, fonts: *const TtfFontRaw,
+            font_count: u32, x: i32, y: i32, pixel_height: f32,
+            text: *const u8, text_length: usize, color_argb: u32) -> i32;
+        fn gk_ttf_cache_clear();
+    }
+
+    // Scalable TrueType text — mirrors sdk/include/gemini/truetype.h.
+    // Handles are caller-owned value storage (48 machine words) that need no
+    // destroy; the font bytes must outlive every handle initialized from
+    // them, which the lifetime parameter on TtfChain enforces. The checked
+    // initializer validates untrusted font bytes before parsing and is the
+    // recommended default. Cache keys are initialization counters rather
+    // than addresses, so moving handle storage is safe.
+    pub const TTF_STORAGE_WORDS: usize = 48;
+    pub const TTF_MAX_FONTS: usize = 16;
+
+    #[repr(C)]
+    pub struct TtfFontRaw {
+        pub opaque: [usize; TTF_STORAGE_WORDS],
+    }
+
+    pub struct TtfChain<'a> {
+        fonts: alloc::vec::Vec<TtfFontRaw>,
+        _data: core::marker::PhantomData<&'a [u8]>,
+    }
+
+    fn ttf_result(rc: i32) -> Result<(), Errno> {
+        if rc < 0 { Err(Errno(-rc)) } else { Ok(()) }
+    }
+
+    impl<'a> TtfChain<'a> {
+        // Validate font bytes without initializing a handle. font_index is
+        // zero for ordinary single-font files.
+        pub fn validate(data: &[u8], font_index: u32) -> Result<(), Errno> {
+            if data.is_empty() { return Err(Errno(Errno::INVAL)); }
+            let rc = unsafe { gk_ttf_validate(data.as_ptr(), data.len(), font_index) };
+            ttf_result(rc)
+        }
+
+        // Initialize one handle per font byte slice as a contiguous fallback
+        // chain of 1..16 fonts (a single font is a chain of one). With
+        // checked=true every font is validated before parsing; use it for
+        // downloaded or user-supplied fonts.
+        pub fn init(datas: &[&'a [u8]], font_index: u32,
+                    checked: bool) -> Result<TtfChain<'a>, Errno> {
+            if datas.is_empty() || datas.len() > TTF_MAX_FONTS {
+                return Err(Errno(Errno::INVAL));
+            }
+            let mut fonts: alloc::vec::Vec<TtfFontRaw> =
+                alloc::vec::Vec::with_capacity(datas.len());
+            for data in datas {
+                if data.is_empty() { return Err(Errno(Errno::INVAL)); }
+                fonts.push(TtfFontRaw { opaque: [0usize; TTF_STORAGE_WORDS] });
+                let slot: *mut TtfFontRaw = fonts.last_mut().unwrap();
+                let rc = unsafe {
+                    if checked {
+                        gk_ttf_init_index_checked(slot, data.as_ptr(),
+                                                  data.len(), font_index)
+                    } else {
+                        gk_ttf_init_index(slot, data.as_ptr(),
+                                          data.len(), font_index)
+                    }
+                };
+                if rc != 0 { return Err(Errno(-rc)); }
+            }
+            Ok(TtfChain { fonts, _data: core::marker::PhantomData })
+        }
+
+        pub fn len(&self) -> usize { self.fonts.len() }
+
+        // Scaled typographic line advance in whole pixels for the first font.
+        pub fn line_height(&self, pixel_height: f32) -> Result<u32, Errno> {
+            if self.fonts.is_empty() { return Err(Errno(Errno::INVAL)); }
+            let mut out: u32 = 0;
+            let rc = unsafe {
+                gk_ttf_line_height(self.fonts.as_ptr(), pixel_height, &mut out)
+            };
+            if rc < 0 { Err(Errno(-rc)) } else { Ok(out) }
+        }
+
+        // Maximum horizontal advance of UTF-8 text in whole pixels, using
+        // the chain's shaping and fallback rules.
+        pub fn measure(&self, pixel_height: f32, text: &str) -> Result<u32, Errno> {
+            if self.fonts.is_empty() { return Err(Errno(Errno::INVAL)); }
+            let mut out: u32 = 0;
+            let rc = unsafe {
+                gk_ttf_measure_text_chain_utf8(
+                    self.fonts.as_ptr(), self.fonts.len() as u32, pixel_height,
+                    text.as_ptr(), text.len(), &mut out)
+            };
+            if rc < 0 { Err(Errno(-rc)) } else { Ok(out) }
+        }
+    }
+
+    // Release the process-global glyph and shaped-layout caches. Optional;
+    // the caches are bounded.
+    pub fn ttf_cache_clear() {
+        unsafe { gk_ttf_cache_clear() }
     }
 
     const OP_CLEAR: u32 = 1;
@@ -863,6 +973,28 @@ pub mod gui {
                 present_scratch: core::ptr::null_mut(),
                 present_scratch_capacity: 0,
             }
+        }
+
+        // Alpha-blend shaped UTF-8 text from a TrueType chain onto the
+        // canvas. x,y are the top-left corner of the first typographic line
+        // box; color is ARGB.
+        pub fn draw_ttf_text(&mut self, chain: &TtfChain, x: i32, y: i32,
+                             pixel_height: f32, text: &str,
+                             color_argb: u32) -> Result<(), Errno> {
+            if chain.fonts.is_empty() { return Err(Errno(Errno::INVAL)); }
+            let mut view = NativeCanvasView {
+                width: self.width,
+                height: self.height,
+                stride: self.width,
+                pixels: self.pixels.as_mut_ptr(),
+                capacity_pixels: self.pixels.len(),
+            };
+            let rc = unsafe {
+                gk_canvas_draw_ttf_text_chain_utf8(
+                    &mut view, chain.fonts.as_ptr(), chain.fonts.len() as u32,
+                    x, y, pixel_height, text.as_ptr(), text.len(), color_argb)
+            };
+            ttf_result(rc)
         }
 
         pub fn clear(&mut self, color: u32) {
@@ -1166,9 +1298,8 @@ fn panic(info: &PanicInfo) -> ! {
 pub extern "C" fn rust_eh_personality() -> i32 { 0 }
 #[no_mangle]
 pub extern "C" fn _Unwind_Resume() -> ! { unsafe { exit(3) } }
-#[no_mangle]
-pub extern "C" fn __rust_probestack() {}
-#[no_mangle]
-pub extern "C" fn ___chkstk_ms() {}
-#[no_mangle]
-pub extern "C" fn _alloca() -> ! { unsafe { exit(3) } }
+// NOTE: no __rust_probestack/___chkstk_ms/_alloca shims here. Those are not
+// optional stubs: on i686-pc-windows-gnu, frames over one page call them at
+// function entry to PROBE AND ALLOCATE the frame (they must adjust esp).
+// Empty or exiting versions silently break every large-frame function, so
+// the real implementations must come from compiler_builtins.

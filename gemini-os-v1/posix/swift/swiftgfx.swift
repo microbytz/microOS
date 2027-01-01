@@ -18,6 +18,16 @@ private func geminiCanvasDemoArgbSprite() -> UnsafeMutablePointer<UInt32>
 private func geminiCanvasDemoPartialScratch() -> UnsafeMutablePointer<UInt32>
 @_silgen_name("gemini_canvas_demo_coverage")
 private func geminiCanvasDemoCoverage() -> UnsafeMutablePointer<UInt8>
+@_silgen_name("gemini_swift_font_data")
+private func geminiSwiftFontData() -> UnsafeMutablePointer<UInt8>
+@_silgen_name("gemini_swift_font_size")
+private func geminiSwiftFontSize() -> UInt32
+@_silgen_name("gemini_swift_load_font")
+private func geminiSwiftLoadFont() -> UInt32
+@_silgen_name("gemini_swift_ttf_storage")
+private func geminiSwiftTtfStorage() -> UnsafeMutablePointer<UInt32>
+@_silgen_name("gemini_swift_ttf_canvas")
+private func geminiSwiftTtfCanvas() -> UnsafeMutablePointer<UInt32>
 
 @_cdecl("gemini_swift_main")
 public func swiftMain() -> Int32 {
@@ -186,6 +196,60 @@ public func swiftMain() -> Int32 {
         }
     }
     Gemini.write("SWIFTGFX:pixels\n")
+    // Scalable TrueType text: the C runtime loads the test font into a
+    // static buffer; checked-init one handle, measure, draw, count ink.
+    let fontSize = geminiSwiftLoadFont()
+    if fontSize < 1000 {
+        Gemini.write("SWIFTGFX:ttf-load-fail\n")
+        return 1
+    }
+    let fontData = geminiSwiftFontData()
+    if GeminiTtf.validate(data: fontData, count: UInt(fontSize)) != 0 {
+        Gemini.write("SWIFTGFX:ttf-validate-fail\n")
+        return 1
+    }
+    let storage = UnsafeMutableBufferPointer(
+        start: geminiSwiftTtfStorage(), count: GeminiTtf.storageWords)
+    if GeminiTtf.initFont(storage: storage, data: fontData,
+                          count: UInt(fontSize)) != 0 {
+        Gemini.write("SWIFTGFX:ttf-init-fail\n")
+        return 1
+    }
+    let fonts = UnsafePointer(geminiSwiftTtfStorage())
+    let (lineHeight, rcLine) = GeminiTtf.lineHeight(fonts: fonts, pixelHeight: 12.0)
+    let (measured, rcMeasure) = GeminiTtf.measure(
+        fonts: fonts, fontCount: 1, pixelHeight: 12.0, text: "Ttf7")
+    if rcLine != 0 || rcMeasure != 0 || lineHeight == 0 || measured == 0 {
+        Gemini.write("SWIFTGFX:ttf-measure-fail\n")
+        return 1
+    }
+    let ttfBuffer = UnsafeMutableBufferPointer(
+        start: geminiSwiftTtfCanvas(), count: 64 * 20)
+    guard var ttfCanvas = GeminiCanvas(width: 64, height: 20, pixels: ttfBuffer) else {
+        Gemini.write("SWIFTGFX:ttf-canvas-fail\n")
+        return 1
+    }
+    ttfCanvas.clear(0)
+    if ttfCanvas.drawTtfText(fonts: fonts, fontCount: 1, x: 1, y: 1,
+                             pixelHeight: 12.0, text: "Ttf7",
+                             colorArgb: 0xffffffff) < 0 {
+        Gemini.write("SWIFTGFX:ttf-draw-fail\n")
+        return 1
+    }
+    if ttfCanvas.present(to: win, x: 16, y: 42) < 0 {
+        Gemini.write("SWIFTGFX:ttf-present-fail\n")
+        return 1
+    }
+    var ink = 0
+    for i in 0..<(64 * 20) {
+        if ttfBuffer[i] != 0 { ink += 1 }
+    }
+    if ink < 10 {
+        Gemini.write("SWIFTGFX:ttf-ink-fail\n")
+        return 1
+    }
+    Gemini.write("SWIFTGFX:ttf\n")
+
     _ = win.setTitle("Swift Gemini 1.3")
     _ = Gemini.beep(880)
     Gemini.sleepMS(30)
