@@ -207,11 +207,13 @@ default-font payloads.
   `gk_canvas_draw_ttf_text_chain_utf8()` use an application-supplied ordered
   font chain, selecting the first font with a cmap glyph for each codepoint;
   metrics and line breaking use the first font. Missing glyphs try U+FFFD,
-  then `?`, then `.notdef`. `gk_ttf_measure_text_utf8()` returns the maximum
-  horizontal advance, not a tight ink bounding box. This is not a full
-  HarfBuzz/Unicode implementation: complex scripts other than basic Arabic,
-  complete bidirectional control processing, mark positioning, color emoji
-  and hinting-aware output remain unsupported.
+  then `?`, then `.notdef`. Zero-width combining marks are horizontally
+  centered over the preceding base glyph as a fallback.
+  `gk_ttf_measure_text_utf8()` returns the maximum horizontal advance, not a
+  tight ink bounding box. This is not a full HarfBuzz/Unicode implementation:
+  complex scripts other than basic Arabic, complete bidirectional control
+  processing, GPOS/anchor mark positioning, vertical mark stacking, color
+  emoji and hinting-aware output remain unsupported.
   SECURITY: the underlying parser is stb_truetype v1.26. Upstream explicitly
   states that it does not range-check every offset. Never use the fast
   trusted-font APIs on untrusted downloaded or user-supplied font data, and
@@ -281,9 +283,10 @@ rendering benchmark test also boots it and checks its pixel-readback marker.
 `python tools/test_truetype.py` boots `tools/ttfdemo.c` with vendored
 Verdana and Arial test fonts in a disposable image. It checks checked font
 loading and malformed-font rejection, scalable rendering,
-precomposed/decomposed Unicode equivalence, Latin ligatures, limited Arabic
-shaping, ordered font-chain fallback, canvas readback markers and the
-glyph-cache cold/warm cycle benchmark. The test preloads the kernel by default
+precomposed/decomposed Unicode equivalence, zero-width combining-mark
+placement, Latin ligatures, limited Arabic shaping, ordered font-chain
+fallback, canvas readback markers and the glyph-cache cold/warm cycle
+benchmark. The test preloads the kernel by default
 because boot latency is not under test;
 set `GEMINI_NATIVE_BOOT=1` to exercise the slower BIOS disk-loading path.
 

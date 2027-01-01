@@ -667,6 +667,15 @@ static uint32_t count_nonzero_pixels(const uint32_t* pixels, size_t count) {
     return result;
 }
 
+static int rightmost_nonzero_column(const uint32_t* pixels,
+                                    uint32_t width, uint32_t height) {
+    for (int x = (int)width - 1; x >= 0; x--) {
+        for (uint32_t y = 0; y < height; y++)
+            if (pixels[y * width + (uint32_t)x]) return x;
+    }
+    return -1;
+}
+
 static uint16_t test_be16(const uint8_t* p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
@@ -881,6 +890,22 @@ static void test_canvas_truetype(void) {
         CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 45, 20.0f,
                                       "cafe\xCC\x81", 0xFFFFFFFFu) == 0);
         CHECK(memcmp(precomposed, decomposed, TTN * sizeof(uint32_t)) == 0);
+
+        memset(precomposed, 0, TTN * sizeof(uint32_t));
+        memset(decomposed, 0, TTN * sizeof(uint32_t));
+        CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, precomposed, TTN) == 0);
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 2, 20.0f,
+                                      "q", 0xFFFFFFFFu) == 0);
+        CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, decomposed, TTN) == 0);
+        CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 2, 20.0f,
+                                      "q\xCC\x81", 0xFFFFFFFFu) == 0);
+        uint32_t base_ink = count_nonzero_pixels(precomposed, TTN);
+        uint32_t combined_ink = count_nonzero_pixels(decomposed, TTN);
+        int base_right = rightmost_nonzero_column(precomposed, TTW, TTH);
+        int combined_right = rightmost_nonzero_column(decomposed, TTW, TTH);
+        CHECK(base_ink > 20 && combined_ink > base_ink);
+        CHECK(base_right > 0 && combined_right > 0);
+        CHECK(combined_right <= base_right + 1);
 
         CHECK(gk_canvas_init(&canvas, TTW, TTH, TTW, greek, TTN) == 0);
         CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 2, 24.0f,

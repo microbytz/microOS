@@ -21,6 +21,18 @@ static uint64_t read_cycles(void) {
     return ((uint64_t)high << 32) | low;
 }
 
+static void format_u64(uint64_t value, char out[21]) {
+    char digits[20];
+    uint32_t count = 0;
+    do {
+        digits[count++] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value);
+    for (uint32_t i = 0; i < count; i++)
+        out[i] = digits[count - 1u - i];
+    out[count] = 0;
+}
+
 static uint32_t demo_pixels[DEMO_PIXELS];
 static uint32_t precomposed_pixels[COMPARE_PIXELS];
 static uint32_t decomposed_pixels[COMPARE_PIXELS];
@@ -54,6 +66,22 @@ static int compare_texts(const gk_ttf_font_t* font,
                                 second, 0xFFFFFFFFu) < 0) return 0;
     return memcmp(precomposed_pixels, decomposed_pixels,
                   COMPARE_PIXELS * sizeof(uint32_t)) == 0;
+}
+
+static uint32_t count_nonzero_pixels(const uint32_t* pixels, uint32_t count) {
+    uint32_t result = 0;
+    for (uint32_t i = 0; i < count; i++)
+        if (pixels[i]) result++;
+    return result;
+}
+
+static int rightmost_nonzero_column(const uint32_t* pixels,
+                                    uint32_t width, uint32_t height) {
+    for (int x = (int)width - 1; x >= 0; x--) {
+        for (uint32_t y = 0; y < height; y++)
+            if (pixels[y * width + (uint32_t)x]) return x;
+    }
+    return -1;
 }
 
 static uint8_t* read_font(const char* path, size_t* size_out) {
@@ -151,6 +179,31 @@ int main(void) {
                                 "cafe\xCC\x81", 0xFFFFFFFFu) < 0) goto fail;
     if (memcmp(precomposed_pixels, decomposed_pixels,
                COMPARE_PIXELS * sizeof(uint32_t)) != 0) goto fail;
+
+    memset(precomposed_pixels, 0, sizeof(precomposed_pixels));
+    memset(decomposed_pixels, 0, sizeof(decomposed_pixels));
+    if (gk_canvas_init(&compare, COMPARE_WIDTH, COMPARE_HEIGHT,
+                       COMPARE_WIDTH, precomposed_pixels,
+                       COMPARE_PIXELS) < 0) goto fail;
+    if (gk_canvas_draw_ttf_text(&compare, &font, 0, 2, 18.0f,
+                                "q", 0xFFFFFFFFu) < 0) goto fail;
+    if (gk_canvas_init(&compare, COMPARE_WIDTH, COMPARE_HEIGHT,
+                       COMPARE_WIDTH, decomposed_pixels,
+                       COMPARE_PIXELS) < 0) goto fail;
+    if (gk_canvas_draw_ttf_text(&compare, &font, 0, 2, 18.0f,
+                                "q\xCC\x81", 0xFFFFFFFFu) < 0) goto fail;
+    uint32_t base_ink = count_nonzero_pixels(precomposed_pixels,
+                                             COMPARE_PIXELS);
+    uint32_t combined_ink = count_nonzero_pixels(decomposed_pixels,
+                                                 COMPARE_PIXELS);
+    int base_right = rightmost_nonzero_column(precomposed_pixels,
+                                              COMPARE_WIDTH, COMPARE_HEIGHT);
+    int combined_right = rightmost_nonzero_column(decomposed_pixels,
+                                                  COMPARE_WIDTH, COMPARE_HEIGHT);
+    if (base_ink < 20 || combined_ink <= base_ink ||
+        base_right <= 0 || combined_right <= 0 ||
+        combined_right > base_right + 1)
+        goto fail;
     gk_write(1, "TTFDEMO:compose\n", 16);
 
     if (!compare_texts(&font, "fi", "\xEF\xAC\x81")) goto fail;
@@ -209,9 +262,11 @@ int main(void) {
                                     cache_text, 0xFFFFFFFFu) < 0) goto fail;
         warm_cycles += read_cycles() - pass_start;
     }
-    uint32_t warm_average = (uint32_t)(warm_cycles / 4u);
-    printf("TTFDEMO:cache cold=%u warm=%u\n",
-           (uint32_t)cold_cycles, warm_average);
+    uint64_t warm_average = warm_cycles / 4u;
+    char cold_text[21], warm_text[21];
+    format_u64(cold_cycles, cold_text);
+    format_u64(warm_average, warm_text);
+    printf("TTFDEMO:cache cold=%s warm=%s\n", cold_text, warm_text);
     if (!cold_cycles || !warm_average || warm_average >= cold_cycles) goto fail;
 
     gk_write(1, "TTFDEMO:passed\n", 15);

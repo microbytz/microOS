@@ -99,9 +99,11 @@ int32_t gk_ttf_measure_text_chain_utf8(const gk_ttf_font_t* fonts,
 // color_argb is alpha-blended over the canvas. Input is Unicode-cmap mapped;
 // common decomposed Latin accents are composed. Latin ligatures, limited
 // Arabic joining forms and simplified bidirectional reordering are applied.
-// Missing glyphs use U+FFFD, then '?', then .notdef. Complex scripts other
-// than basic Arabic, full Unicode bidi control processing, mark positioning,
-// color emoji and hinting-aware output remain outside the implementation.
+// Zero-width combining marks are horizontally centered over the preceding
+// base glyph as a fallback. Missing glyphs use U+FFFD, then '?', then
+// .notdef. Complex scripts other than basic Arabic, full Unicode bidi control
+// processing, GPOS/anchor mark positioning, vertical mark stacking, color
+// emoji and hinting-aware output remain outside the implementation.
 int32_t gk_canvas_draw_ttf_text_utf8(gk_canvas_t* canvas,
                                      const gk_ttf_font_t* font,
                                      int32_t x, int32_t y,

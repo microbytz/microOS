@@ -650,6 +650,15 @@ static int gk_ttf_advance(const stbtt_fontinfo* info, int glyph,
     return advance;
 }
 
+static int gk_ttf_glyph_center(const stbtt_fontinfo* info, int glyph,
+                               float scale, float* center_out) {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    if (!stbtt_GetGlyphBox(info, glyph, &x0, &y0, &x1, &y1) || x1 <= x0)
+        return 0;
+    *center_out = (float)(x0 + x1) * 0.5f * scale;
+    return 1;
+}
+
 
 #define GK_TTF_MAX_TEXT_BYTES 262144u
 #define GK_TTF_MAX_FONT_CHAIN 16u
@@ -1634,12 +1643,15 @@ int32_t gk_ttf_measure_text_chain_utf8(const gk_ttf_font_t* fonts,
             uint32_t font_index = item->font_index;
             const gk_ttf_state_t* state = gk_ttf_const_state(&fonts[font_index]);
             const stbtt_fontinfo* info = &state->info;
-            if (previous_glyph && previous_font == font_index) {
+            float advance = 0.0f;
+            gk_ttf_advance(info, item->glyph, scales[font_index], &advance);
+            int zero_width_mark = (item->flags & GK_TTF_ITEM_MARK) &&
+                                  !(advance > 0.0f);
+            if (!zero_width_mark && previous_glyph &&
+                previous_font == font_index) {
                 line_width += (float)stbtt_GetGlyphKernAdvance(
                     info, previous_glyph, item->glyph) * scales[font_index];
             }
-            float advance = 0.0f;
-            gk_ttf_advance(info, item->glyph, scales[font_index], &advance);
             line_width += advance;
             previous_glyph = item->glyph;
             previous_font = font_index;
@@ -1873,6 +1885,8 @@ int32_t gk_canvas_draw_ttf_text_chain_utf8(
     int32_t line_y_baseline = baseline;
     int previous_glyph = 0;
     uint32_t previous_font = UINT32_MAX;
+    float cluster_center = 0.0f;
+    int have_cluster_center = 0;
     uint32_t text_alpha = color_argb >> 24;
     uint32_t foreground = color_argb & 0x00FFFFFFu;
 
@@ -1891,6 +1905,7 @@ int32_t gk_canvas_draw_ttf_text_chain_utf8(
             }
             previous_glyph = 0;
             previous_font = UINT32_MAX;
+            have_cluster_center = 0;
             continue;
         }
 
@@ -1898,23 +1913,43 @@ int32_t gk_canvas_draw_ttf_text_chain_utf8(
         const gk_ttf_state_t* state = gk_ttf_const_state(&fonts[font_index]);
         const stbtt_fontinfo* info = &state->info;
         float scale = scales[font_index];
-        if (previous_glyph && previous_font == font_index && item->glyph) {
+        float advance = 0.0f;
+        gk_ttf_advance(info, item->glyph, scale, &advance);
+        int zero_width_mark = (item->flags & GK_TTF_ITEM_MARK) &&
+                              !(advance > 0.0f);
+        if (!zero_width_mark && previous_glyph &&
+            previous_font == font_index && item->glyph) {
             xpos += (float)stbtt_GetGlyphKernAdvance(
                 info, previous_glyph, item->glyph) * scale;
         }
+        float glyph_origin = xpos;
+        float draw_xpos = xpos;
+        if (zero_width_mark && item->glyph && have_cluster_center) {
+            float mark_center = 0.0f;
+            if (gk_ttf_glyph_center(info, item->glyph, scale, &mark_center))
+                draw_xpos = cluster_center - mark_center;
+        }
         result = gk_ttf_draw_glyph(canvas, info, state->cache_key, item->glyph,
-                                   scale, pixel_height, xpos,
+                                   scale, pixel_height, draw_xpos,
                                    line_y_baseline, foreground, text_alpha);
         if (result < 0) {
             free(items);
             return result;
         }
-        float advance = 0.0f;
-        gk_ttf_advance(info, item->glyph, scale, &advance);
         xpos += advance;
         if (!(xpos >= -GK_TTF_MAX_ADVANCE) || xpos > GK_TTF_MAX_ADVANCE) {
             free(items);
             return gk_error_result(GK_ERR_RANGE);
+        }
+        if (!zero_width_mark) {
+            float base_center = 0.0f;
+            if (item->glyph &&
+                gk_ttf_glyph_center(info, item->glyph, scale, &base_center)) {
+                cluster_center = glyph_origin + base_center;
+                have_cluster_center = 1;
+            } else {
+                have_cluster_center = 0;
+            }
         }
         previous_glyph = item->glyph;
         previous_font = font_index;

@@ -814,9 +814,11 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   shaper: UTF-8 cmap lookup, Latin accent composition, GSUB/presentation
   ligatures, limited Arabic joining forms, simplified RTL reordering and an
   app-supplied ordered fallback chain (first cmap glyph wins; metrics/line
-  breaking use the first font). It is NOT full Unicode bidi or complex-script
-  shaping: no mark positioning, color emoji, other complex scripts or
-  hinting-aware output. `tools/ttfdemo.c` uses checked initialization and
+  breaking use the first font). Zero-width combining marks use simple
+  horizontal centering over the preceding base glyph. It is NOT full Unicode
+  bidi or complex-script shaping: no GPOS/anchor mark positioning, vertical
+  mark stacking, color emoji, other complex scripts or hinting-aware output.
+  `tools/ttfdemo.c` uses checked initialization and
   vendored Verdana/Arial test payloads. `python tools/test_truetype.py`
   preloads the disposable kernel by default (rendering, not boot latency, is
   under test); GEMINI_NATIVE_BOOT=1 opts into the real disk-boot path. Host

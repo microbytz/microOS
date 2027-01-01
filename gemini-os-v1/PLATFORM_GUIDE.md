@@ -113,9 +113,11 @@ font data. `gk_ttf_validate()` and checked initialization bound the required
 glyf/cmap structures and compound-glyph recursion, reducing malformed-font
 risk without providing a formal memory-safety proof. The layout engine supports
 UTF-8 cmap lookup, Latin ligatures, limited Arabic joining forms, simplified
-RTL reordering and application-supplied ordered font-chain fallback. It is not
-full Unicode bidirectional/complex-script shaping: mark positioning, color
-emoji, other complex scripts and hinting-aware output are unsupported. Small
+RTL reordering and application-supplied ordered font-chain fallback. Zero-width
+combining marks use simple horizontal centering over the preceding base glyph.
+It is not full Unicode bidirectional/complex-script shaping: GPOS/anchor mark
+positioning, vertical mark stacking, color emoji, other complex scripts and
+hinting-aware output are unsupported. Small
 glyphs use a bounded process-global cache (64 entries, at most 4096 coverage
 bytes each), and up to four short shaped layouts are cached;
 `gk_ttf_cache_clear()` can release that memory.
