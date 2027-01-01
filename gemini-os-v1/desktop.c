@@ -3576,15 +3576,15 @@ static fs_node_t* file_dialog_selected_node(file_dialog_state_t* fd) {
 }
 
 static void file_dialog_set_filename(file_dialog_state_t* fd, const char* name) {
-    fd->overwrite_handle = 0;
     if (!fd) return;
+    fd->overwrite_handle = 0;
     util_memset(fd->filename, 0, sizeof(fd->filename));
     if (name && name[0]) util_strlcpy(fd->filename, name, sizeof(fd->filename));
 }
 
 static void file_dialog_navigate_to(window_t* win, file_dialog_state_t* fd, fs_node_t* dir) {
-    fd->overwrite_handle = 0;
     if (!fd || !dir || dir->type != FS_DIRECTORY) return;
+    fd->overwrite_handle = 0;
     fd->current_dir = dir;
     fd->selected_index = 0;
     file_dialog_set_filename(fd, "");

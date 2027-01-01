@@ -531,6 +531,10 @@ int32_t sysimp_lseek(process_t* cur, uint32_t arg1, int32_t arg2, uint32_t arg3)
     if (!cur || !cur->is_user || arg1 >= PROC_MAX_FDS) return -1;
     proc_fd_t* fd = &cur->fd_table[arg1];
     if (!fd->in_use || fd->is_console) return -1;
+    // Pipe descriptors reuse node_handle for the pipe id, which can alias a
+    // valid fs handle (index 0, low generation). Seeking a pipe is ESPIPE -
+    // never let it resolve through the filesystem handle table.
+    if (fd->is_pipe) return -29;
     fs_node_t* file = user_fs_node_from_handle(fd->node_handle);
     if (!file) return -1;
     int64_t base;
@@ -569,6 +573,7 @@ int32_t sysimp_open(process_t* cur, const char* path, uint32_t arg2) {
         if (!parent || !user_fs_can_write(cur, parent)) return -1;
         node = fs_create_file(parent, leaf, 0);
         if (!node) return -1;
+        fs_sync();
     } else if (!node) {
         return -2;  // -ENOENT
     } else if (arg2 & O_EXCL && arg2 & O_CREAT) {
@@ -590,6 +595,7 @@ int32_t sysimp_open(process_t* cur, const char* path, uint32_t arg2) {
     if (arg2 & O_TRUNC && accmode != 0) {
         node->size = 0;
         fs_mark_dirty(node);
+        fs_sync();
     }
     proc_fd_t* fde = &cur->fd_table[fdno];
     memset(fde, 0, sizeof(*fde));
@@ -872,7 +878,11 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 if ((regs->cs & 3) == 3 && !user_fs_can_write(process_get_current(), parent)) { ret = 0; break; }
                 char fname[128];
                 if (copy_string_from_user(fname, (const char*)arg2, sizeof(fname)) < 0) { ret = 0; break; }
-                ret = (uint32_t)fs_node_handle(fs_create_file(parent, fname, arg3));
+                {
+                    fs_node_t* created = fs_create_file(parent, fname, arg3);
+                    if (created) fs_sync();
+                    ret = (uint32_t)fs_node_handle(created);
+                }
             }
             break;
         case SYS_FS_OPEN: {
@@ -1157,14 +1167,20 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (!fd->in_use || fd->is_console || fd->is_pipe) { ret = (uint32_t)-9; break; }
             fs_node_t* n = user_fs_node_from_handle(fd->node_handle);
             if (!n || n->type != FS_FILE) { ret = (uint32_t)-1; break; }
+            if (fd->accmode == 0) { ret = (uint32_t)-9; break; }  // O_RDONLY -EBADF
             if ((int32_t)arg2 < 0) { ret = (uint32_t)-22; break; }
             fs_node_t* appdata = fs_get_appdata();
             if (!user_fs_can_write(process_get_current(), n)) { ret = (uint32_t)-1; break; }
-            if (arg2 > n->allocated_size) { ret = (uint32_t)-27; break; } // -EFBIG
+            // Growth must extend the allocation, not stop at whatever
+            // capacity the file happens to have - otherwise truncate-to-grow
+            // fails on almost every file (a fresh file has zero capacity).
+            if (arg2 > n->allocated_size &&
+                fs_ensure_capacity(n, arg2) != 0) { ret = (uint32_t)-27; break; } // -EFBIG
             if (arg2 > n->size && n->data)
                 memset(n->data + n->size, 0, arg2 - n->size);
             n->size = arg2;
             fs_mark_dirty(n);
+            fs_sync();
             ret = 0;
             break;
         }
@@ -1182,11 +1198,16 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if ((int32_t)arg2 < 0) { ret = (uint32_t)-22; break; }
             fs_node_t* appdata = fs_get_appdata();
             if (!user_fs_can_write(process_get_current(), n)) { ret = (uint32_t)-1; break; }
-            if (arg2 > n->allocated_size) { ret = (uint32_t)-27; break; }
+            // Growth must extend the allocation, not stop at whatever
+            // capacity the file happens to have - otherwise truncate-to-grow
+            // fails on almost every file (a fresh file has zero capacity).
+            if (arg2 > n->allocated_size &&
+                fs_ensure_capacity(n, arg2) != 0) { ret = (uint32_t)-27; break; } // -EFBIG
             if (arg2 > n->size && n->data)
                 memset(n->data + n->size, 0, arg2 - n->size);
             n->size = arg2;
             fs_mark_dirty(n);
+            fs_sync();
             ret = 0;
             break;
         }
@@ -1300,6 +1321,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             if (!n || n->type != FS_FILE || user_fs_protected_root(n) || !user_fs_can_write(cur, n)) { ret = (uint32_t)-1; break; }
             // POSIX unlink = permanent removal, not a recycle-bin move.
             ret = fs_delete_permanent(n) == 0 ? 0 : (uint32_t)-1;
+            if (ret == 0) fs_sync();
             break;
         }
         case SYS_RMDIR: {
@@ -1319,6 +1341,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             }
             if (n->child_count > 0) { ret = (uint32_t)-39; break; } // -ENOTEMPTY
             ret = fs_delete_permanent(n) == 0 ? 0 : (uint32_t)-1;
+            if (ret == 0) fs_sync();
             break;
         }
         case SYS_MKDIR: {
@@ -1337,6 +1360,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
                 ret = (uint32_t)-1; break;
             }
             ret = fs_create_dir(parent, leaf) ? 0 : (uint32_t)-1;
+            if (ret == 0) fs_sync();
             break;
         }
         case SYS_RENAME: {
@@ -1380,6 +1404,7 @@ uint32_t syscall_dispatcher(registers_t* regs) {
             fs_mark_dirty(src);
             if (old_parent) fs_mark_dirty(old_parent);
             fs_mark_dirty(dparent);
+            fs_sync();
             ret = 0;
             break;
         }

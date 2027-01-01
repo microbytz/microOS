@@ -268,6 +268,16 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   Verify with python tools/test_fs_persistence.py (two native QEMU boots:
   an APPDATA file, an edited embedded file, a recycled embedded-file copy,
   and both recycle-bin and permanent deletion tombstones survive).
+- Durability contract: there is no periodic fs_sync flush, so EVERY syscall
+  path that mutates the filesystem must call fs_sync() before returning
+  success - writes, deletes, mkdir/rmdir, rename, truncate/ftruncate and
+  open(O_CREAT/O_TRUNC) included. A mutation without a sync is lost on
+  power-off unless some unrelated later operation happens to sync. Pipe fds
+  overload node_handle with small pipe ids that alias valid fs handles:
+  fd-based syscalls must check is_pipe BEFORE resolving node_handle through
+  the fs handle table (lseek returns -29/-ESPIPE). truncate-to-grow must
+  extend the allocation with fs_ensure_capacity, not stop at the current
+  allocated_size.
 - Store update crash recovery: updates persist TARGET.ELF.PENDING plus a
   fixed-size rollback version record in /STOREVERS/TARGET.ELF.BACKVER. The old
   executable rename to TARGET.ELF.BACKUP and the pending-file rename into

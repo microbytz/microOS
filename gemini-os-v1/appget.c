@@ -254,7 +254,10 @@ static void appget_index_list(const uint8_t* data, uint32_t length) {
         if (s < nl && *s != '#') {
             // "name file desc" -> print "name — desc"
             char line[128]; uint32_t i = 0;
-            while (s < nl && *s != ' ' && *s != '\t' && i + 1 < sizeof(line))
+            // Reserve 4 bytes: the " - " separator and terminating NUL
+            // are written unconditionally after this loop - without the
+            // headroom a maximum-length name overflows line[].
+            while (s < nl && *s != ' ' && *s != '\t' && i + 4 < sizeof(line))
                 line[i++] = *s++;
             line[i++] = ' '; line[i++] = '-'; line[i++] = ' ';
             while (s < nl && (*s == ' ' || *s == '\t')) s++;
