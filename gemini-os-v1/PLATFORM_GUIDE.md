@@ -138,9 +138,25 @@ Framebuffer channel packing is mask-based. Ten-bit and other wide-channel
 formats up to 16 bits per channel use full-range rounded conversion, and
 `vbe_is_deep_color()` detects 32 bpp modes with at least 10 bits per color.
 The tested QEMU stdvga mode exposes 24 bpp with 8-bit channels and reports
-`gfx: color_depth deep=0x00000000 convert=0x00000001`. Applications and
-the canvas format still carry 8-bit RGB, so true end-to-end deep-color output requires both a
-deep-color display backend and a wider application color pipeline.
+`gfx: color_depth deep=0x00000000 convert=0x00000001`.
+
+The deep-color pipeline itself is closed end-to-end at the memory level.
+`vbe_pack_color16`/`vbe_unpack_pixel16` carry 16 bits per channel through
+generation and quantize exactly once at the display mode's real channel
+width, and `vbe_fill_gradient16` is the production high-precision gradient
+renderer. On shallow scanout (8 bits or fewer per channel) the pack path
+applies 4x4 Bayer ordered dithering, so spatial averaging recovers precision
+the scanout cannot represent per-pixel; deep modes skip dithering
+automatically. `tools/test_deepcolor.py` verifies both behaviors bit-exactly
+in QEMU: a high-precision ramp through synthetic x2r10g10b10 masks must land
+in real framebuffer memory with host-computed exact 10-bit codes, and a
+half-quantum constant strip in the real 24 bpp mode must reproduce the exact
+ordered-dither pixel mix rather than uniform quantization. What remains
+hardware-bound is only the physical deep scanout: no QEMU device exposes
+deep-color formats (virtio-gpu's format spec has none at all), so 10-bit
+display output requires real hardware with native drivers. Applications and
+the canvas ABI still carry 8-bit RGB; the deep pipeline serves
+kernel-rendered content and any consumer generating precision beyond 8 bits.
 
 ATA PIO, AHCI and NVMe support 512-byte sector I/O. AHCI selects the first
 usable SATA port; NVMe uses namespace 1. The polling drivers have been tested

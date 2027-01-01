@@ -45,6 +45,18 @@ int vbe_is_bgr888(void);
 uint32_t vbe_pack_color(uint32_t rgb);
 uint32_t vbe_unpack_pixel(const uint8_t* pixel, uint32_t bytes_per_pixel);
 
+// High-precision deep-color pipeline: 16 bits per channel end to end,
+// quantized exactly once at the display mode's channel width.
+uint32_t vbe_pack_color16(uint32_t r16, uint32_t g16, uint32_t b16);
+void vbe_unpack_pixel16(const uint8_t* pixel, uint32_t bytes_per_pixel,
+                        uint32_t* r16, uint32_t* g16, uint32_t* b16);
+int vbe_deepcolor_precision_selftest(void);
+void vbe_fill_gradient16(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
+                         uint32_t r_a, uint32_t g_a, uint32_t b_a,
+                         uint32_t r_b, uint32_t g_b, uint32_t b_b,
+                         int vertical);
+void vbe_deepcolor_hw_test(void);
+
 // Framebuffer access
 void* get_framebuffer();
 uint32_t get_screen_width();

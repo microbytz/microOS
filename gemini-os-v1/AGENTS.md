@@ -900,13 +900,32 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   CPU presentation, not GPU acceleration. The VGA retrace wait is best effort;
   QEMU retrace bits are compatibility emulation rather than precise display
   timing unless a precise-retrace display configuration is used.
+- Deep-color pipeline (VERIFIED end-to-end at memory level): vesa.c carries
+  16 bits per channel end to end. vbe_pack_color16/unpack_pixel16 scale with
+  round-to-nearest full-range mapping for channel widths up to 16 bits;
+  vbe_fill_gradient16 is the production high-precision content generator.
+  On shallow scanout (8 bits or less per channel) the pack path applies 4x4
+  Bayer ordered dithering (vbe_pack_color16_dithered) so spatial averaging
+  recovers sub-quantum precision instead of banding; deep modes skip dither
+  automatically (bits>8). tools/test_deepcolor.py boots a patched kernel in
+  QEMU and verifies TWO phases bit-exactly against a host mirror: phase A
+  packs a 16-bit red ramp through synthetic x2r10g10b10 masks into real
+  framebuffer memory (raw dword readback must match host-computed 10-bit
+  codes exactly); phase B renders a constant half-quantum red strip through
+  vbe_fill_gradient16 in the REAL 24bpp mode and all 64 probed pixels must
+  match the host's mirror of the dither algorithm, with levels mixing (100/
+  101) rather than quantizing uniformly. vbe_deepcolor_precision_selftest
+  proves 16-bit values that truncate to the same byte stay distinct at 10
+  bits. QEMU hardware truth: stdvga exposes 1024x768 24bpp 8/8/8; no QEMU
+  device (stdvga/bochs/virtio-gpu, whose spec has no deep formats at all)
+  can scan out 10 bits, so physical deep scanout remains real-hardware-only
+  and everything up to the framebuffer memory is verified. Applications and
+  the canvas ABI still carry 8-bit RGB; the deep pipeline currently serves
+  kernel-rendered content (vbe_fill_gradient16) and any future consumer that
+  generates >8-bit precision.
 - vbe_pack_color/unpack use full-range rounded conversion for channel widths
   up to 16 bits and vbe_is_deep_color detects 32bpp modes with at least 10
-  bits per channel. QEMU stdvga/bochs-display only expose 8/15/16/24/32bpp
-  x8r8g8b8-class formats and virtio-gpu 2D simple formats are also 8-bit
-  channels, so end-to-end 10-bit output is not testable on the available QEMU
-  backends. Applications still carry 8-bit RGB, so wider framebuffer packing
-  alone is not a deep-color application pipeline.
+  bits per channel.
 
 ## SDK 1.3 language parity (Milestone 2)
 - Generated thin surfaces: tools/generate_abi.py emits Rust constants in

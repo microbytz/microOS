@@ -7,6 +7,22 @@
 #include "gemini_nim_compat.h"
 #include "../gemkit.h"
 
+/* Whole-file loader for gemini.nim readFileBytes. Returns the number of
+ * bytes read (truncated at capacity), or a negative value on error. The
+ * trailing byte count never exceeds capacity. */
+int gemnim_read_file(const char *path, unsigned char *buf, unsigned int capacity) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    unsigned int total = 0;
+    while (total < capacity) {
+        unsigned n = fread(buf + total, 1, capacity - total, f);
+        if (!n) break;
+        total += n;
+    }
+    fclose(f);
+    return (int)total;
+}
+
 long long ftello(FILE *file) {
     return ftell(file);
 }
