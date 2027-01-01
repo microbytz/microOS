@@ -106,13 +106,19 @@ SDK 1.2 includes debug and private-directory calls alongside TCP listener, UDP,
 socket selection and TLS wrappers in `gemini/sockets.h`. Calls use negative
 errno values and nonblocking retries. UDP must be bound to a nonzero port.
 TLS uses one shared kernel session and requires RDRAND and a valid RTC date.
-The canvas SDK also includes an optional scalable TrueType text module. It is
-limited to trusted embedded or verified fonts because the underlying
-stb_truetype parser is not hardened against hostile font data. It supports
-UTF-8 Unicode cmap lookup, simple kerning and basic Latin accent composition,
-but not bidirectional or complex-script shaping. Small glyphs use a bounded
-process-global cache (64 entries, at most 4096 coverage bytes each) to avoid
-repeated rasterization; `gk_ttf_cache_clear()` can release that memory.
+The canvas SDK also includes an optional scalable TrueType text module. Fast
+initialization remains limited to trusted embedded or verified fonts because
+the underlying stb_truetype parser is not inherently hardened against hostile
+font data. `gk_ttf_validate()` and checked initialization bound the required
+glyf/cmap structures and compound-glyph recursion, reducing malformed-font
+risk without providing a formal memory-safety proof. The layout engine supports
+UTF-8 cmap lookup, Latin ligatures, limited Arabic joining forms, simplified
+RTL reordering and application-supplied ordered font-chain fallback. It is not
+full Unicode bidirectional/complex-script shaping: mark positioning, color
+emoji, other complex scripts and hinting-aware output are unsupported. Small
+glyphs use a bounded process-global cache (64 entries, at most 4096 coverage
+bytes each), and up to four short shaped layouts are cached;
+`gk_ttf_cache_clear()` can release that memory.
 
 The desktop compositor renders into system memory and copies damaged regions
 into a hidden Bochs VBE framebuffer page when the BGA interface is available.

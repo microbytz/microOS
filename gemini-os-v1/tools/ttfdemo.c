@@ -37,8 +37,27 @@ static uint32_t count_changed(const uint32_t* pixels, uint32_t x0, uint32_t y0,
     return count;
 }
 
-static uint8_t* read_font(size_t* size_out) {
-    FILE* file = fopen("/APPS/VERDANA.TTF", "rb");
+static int compare_texts(const gk_ttf_font_t* font,
+                         const char* first, const char* second) {
+    memset(precomposed_pixels, 0, sizeof(precomposed_pixels));
+    memset(decomposed_pixels, 0, sizeof(decomposed_pixels));
+    gk_canvas_t compare;
+    if (gk_canvas_init(&compare, COMPARE_WIDTH, COMPARE_HEIGHT,
+                       COMPARE_WIDTH, precomposed_pixels,
+                       COMPARE_PIXELS) < 0) return 0;
+    if (gk_canvas_draw_ttf_text(&compare, font, 0, 0, 18.0f,
+                                first, 0xFFFFFFFFu) < 0) return 0;
+    if (gk_canvas_init(&compare, COMPARE_WIDTH, COMPARE_HEIGHT,
+                       COMPARE_WIDTH, decomposed_pixels,
+                       COMPARE_PIXELS) < 0) return 0;
+    if (gk_canvas_draw_ttf_text(&compare, font, 0, 0, 18.0f,
+                                second, 0xFFFFFFFFu) < 0) return 0;
+    return memcmp(precomposed_pixels, decomposed_pixels,
+                  COMPARE_PIXELS * sizeof(uint32_t)) == 0;
+}
+
+static uint8_t* read_font(const char* path, size_t* size_out) {
+    FILE* file = fopen(path, "rb");
     if (!file) return 0;
     if (fseek(file, 0, SEEK_END) != 0) {
         fclose(file);
@@ -65,13 +84,21 @@ int main(void) {
     static const char unicode_text[] =
         "\xCE\xB1\xCE\xB2\xCE\xB3 \xD0\x96\xD0\xB6 caf\xC3\xA9";
     size_t font_size = 0;
-    uint8_t* font_data = read_font(&font_size);
+    uint8_t* font_data = read_font("/APPS/VERDANA.TTF", &font_size);
     if (!font_data) goto fail;
     mark("TTFDEMO:font\n", 13);
     printf("TTFDEMO:loaded bytes=%u\n", (unsigned)font_size);
 
     gk_ttf_font_t font;
-    if (gk_ttf_init(&font, font_data, font_size) < 0) goto fail;
+    if (gk_ttf_init_checked(&font, font_data, font_size) < 0) goto fail;
+    uint8_t* corrupt = (uint8_t*)malloc(font_size);
+    if (!corrupt) goto fail;
+    memcpy(corrupt, font_data, font_size);
+    corrupt[0] ^= 1u;
+    gk_ttf_font_t bad_font;
+    int rejected = gk_ttf_init_checked(&bad_font, corrupt, font_size) < 0;
+    free(corrupt);
+    if (!rejected) goto fail;
     uint32_t small_line = 0, large_line = 0;
     uint32_t small_width = 0, large_width = 0;
     if (gk_ttf_line_height(&font, 10.0f, &small_line) < 0 ||
@@ -125,6 +152,36 @@ int main(void) {
     if (memcmp(precomposed_pixels, decomposed_pixels,
                COMPARE_PIXELS * sizeof(uint32_t)) != 0) goto fail;
     gk_write(1, "TTFDEMO:compose\n", 16);
+
+    if (!compare_texts(&font, "fi", "\xEF\xAC\x81")) goto fail;
+    size_t arial_size = 0;
+    uint8_t* arial_data = read_font("/APPS/ARIAL.TTF", &arial_size);
+    if (!arial_data) goto fail;
+    gk_ttf_font_t arial;
+    if (gk_ttf_init_checked(&arial, arial_data, arial_size) < 0) goto fail;
+    static const char arabic_logical[] = "x\xD8\xA8\xD8\xA8y";
+    static const char arabic_visual[] =
+        "x\xEF\xBA\x90\xE2\x80\x8E\xEF\xBA\x91y";
+    if (!compare_texts(&arial, arabic_logical, arabic_visual)) goto fail;
+
+    gk_ttf_font_t chain[2];
+    memset(chain, 0, sizeof(chain));
+    if (gk_ttf_init_checked(&chain[0], font_data, font_size) < 0 ||
+        gk_ttf_init_checked(&chain[1], arial_data, arial_size) < 0)
+        goto fail;
+    static const char arabic_only[] = "\xD8\xA8\xD8\xA8";
+    uint32_t chain_width = 0, arial_width = 0;
+    if (gk_ttf_measure_text_chain_utf8(chain, 2, 20.0f, arabic_only,
+                                       sizeof(arabic_only) - 1,
+                                       &chain_width) < 0 ||
+        gk_ttf_measure_text_utf8(&arial, 20.0f, arabic_only,
+                                 sizeof(arabic_only) - 1,
+                                 &arial_width) < 0 ||
+        chain_width != arial_width)
+        goto fail;
+    free(arial_data);
+    arial_data = 0;
+    gk_write(1, "TTFDEMO:shape\n", 14);
 
     gk_win_t win = gk_win_create_content(90, 80, DEMO_WIDTH, DEMO_HEIGHT,
                                          "TrueType canvas");

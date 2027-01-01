@@ -18,10 +18,12 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import build_posix
 
 FONT = ROOT / 'vendor' / 'dotnetanywhere' / 'dna' / 'Fonts' / 'verdana.ttf'
+ARIAL_FONT = ROOT / 'vendor' / 'dotnetanywhere' / 'dna' / 'Fonts' / 'arial.ttf'
 MARKERS = [
     b'TTFDEMO:loaded',
     b'TTFDEMO:ink',
     b'TTFDEMO:compose',
+    b'TTFDEMO:shape',
     b'TTFDEMO:cache',
     b'TTFDEMO:passed',
 ]
@@ -39,7 +41,7 @@ def serial_tail(log, count=80):
 
 
 def main():
-    if not FONT.exists():
+    if not FONT.exists() or not ARIAL_FONT.exists():
         raise SystemExit('Trusted test font missing: ' + str(FONT))
     TEST.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='gemini-ttf-qemu-build-') as temp:
@@ -53,7 +55,8 @@ def main():
         demo = Path(build_posix.build_app(str(ROOT / 'tools' / 'ttfdemo.c')))
         stable_demo = TEST / 'TTFDEMO.ELF'
         stable_demo.write_bytes(demo.read_bytes())
-        files = [('TTFDEMO.ELF', demo), ('VERDANA.TTF', FONT)]
+        files = [('TTFDEMO.ELF', demo), ('VERDANA.TTF', FONT),
+                 ('ARIAL.TTF', ARIAL_FONT)]
 
         kernel = (ROOT / 'kernel.c').read_text(encoding='utf-8', errors='replace')
         anchor = '    serial_write_string("FS ok\\r\\n");\n'

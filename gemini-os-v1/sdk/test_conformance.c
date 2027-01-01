@@ -667,8 +667,30 @@ static uint32_t count_nonzero_pixels(const uint32_t* pixels, size_t count) {
     return result;
 }
 
-static uint8_t* load_test_font(size_t* size_out) {
-    const char* path = "vendor/dotnetanywhere/dna/Fonts/verdana.ttf";
+static uint16_t test_be16(const uint8_t* p) {
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static uint32_t test_be32(const uint8_t* p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+static void test_put_be16(uint8_t* p, uint16_t value) {
+    p[0] = (uint8_t)(value >> 8);
+    p[1] = (uint8_t)value;
+}
+
+static size_t test_font_table_offset(const uint8_t* data, const char tag[4]) {
+    uint32_t count = test_be16(data + 4);
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t* record = data + 12 + i * 16;
+        if (memcmp(record, tag, 4) == 0) return test_be32(record + 8);
+    }
+    return 0;
+}
+
+static uint8_t* load_font_file(const char* path, size_t* size_out) {
     FILE* file = fopen(path, "rb");
     if (!file) return 0;
     if (fseek(file, 0, SEEK_END) != 0) {
@@ -691,6 +713,83 @@ static uint8_t* load_test_font(size_t* size_out) {
     return data;
 }
 
+static uint8_t* load_test_font(size_t* size_out) {
+    return load_font_file("vendor/dotnetanywhere/dna/Fonts/verdana.ttf",
+                          size_out);
+}
+
+static int ttf_texts_match(const gk_ttf_font_t* font,
+                           const char* first, const char* second) {
+    enum { MATCH_W = 220, MATCH_H = 80, MATCH_N = MATCH_W * MATCH_H };
+    uint32_t* first_pixels = (uint32_t*)calloc(MATCH_N, sizeof(uint32_t));
+    uint32_t* second_pixels = (uint32_t*)calloc(MATCH_N, sizeof(uint32_t));
+    if (!first_pixels || !second_pixels) {
+        free(first_pixels);
+        free(second_pixels);
+        return 0;
+    }
+    gk_canvas_t canvas;
+    int ok = gk_canvas_init(&canvas, MATCH_W, MATCH_H, MATCH_W,
+                            first_pixels, MATCH_N) == 0 &&
+             gk_canvas_draw_ttf_text(&canvas, font, 2, 2, 20.0f,
+                                     first, 0xFFFFFFFFu) == 0 &&
+             gk_canvas_init(&canvas, MATCH_W, MATCH_H, MATCH_W,
+                            second_pixels, MATCH_N) == 0 &&
+             gk_canvas_draw_ttf_text(&canvas, font, 2, 2, 20.0f,
+                                     second, 0xFFFFFFFFu) == 0 &&
+             memcmp(first_pixels, second_pixels,
+                    MATCH_N * sizeof(uint32_t)) == 0;
+    free(first_pixels);
+    free(second_pixels);
+    return ok;
+}
+
+static void test_checked_font_file(const char* path) {
+    size_t size = 0;
+    uint8_t* data = load_font_file(path, &size);
+    CHECK(data != 0);
+    if (!data) return;
+    CHECK(gk_ttf_validate(data, size, 0) == 0);
+    CHECK(gk_ttf_validate(0, size, 0) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_validate(data, 11, 0) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_validate(data, size, 1) == -GK_ERR_INVAL);
+    gk_ttf_font_t checked;
+    memset(&checked, 0, sizeof(checked));
+    CHECK(gk_ttf_init_checked(&checked, data, size) == 0);
+    uint32_t width = 0;
+    CHECK(gk_ttf_measure_text_utf8(&checked, 16.0f, "Checked text", 12,
+                                   &width) == 0);
+    CHECK(width > 0);
+    CHECK(gk_ttf_validate(data, size / 2u, 0) == -GK_ERR_INVAL);
+    uint8_t* corrupt = (uint8_t*)malloc(size);
+    CHECK(corrupt != 0);
+    if (corrupt) {
+        memcpy(corrupt, data, size);
+        corrupt[0] ^= 1u;
+        CHECK(gk_ttf_validate(corrupt, size, 0) == -GK_ERR_INVAL);
+        memcpy(corrupt, data, size);
+        size_t head = test_font_table_offset(corrupt, "head");
+        CHECK(head != 0);
+        if (head) {
+            test_put_be16(corrupt + head + 50, 2);
+            CHECK(gk_ttf_validate(corrupt, size, 0) == -GK_ERR_INVAL);
+        }
+        memcpy(corrupt, data, size);
+        size_t maxp = test_font_table_offset(corrupt, "maxp");
+        CHECK(maxp != 0);
+        if (maxp) {
+            test_put_be16(corrupt + maxp + 4, 0);
+            CHECK(gk_ttf_validate(corrupt, size, 0) == -GK_ERR_INVAL);
+            gk_ttf_font_t rejected;
+            memset(&rejected, 0, sizeof(rejected));
+            CHECK(gk_ttf_init_checked(&rejected, corrupt, size) ==
+                  -GK_ERR_INVAL);
+        }
+        free(corrupt);
+    }
+    free(data);
+}
+
 static void test_canvas_truetype(void) {
     size_t font_size = 0;
     uint8_t* font_data = load_test_font(&font_size);
@@ -705,6 +804,13 @@ static void test_canvas_truetype(void) {
     CHECK(gk_ttf_init(&font, font_data, font_size) == 0);
     CHECK(gk_ttf_init_index(&font, font_data, font_size, 200) == -GK_ERR_INVAL);
     CHECK(gk_ttf_init(&font, font_data, font_size) == 0);
+    CHECK(gk_ttf_validate(0, font_size, 0) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_validate(font_data, 11, 0) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_validate(font_data, font_size, 200) == -GK_ERR_INVAL);
+    CHECK(gk_ttf_validate(font_data, font_size, 0) == 0);
+    gk_ttf_font_t checked_font;
+    memset(&checked_font, 0, sizeof(checked_font));
+    CHECK(gk_ttf_init_checked(&checked_font, font_data, font_size) == 0);
 
     uint32_t small_line = 0, large_line = 0;
     CHECK(gk_ttf_line_height(&font, 9.0f, &small_line) == 0);
@@ -720,6 +826,8 @@ static void test_canvas_truetype(void) {
     CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, "A", 1,
                                    &ascii_width) == 0);
     CHECK(width > ascii_width);
+    CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, "A", 262145u,
+                                   &ascii_width) == -GK_ERR_INVAL);
     uint32_t newline_width = 0;
     CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, "longer\nx", 8,
                                    &newline_width) == 0);
@@ -790,6 +898,59 @@ static void test_canvas_truetype(void) {
         CHECK(gk_canvas_draw_ttf_text(&canvas, &font, 2, 70, 0.0f,
                                       "A", 0xFFFFFFFFu) == -GK_ERR_INVAL);
     }
+
+    CHECK(ttf_texts_match(&font, "fi", "\xEF\xAC\x81"));
+    uint32_t fi_width = 0, ligature_width = 0;
+    CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, "fi", 2,
+                                   &fi_width) == 0);
+    CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, "\xEF\xAC\x81", 3,
+                                   &ligature_width) == 0);
+    CHECK(fi_width == ligature_width);
+
+    size_t arial_size = 0;
+    uint8_t* arial_data = load_font_file(
+        "vendor/dotnetanywhere/dna/Fonts/arial.ttf", &arial_size);
+    CHECK(arial_data != 0);
+    if (arial_data) {
+        gk_ttf_font_t arial;
+        memset(&arial, 0, sizeof(arial));
+        CHECK(gk_ttf_init_checked(&arial, arial_data, arial_size) == 0);
+        static const char arabic_logical[] = "x\xD8\xA8\xD8\xA8y";
+        static const char arabic_visual[] =
+            "x\xEF\xBA\x90\xE2\x80\x8E\xEF\xBA\x91y";
+        CHECK(ttf_texts_match(&arial, arabic_logical, arabic_visual));
+
+        gk_ttf_font_t chain[2];
+        memset(chain, 0, sizeof(chain));
+        CHECK(gk_ttf_init_checked(&chain[0], font_data, font_size) == 0);
+        CHECK(gk_ttf_init_checked(&chain[1], arial_data, arial_size) == 0);
+        static const char arabic_only[] = "\xD8\xA8\xD8\xA8";
+        uint32_t chain_width = 0, arial_width = 0;
+        CHECK(gk_ttf_measure_text_chain_utf8(chain, 2, 20.0f, arabic_only,
+                                             sizeof(arabic_only) - 1,
+                                             &chain_width) == 0);
+        CHECK(gk_ttf_measure_text_utf8(&arial, 20.0f, arabic_only,
+                                       sizeof(arabic_only) - 1,
+                                       &arial_width) == 0);
+        CHECK(chain_width == arial_width);
+        CHECK(gk_ttf_measure_text_chain_utf8(0, 1, 20.0f, "A", 1,
+                                             &chain_width) ==
+              -GK_ERR_INVAL);
+        CHECK(gk_ttf_measure_text_chain_utf8(chain, 0, 20.0f, "A", 1,
+                                             &chain_width) ==
+              -GK_ERR_INVAL);
+        CHECK(gk_ttf_measure_text_chain_utf8(chain, 17, 20.0f, "A", 1,
+                                             &chain_width) ==
+              -GK_ERR_INVAL);
+
+        uint32_t plain_width = 0, variation_width = 0;
+        CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, "A", 1,
+                                       &plain_width) == 0);
+        CHECK(gk_ttf_measure_text_utf8(&font, 20.0f, "A\xEF\xB8\x8F", 4,
+                                       &variation_width) == 0);
+        CHECK(plain_width == variation_width);
+        free(arial_data);
+    }
     free(small);
     free(large);
     free(precomposed);
@@ -797,6 +958,8 @@ static void test_canvas_truetype(void) {
     free(greek);
     free(cyrillic);
     free(font_data);
+    test_checked_font_file("vendor/dotnetanywhere/dna/Fonts/arial.ttf");
+    test_checked_font_file("vendor/dotnetanywhere/dna/Fonts/tahoma.ttf");
 }
 
 int main(void) {

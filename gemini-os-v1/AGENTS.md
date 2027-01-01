@@ -797,20 +797,32 @@ destroyed posix/qjs.c, kernel.c, and AGENTS.md. Rules:
   scalable-text module. It wraps vendored stb_truetype v1.26
   (`sdk/vendor/stb_truetype.h`, sha256
   a34d8d536ce7c11b9163ab2d524721c1f4df1452cce6595c4f11d3048384f925).
-  CRITICAL TRUST BOUNDARY: upstream stb_truetype says it does not range-check
-  all offsets and must not parse untrusted font files. This API is for trusted
-  embedded/verified fonts only. Unlike canvas.h it may allocate glyph bitmaps
-  with malloc and uses floating-point/x87 math in ring 3. Small glyphs are
-  retained in a process-global LRU cache: 64 entries, each at most 4096
+  TRUST BOUNDARY: upstream stb_truetype says it does not range-check all
+  offsets. Keep gk_ttf_init/init_index for trusted embedded fonts only.
+  gk_ttf_validate plus gk_ttf_init_checked is the user/downloaded-font path:
+  it bounds the table directory, required glyf/cmap/loca/hmtx structures,
+  supported cmap formats, compound references and recursion depth, then
+  disables stb's unvalidated kern/GPOS/SVG readers. This is malformed-font
+  risk reduction, not a formal memory-safety proof; CFF, variable and color
+  fonts are outside the checked subset. Unlike canvas.h it may allocate glyph
+  bitmaps with malloc and uses floating-point/x87 math in ring 3. Small glyphs
+  are retained in a process-global LRU cache: 64 entries, each at most 4096
   coverage bytes, keyed by font initialization, glyph, exact pixel height and
   horizontal subpixel shift; oversized glyphs still use temporary bitmaps.
-  gk_ttf_cache_clear releases cached bitmaps. `tools/ttfdemo.c` uses the
-  trusted vendored Verdana copy only as a test
-  payload. `python tools/test_truetype.py` preloads the disposable kernel by
-  default (rendering, not boot latency, is under test); GEMINI_NATIVE_BOOT=1
-  opts into the real disk-boot path. Host coverage is in
-  sdk/test_conformance.c and `python tools/test_sdk_conformance.py` links and
-  freestanding-compiles sdk/truetype.c.
+  Up to four shaped layouts of at most 1024 input bytes are cached too, and
+  gk_ttf_cache_clear releases both caches. Layout is a bounded practical
+  shaper: UTF-8 cmap lookup, Latin accent composition, GSUB/presentation
+  ligatures, limited Arabic joining forms, simplified RTL reordering and an
+  app-supplied ordered fallback chain (first cmap glyph wins; metrics/line
+  breaking use the first font). It is NOT full Unicode bidi or complex-script
+  shaping: no mark positioning, color emoji, other complex scripts or
+  hinting-aware output. `tools/ttfdemo.c` uses checked initialization and
+  vendored Verdana/Arial test payloads. `python tools/test_truetype.py`
+  preloads the disposable kernel by default (rendering, not boot latency, is
+  under test); GEMINI_NATIVE_BOOT=1 opts into the real disk-boot path. Host
+  coverage is in sdk/test_conformance.c and
+  `python tools/test_sdk_conformance.py` links and freestanding-compiles
+  sdk/truetype.c.
 - `posix/canvasdemo.c` is the visual canvas example. Run
   `python tools/test_render_benchmark.py` for a disposable QEMU boot of the
   demo plus full-frame and padded partial-update measurements using current

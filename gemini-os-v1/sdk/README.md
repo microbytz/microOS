@@ -177,31 +177,45 @@ default-font payloads.
   glyphs are generated from the kernel font; run
   `python tools/generate_canvas_font.py --check` to verify freshness.
   `<gemini/truetype.h>` is an optional scalable-text layer rather than part
-  of the allocation-free canvas core. `gk_ttf_init()` parses caller-owned font
-  bytes, which must remain alive and unmodified while the font handle is used.
+  of the allocation-free canvas core. `gk_ttf_init()` is the fast trusted-font
+  path; caller-owned font bytes must remain alive and unmodified while the
+  font handle is used. For downloaded or user-supplied fonts, use
+  `gk_ttf_validate()` plus `gk_ttf_init_checked()` or the checked index variant.
+  Validation bounds the table directory, required tables, supported Unicode
+  cmap formats, `loca`/`glyf` outlines, compound-glyph references and compound
+  recursion depth. Checked initialization also disables stb_truetype's
+  unvalidated `kern`/GPOS/SVG readers. This reduces malformed-font risk, but
+  it is still a defensive parser subset rather than a formal memory-safety
+  proof; CFF/OpenType outlines, variable fonts and color fonts are outside the
+  checked subset.
   Small rasterized glyphs are retained in a process-global least-recently-used
   cache limited to 64 bitmaps of at most 4096 coverage bytes each (256 KiB of
   coverage data, plus allocator overhead). Cache keys include the font
   initialization, glyph, exact pixel height and horizontal subpixel shift.
-  Oversized glyphs allocate temporary bitmaps instead of using the cache.
-  `gk_ttf_cache_clear()` releases cached bitmaps; clearing is optional because
-  the cache is bounded. Cache entry access is internally synchronized, but the
-  rest of the freestanding C runtime is not a general thread-safe allocator
-  contract. Pixel heights are positive values up to 512. Text is explicit-length
-  UTF-8 mapped through the font's
-  Unicode cmap, alpha-blended over the canvas, and advanced with simple font
-  kerning when present. Newline, carriage-return and tab handling match the
-  bitmap text API, and common decomposed Latin accents are composed. Missing
-  glyphs try U+FFFD, then `?`, then `.notdef`. There is no bidirectional text,
-  complex-script shaping, ligature formation, emoji presentation, font
-  fallback chain, or hinting-aware output. `gk_ttf_measure_text_utf8()` returns
-  the maximum horizontal advance, not a tight ink bounding box.
-  SECURITY: the parser is stb_truetype v1.26. Upstream explicitly states that
-  it does not range-check every offset and must not be used on untrusted font
-  files. The size passed to `gk_ttf_init()` is only a basic validity check; it
-  does not bound parser reads. Use only application-trusted embedded or
-  independently verified fonts; never pass untrusted downloaded or
-  user-supplied font data to this API.
+  Oversized glyphs allocate temporary bitmaps instead of using the cache. Up
+  to four shaped text layouts of at most 1024 input bytes are also retained.
+  `gk_ttf_cache_clear()` releases both caches; clearing is optional because
+  they are bounded. Cache access is internally synchronized, but the rest of
+  the freestanding C runtime is not a general thread-safe allocator contract.
+  Pixel heights are positive values up to 512. Text is explicit-length UTF-8
+  mapped through Unicode cmaps and alpha-blended over the canvas. Newline,
+  carriage-return and tab handling match the bitmap text API, and common
+  decomposed Latin accents are composed. The bounded layout engine applies
+  Latin ligature substitution (including OpenType GSUB ligatures where
+  present), limited Arabic joining-form substitution, and simplified RTL
+  reordering. `gk_ttf_measure_text_chain_utf8()` and
+  `gk_canvas_draw_ttf_text_chain_utf8()` use an application-supplied ordered
+  font chain, selecting the first font with a cmap glyph for each codepoint;
+  metrics and line breaking use the first font. Missing glyphs try U+FFFD,
+  then `?`, then `.notdef`. `gk_ttf_measure_text_utf8()` returns the maximum
+  horizontal advance, not a tight ink bounding box. This is not a full
+  HarfBuzz/Unicode implementation: complex scripts other than basic Arabic,
+  complete bidirectional control processing, mark positioning, color emoji
+  and hinting-aware output remain unsupported.
+  SECURITY: the underlying parser is stb_truetype v1.26. Upstream explicitly
+  states that it does not range-check every offset. Never use the fast
+  trusted-font APIs on untrusted downloaded or user-supplied font data, and
+  treat checked loading as risk reduction rather than a complete guarantee.
   `gk_canvas_present_atomic()` and `gk_canvas_present_rect_atomic()` stage
   padded or partial regions in non-overlapping caller scratch memory and issue
   one bulk blit. This is a single-call frame submission, not a vsync or
@@ -264,9 +278,11 @@ alongside ELF protection and continued execution. Set the `QEMU` environment
 variable if QEMU is installed outside the default Windows location.
 `posix/canvasdemo.c` is the standalone interactive canvas example; the
 rendering benchmark test also boots it and checks its pixel-readback marker.
-`python tools/test_truetype.py` boots `tools/ttfdemo.c` with the trusted
-Verdana test font in a disposable image and checks scalable rendering,
-precomposed/decomposed Unicode equivalence, canvas readback markers and the
+`python tools/test_truetype.py` boots `tools/ttfdemo.c` with vendored
+Verdana and Arial test fonts in a disposable image. It checks checked font
+loading and malformed-font rejection, scalable rendering,
+precomposed/decomposed Unicode equivalence, Latin ligatures, limited Arabic
+shaping, ordered font-chain fallback, canvas readback markers and the
 glyph-cache cold/warm cycle benchmark. The test preloads the kernel by default
 because boot latency is not under test;
 set `GEMINI_NATIVE_BOOT=1` to exercise the slower BIOS disk-loading path.
