@@ -59,7 +59,55 @@ def build():
             int delete_ok = del_original && perm_original &&
                             fs_delete(embdel) == 0 &&
                             fs_delete_permanent(embperm) == 0;
-            if (saved && emb_original && delete_ok && fs_sync() == 0)
+
+            // Regression: renaming inside a full directory reuses the node's
+            // existing child slot, so the capacity check must not reject it.
+            fs_node_t* fulldir = appdata ? fs_create_dir(appdata, "FULLDIR") : 0;
+            fs_node_t* first = 0;
+            int fill_ok = fulldir != 0;
+            static const char hexchars[] = "0123456789ABCDEF";
+            for (int i = 0; i < FS_MAX_CHILDREN && fill_ok; i++) {
+                char child_name[4];
+                child_name[0] = 'F';
+                child_name[1] = hexchars[(i >> 4) & 15];
+                child_name[2] = hexchars[i & 15];
+                child_name[3] = 0;
+                fs_node_t* child = fs_create_file(fulldir, child_name, 1);
+                if (!child) fill_ok = 0;
+                if (!i) first = child;
+            }
+            int full_move_ok = fill_ok && first &&
+                fulldir->child_count == FS_MAX_CHILDREN &&
+                fs_move(first, fulldir, "RENAMED") == 0 &&
+                fs_find_child(fulldir, "RENAMED") == first;
+            if (fulldir) fs_delete_permanent(fulldir);
+
+            // Regression: if metadata inconsistency leaves a node absent from
+            // its parent's child list, moving it must fail instead of silently
+            // detaching it and corrupting the tree further.
+            fs_node_t* orphan = appdata ? fs_create_file(appdata, "ORPHAN", 1) : 0;
+            int orphan_rejected = 0;
+            if (orphan) {
+                int orphan_index = fs_get_index(orphan);
+                for (int i = 0; i < appdata->child_count; i++) {
+                    if (appdata->children[i] == orphan_index) {
+                        for (int j = i; j < appdata->child_count - 1; j++)
+                            appdata->children[j] = appdata->children[j + 1];
+                        appdata->child_count--;
+                        break;
+                    }
+                }
+                orphan_rejected = fs_move(orphan, appdata, "ORPHAN2") != 0 &&
+                                  orphan->parent == fs_get_index(appdata);
+                fs_delete_permanent(orphan);
+            }
+            if (full_move_ok) serial_write_string("PERSISTTEST:full-move\r\n");
+            else serial_write_string("PERSISTTEST:FAIL-full-move\r\n");
+            if (orphan_rejected) serial_write_string("PERSISTTEST:orphan-move\r\n");
+            else serial_write_string("PERSISTTEST:FAIL-orphan-move\r\n");
+
+            if (saved && emb_original && delete_ok && full_move_ok &&
+                orphan_rejected && fs_sync() == 0)
                 serial_write_string("PERSISTTEST:saved\r\n");
             else
                 serial_write_string("PERSISTTEST:FAIL-save\r\n");
@@ -157,7 +205,8 @@ def boot_once(image, markers, timeout=180):
 
 def main():
     image = build()
-    first = boot_once(image, (b"PERSISTTEST:first-boot", b"PERSISTTEST:saved"))
+    first = boot_once(image, (b"PERSISTTEST:first-boot", b"PERSISTTEST:full-move",
+                              b"PERSISTTEST:orphan-move", b"PERSISTTEST:saved"))
     second = boot_once(image, (b"PERSISTTEST:data-restored",
                                b"PERSISTTEST:embedded-preserved",
                                b"PERSISTTEST:deletion-preserved",

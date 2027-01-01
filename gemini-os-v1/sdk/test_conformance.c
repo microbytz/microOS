@@ -699,6 +699,68 @@ static size_t test_font_table_offset(const uint8_t* data, const char tag[4]) {
     return 0;
 }
 
+static size_t test_selected_cmap_offset(const uint8_t* data) {
+    size_t cmap = test_font_table_offset(data, "cmap");
+    if (!cmap) return 0;
+    uint32_t count = test_be16(data + cmap + 2);
+    size_t selected = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t* record = data + cmap + 4 + i * 8;
+        uint32_t platform = test_be16(record);
+        uint32_t encoding = test_be16(record + 2);
+        if ((platform == 3 && (encoding == 1 || encoding == 10)) ||
+            platform == 0)
+            selected = cmap + test_be32(record + 4);
+    }
+    return selected;
+}
+
+static int test_patch_format4_delta(uint8_t* data, uint32_t codepoint,
+                                    uint16_t delta) {
+    size_t table = test_selected_cmap_offset(data);
+    if (!table || test_be16(data + table) != 4) return 0;
+    uint32_t segments = test_be16(data + table + 6) / 2;
+    size_t end_base = table + 14;
+    size_t start_base = end_base + segments * 2 + 2;
+    size_t delta_base = start_base + segments * 2;
+    for (uint32_t i = 0; i < segments; i++) {
+        uint32_t start = test_be16(data + start_base + i * 2);
+        uint32_t end = test_be16(data + end_base + i * 2);
+        if (codepoint < start || codepoint > end) continue;
+        if (test_be16(data + delta_base + i * 2 + segments * 2) != 0)
+            return 0;
+        test_put_be16(data + delta_base + i * 2, delta);
+        return 1;
+    }
+    return 0;
+}
+
+static int test_patch_format4_range_delta(uint8_t* data, uint32_t codepoint,
+                                          uint16_t delta) {
+    size_t table = test_selected_cmap_offset(data);
+    if (!table || test_be16(data + table) != 4) return 0;
+    uint32_t segments = test_be16(data + table + 6) / 2;
+    size_t end_base = table + 14;
+    size_t start_base = end_base + segments * 2 + 2;
+    size_t delta_base = start_base + segments * 2;
+    size_t range_base = delta_base + segments * 2;
+    for (uint32_t i = 0; i < segments; i++) {
+        uint32_t start = test_be16(data + start_base + i * 2);
+        uint32_t end = test_be16(data + end_base + i * 2);
+        if (codepoint < start || codepoint > end ||
+            !test_be16(data + range_base + i * 2))
+            continue;
+        test_put_be16(data + delta_base + i * 2, delta);
+        return 1;
+    }
+    return 0;
+}
+
+static uint16_t test_font_num_glyphs(const uint8_t* data) {
+    size_t maxp = test_font_table_offset(data, "maxp");
+    return maxp ? test_be16(data + maxp + 4) : 0;
+}
+
 static uint8_t* load_font_file(const char* path, size_t* size_out) {
     FILE* file = fopen(path, "rb");
     if (!file) return 0;
@@ -820,6 +882,40 @@ static void test_canvas_truetype(void) {
     gk_ttf_font_t checked_font;
     memset(&checked_font, 0, sizeof(checked_font));
     CHECK(gk_ttf_init_checked(&checked_font, font_data, font_size) == 0);
+
+    uint8_t* bad_cmap = (uint8_t*)malloc(font_size);
+    CHECK(bad_cmap != 0);
+    if (bad_cmap) {
+        memcpy(bad_cmap, font_data, font_size);
+        CHECK(test_patch_format4_delta(bad_cmap, 'A', 1000) == 1);
+        CHECK(gk_ttf_validate(bad_cmap, font_size, 0) == -GK_ERR_INVAL);
+        gk_ttf_font_t rejected;
+        memset(&rejected, 0, sizeof(rejected));
+        CHECK(gk_ttf_init_checked(&rejected, bad_cmap, font_size) ==
+              -GK_ERR_INVAL);
+        gk_ttf_font_t unchecked_bad;
+        memset(&unchecked_bad, 0, sizeof(unchecked_bad));
+        CHECK(gk_ttf_init(&unchecked_bad, bad_cmap, font_size) == 0);
+        static const char max_codepoint[] = "\xF4\x8F\xBF\xBF";
+        uint32_t bad_a_width = 0, bad_fallback_width = 0;
+        CHECK(gk_ttf_measure_text_utf8(&unchecked_bad, 20.0f, "A", 1,
+                                       &bad_a_width) == 0);
+        CHECK(gk_ttf_measure_text_utf8(&unchecked_bad, 20.0f, max_codepoint,
+                                       sizeof(max_codepoint) - 1,
+                                       &bad_fallback_width) == 0);
+        CHECK(bad_a_width == bad_fallback_width);
+        CHECK(ttf_texts_match(&unchecked_bad, "A", max_codepoint));
+
+        // idRangeOffset entries apply idDelta after reading the glyph array.
+        // Validation must reject the post-delta out-of-range glyph ID, not
+        // mistakenly validate only the stored pre-delta value.
+        memcpy(bad_cmap, font_data, font_size);
+        uint16_t num_glyphs = test_font_num_glyphs(bad_cmap);
+        CHECK(num_glyphs != 0);
+        CHECK(test_patch_format4_range_delta(bad_cmap, 160, num_glyphs) == 1);
+        CHECK(gk_ttf_validate(bad_cmap, font_size, 0) == -GK_ERR_INVAL);
+        free(bad_cmap);
+    }
 
     uint32_t small_line = 0, large_line = 0;
     CHECK(gk_ttf_line_height(&font, 9.0f, &small_line) == 0);

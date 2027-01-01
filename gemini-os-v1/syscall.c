@@ -533,14 +533,18 @@ int32_t sysimp_lseek(process_t* cur, uint32_t arg1, int32_t arg2, uint32_t arg3)
     if (!fd->in_use || fd->is_console) return -1;
     fs_node_t* file = user_fs_node_from_handle(fd->node_handle);
     if (!file) return -1;
-    int64_t base = (arg3 == 0) ? 0 : (arg3 == 1) ? fd->offset
-               : (arg3 == 2) ? file->size : -1;
-    if (base < 0) return -1;
+    int64_t base;
+    if (arg3 == 0) base = 0;
+    else if (arg3 == 1) base = (int64_t)fd->offset;
+    else if (arg3 == 2) base = (int64_t)file->size;
+    else return -1;
     int64_t no = base + arg2;
     if (no < 0) return -1;
-    if (no > (int64_t)0xFFFFFFFF) return -1;                 // fd->offset is u32
+    // The syscall return value is a signed int32, so offsets at or above
+    // 2GB cannot be represented without looking like an error.
+    if (no > (int64_t)INT32_MAX) return -1;
     fd->offset = (uint32_t)no;
-    return (uint32_t)no;
+    return (int32_t)no;
 }
 
 int32_t sysimp_open(process_t* cur, const char* path, uint32_t arg2) {

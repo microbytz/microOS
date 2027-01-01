@@ -1195,7 +1195,8 @@ int fs_copy(fs_node_t* src, fs_node_t* dest_parent, const char* new_name) {
 
 // Move/rename a file or directory
 int fs_move(fs_node_t* src, fs_node_t* dest_parent, const char* new_name) {
-    if (!src || !dest_parent || !new_name) return -1;
+    if (!src || !dest_parent || !new_name || !*new_name ||
+        util_strlen(new_name) >= FS_MAX_NAME) return -1;
     if (dest_parent->type != FS_DIRECTORY) return -1;
     // The root cannot be moved, and a directory cannot be moved into itself
     // or one of its own descendants — that creates a parent cycle and makes
@@ -1206,29 +1207,28 @@ int fs_move(fs_node_t* src, fs_node_t* dest_parent, const char* new_name) {
         !fs_check_permission(source_parent, FS_PERM_WRITE) ||
         !fs_check_permission(dest_parent, FS_PERM_WRITE)) return -1;
     if (fs_node_under(dest_parent, src)) return -1;
-    if (dest_parent->child_count >= FS_MAX_CHILDREN) return -1;
+    // Renaming within the same parent does not consume another child slot.
+    if (dest_parent != source_parent &&
+        dest_parent->child_count >= FS_MAX_CHILDREN) return -1;
 
     // Check if destination already has a file with same name
     if (fs_find_child(dest_parent, new_name)) return -1;
-    
-    // Remove from old parent's child list
-    if (src->parent >= 0) {
-        fs_node_t* old_parent = fs_get_node(src->parent);
-        if (old_parent) {
-            int found = 0;
-            for (int i = 0; i < old_parent->child_count; i++) {
-                if (old_parent->children[i] == fs_get_index(src)) {
-                    found = 1;
-                    // Remove from array
-                    for (int j = i; j < old_parent->child_count - 1; j++) {
-                        old_parent->children[j] = old_parent->children[j + 1];
-                    }
-                    old_parent->child_count--;
-                    break;
-                }
+
+    // Remove from old parent's child list. Corrupt or inconsistent metadata
+    // must fail the move rather than orphaning the node from its parent.
+    int found = 0;
+    int src_index = fs_get_index(src);
+    for (int i = 0; i < source_parent->child_count; i++) {
+        if (source_parent->children[i] == src_index) {
+            found = 1;
+            for (int j = i; j < source_parent->child_count - 1; j++) {
+                source_parent->children[j] = source_parent->children[j + 1];
             }
+            source_parent->child_count--;
+            break;
         }
     }
+    if (!found) return -1;
     
     // Update name and parent
     fs_strcpy(src->name, new_name, FS_MAX_NAME);

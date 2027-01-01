@@ -232,7 +232,8 @@ static int gk_ttf_power2_floor(uint32_t value, uint32_t* power,
     return 1;
 }
 
-static int gk_ttf_validate_cmap4(const uint8_t* subtable, size_t available) {
+static int gk_ttf_validate_cmap4(const uint8_t* subtable, size_t available,
+                                 uint32_t num_glyphs) {
     if (available < 16u) return 0;
     uint32_t length = gk_ttf_be16(subtable + 2);
     if (length < 16u || length > available) return 0;
@@ -264,11 +265,27 @@ static int gk_ttf_validate_cmap4(const uint8_t* subtable, size_t available) {
         if (i && end < previous_end) return 0;
         if (i && start <= previous_end && end != 0xffffu) return 0;
         previous_end = end;
+        uint32_t span = end - start;
+        uint32_t delta = gk_ttf_be16(subtable + delta_base +
+                                     (size_t)i * 2u);
         if (range_offset) {
-            uint32_t span = end - start;
             uint64_t glyph_position = (uint64_t)range_base + (uint64_t)i * 2u +
                                       range_offset + (uint64_t)span * 2u;
             if (glyph_position + 1u >= length) return 0;
+            for (uint32_t cp = start; cp <= end; cp++) {
+                size_t position = range_base + (size_t)i * 2u +
+                                  range_offset + (size_t)(cp - start) * 2u;
+                uint32_t stored = gk_ttf_be16(subtable + position);
+                // In the idRangeOffset form, zero is the missing-glyph
+                // sentinel and nonzero entries receive idDelta afterwards.
+                if (stored && ((stored + delta) & 0xffffu) >= num_glyphs)
+                    return 0;
+            }
+        } else {
+            for (uint32_t cp = start; cp <= end; cp++) {
+                if (((cp + delta) & 0xffffu) >= num_glyphs)
+                    return 0;
+            }
         }
     }
     if (gk_ttf_be16(subtable + end_base + (size_t)(segcount - 1u) * 2u) !=
@@ -278,22 +295,32 @@ static int gk_ttf_validate_cmap4(const uint8_t* subtable, size_t available) {
 }
 
 static int gk_ttf_validate_cmap_subtable(const uint8_t* subtable,
-                                         size_t available) {
+                                         size_t available,
+                                         uint32_t num_glyphs) {
     if (available < 2u) return 0;
     uint32_t format = gk_ttf_be16(subtable);
     if (format == 0) {
         if (available < 4u) return 0;
         uint32_t length = gk_ttf_be16(subtable + 2);
-        return length >= 262u && length <= available;
+        if (length < 262u || length > available) return 0;
+        for (uint32_t i = 0; i < 256u; i++)
+            if (subtable[6u + i] >= num_glyphs) return 0;
+        return 1;
     }
     if (format == 6) {
         if (available < 10u) return 0;
         uint32_t length = gk_ttf_be16(subtable + 2);
         uint32_t count = gk_ttf_be16(subtable + 8);
-        if (length < 10u || length > available) return 0;
-        return (uint64_t)count * 2u + 10u <= length;
+        if (length < 10u || length > available ||
+            (uint64_t)count * 2u + 10u > length)
+            return 0;
+        for (uint32_t i = 0; i < count; i++)
+            if (gk_ttf_be16(subtable + 10u + (size_t)i * 2u) >= num_glyphs)
+                return 0;
+        return 1;
     }
-    if (format == 4) return gk_ttf_validate_cmap4(subtable, available);
+    if (format == 4)
+        return gk_ttf_validate_cmap4(subtable, available, num_glyphs);
     if (format == 12 || format == 13) {
         if (available < 16u) return 0;
         uint32_t length = gk_ttf_be32(subtable + 4);
@@ -306,8 +333,16 @@ static int gk_ttf_validate_cmap_subtable(const uint8_t* subtable,
             const uint8_t* group = subtable + 16u + (size_t)i * 12u;
             uint32_t start = gk_ttf_be32(group);
             uint32_t end = gk_ttf_be32(group + 4);
+            uint32_t first_glyph = gk_ttf_be32(group + 8);
             if (start > end || end > 0x10ffffu) return 0;
             if (i && start <= previous_end) return 0;
+            if (format == 12) {
+                uint64_t last_glyph = (uint64_t)first_glyph +
+                                      (uint64_t)(end - start);
+                if (last_glyph >= num_glyphs) return 0;
+            } else if (first_glyph >= num_glyphs) {
+                return 0;
+            }
             previous_end = end;
         }
         return 1;
@@ -316,7 +351,8 @@ static int gk_ttf_validate_cmap_subtable(const uint8_t* subtable,
 }
 
 static int32_t gk_ttf_validate_cmap(const uint8_t* data,
-                                    const gk_ttf_table_t* cmap) {
+                                    const gk_ttf_table_t* cmap,
+                                    uint32_t num_glyphs) {
     if (cmap->length < 4u) return gk_error_result(GK_ERR_INVAL);
     const uint8_t* table = data + cmap->offset;
     uint32_t count = gk_ttf_be16(table + 2);
@@ -338,7 +374,8 @@ static int32_t gk_ttf_validate_cmap(const uint8_t* data,
     }
     if (selected == UINT32_MAX || selected >= cmap->length ||
         !gk_ttf_validate_cmap_subtable(table + selected,
-                                       cmap->length - selected))
+                                       cmap->length - selected,
+                                       num_glyphs))
         return gk_error_result(GK_ERR_INVAL);
     (void)data;
     return 0;
@@ -498,7 +535,7 @@ int32_t gk_ttf_validate(const void* data_ptr, size_t data_size,
                          (uint64_t)(num_glyphs - long_metrics) * 2u;
     if (loca_size > tables.loca.length || hmtx_size > tables.hmtx.length)
         return gk_error_result(GK_ERR_INVAL);
-    result = gk_ttf_validate_cmap(data, &tables.cmap);
+    result = gk_ttf_validate_cmap(data, &tables.cmap, num_glyphs);
     if (result < 0) return result;
 
     uint32_t previous = 0;
@@ -616,14 +653,23 @@ int32_t gk_ttf_line_height(const gk_ttf_font_t* font, float pixel_height,
     return 0;
 }
 
+// stb_truetype trusts cmap glyph IDs when reading hmtx metrics. A malformed
+// font can legally pass the table-structure checks while mapping characters
+// beyond numGlyphs, so every cmap result is range-checked before use. Zero
+// remains both "missing" and the .notdef glyph, matching TrueType semantics.
+static int gk_ttf_cmap_glyph(const stbtt_fontinfo* info, uint32_t codepoint) {
+    if (!info || codepoint > 0x10FFFFu) return 0;
+    int glyph = stbtt_FindGlyphIndex(info, (int)codepoint);
+    if (glyph <= 0 || glyph >= info->numGlyphs) return 0;
+    return glyph;
+}
+
 static int gk_ttf_lookup_glyph(const stbtt_fontinfo* info, uint32_t codepoint) {
-    if (codepoint <= 0x10FFFFu) {
-        int glyph = stbtt_FindGlyphIndex(info, (int)codepoint);
-        if (glyph) return glyph;
-    }
-    int replacement = stbtt_FindGlyphIndex(info, 0xFFFD);
+    int glyph = gk_ttf_cmap_glyph(info, codepoint);
+    if (glyph) return glyph;
+    int replacement = gk_ttf_cmap_glyph(info, 0xFFFD);
     if (replacement) return replacement;
-    int question = stbtt_FindGlyphIndex(info, '?');
+    int question = gk_ttf_cmap_glyph(info, '?');
     if (question) return question;
     return 0;
 }
@@ -645,6 +691,7 @@ static uint32_t gk_ttf_decode_text_char(const uint8_t* text, size_t length,
 static int gk_ttf_advance(const stbtt_fontinfo* info, int glyph,
                           float scale, float* advance_out) {
     int advance = 0, bearing = 0;
+    if (glyph < 0 || glyph >= info->numGlyphs) glyph = 0;
     stbtt_GetGlyphHMetrics(info, glyph, &advance, &bearing);
     *advance_out = (float)advance * scale;
     return advance;
@@ -653,6 +700,7 @@ static int gk_ttf_advance(const stbtt_fontinfo* info, int glyph,
 static int gk_ttf_glyph_center(const stbtt_fontinfo* info, int glyph,
                                float scale, float* center_out) {
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    if (glyph < 0 || glyph >= info->numGlyphs) glyph = 0;
     if (!stbtt_GetGlyphBox(info, glyph, &x0, &y0, &x1, &y1) || x1 <= x0)
         return 0;
     *center_out = (float)(x0 + x1) * 0.5f * scale;
@@ -1346,7 +1394,7 @@ static void gk_ttf_apply_unicode_ligatures(gk_ttf_shape_item_t* items,
         if (!length) continue;
         const gk_ttf_state_t* state = gk_ttf_const_state(
             &fonts[items[i].font_index]);
-        int glyph = stbtt_FindGlyphIndex(&state->info, (int)ligature_cp);
+        int glyph = gk_ttf_cmap_glyph(&state->info, ligature_cp);
         if (!glyph) continue;
         items[i].glyph = glyph;
         items[i].cp = ligature_cp;
@@ -1391,7 +1439,7 @@ static uint32_t gk_ttf_shape_segment(const uint32_t* codepoints,
         int glyph = 0;
         for (uint32_t candidate = 0; candidate < font_count; candidate++) {
             const gk_ttf_state_t* state = gk_ttf_const_state(&fonts[candidate]);
-            glyph = stbtt_FindGlyphIndex(&state->info, (int)cp);
+            glyph = gk_ttf_cmap_glyph(&state->info, cp);
             if (glyph) {
                 font_index = candidate;
                 break;
@@ -1619,7 +1667,7 @@ int32_t gk_ttf_measure_text_chain_utf8(const gk_ttf_font_t* fonts,
     }
     const gk_ttf_state_t* primary = gk_ttf_const_state(&fonts[0]);
     const stbtt_fontinfo* primary_info = &primary->info;
-    int space_glyph = stbtt_FindGlyphIndex(primary_info, ' ');
+    int space_glyph = gk_ttf_cmap_glyph(primary_info, ' ');
     float space_advance = 0.0f;
     if (space_glyph)
         gk_ttf_advance(primary_info, space_glyph, scales[0], &space_advance);
@@ -1765,6 +1813,7 @@ static int32_t gk_ttf_draw_glyph(gk_canvas_t* canvas,
                                  float xpos, int baseline,
                                  uint32_t foreground,
                                  uint32_t text_alpha) {
+    if (glyph < 0 || glyph >= info->numGlyphs) glyph = 0;
     float xfloor = floor((double)xpos);
     float xshift = xpos - xfloor;
     int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
@@ -1875,7 +1924,7 @@ int32_t gk_canvas_draw_ttf_text_chain_utf8(
     int line_advance = (int)ceil((double)scaled_line);
     int baseline = y + (int)ceil((double)scaled_ascent);
 
-    int space_glyph = stbtt_FindGlyphIndex(primary_info, ' ');
+    int space_glyph = gk_ttf_cmap_glyph(primary_info, ' ');
     float space_advance = 0.0f;
     if (space_glyph)
         gk_ttf_advance(primary_info, space_glyph, scales[0], &space_advance);
